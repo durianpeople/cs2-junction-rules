@@ -190,7 +190,8 @@ namespace JunctionRules.Tests
             Check(qL.HasRoom && qL.HiddenByVehicle == 1 && qL.OccluderIndex == 5 && qL.Refusal == 0,
                 "queued: a lorry queued ahead in the box hides the standing car behind it in a straight line");
             Check(!qC.HasRoom && qC.BlockerIndex == 7, "queued: a car queued ahead does not block the view (default): the standing car holds X");
-            Check(qPath.HasRoom && qPath.HiddenByVehicle == 1 && qPath.OccluderIndex == 5, "queued, driver position unknown: path order (everything after the queued lorry is not read)");
+            // JR-T-042 (was: X goes, 1.6.0 uncapped): no eye, the road past the queued lorry is all hidden: it counts as standing in the box
+            Check(!qPath.HasRoom && qPath.BlockerIndex == 5 && qPath.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn, "queued, driver position unknown: path order, the queued lorry hides all road past it: no credit (held, naming it)");
             Check(qL.LookPastOn, "queued: the look-past stays on with a lorry queued ahead (JR-T-022f removed)");
 
             // ======== no eye: the 1.5.0 path order for vehicles (no view-end test)
@@ -199,11 +200,18 @@ namespace JunctionRules.Tests
             p.Add(14f, 4.2f, 0f, 4, 1, 0f, false);
             p.Add(40f, 4.2f, 0f, 6, 1, 0f, false);
             p.FinishLookPast();
-            Check(p.HasRoom && p.HiddenSeen == 2 && p.OccluderIndex == 3 && !p.HasEye, "no eye: path order, every vehicle after a blocking one is not read");
+            // JR-T-042 (was: X goes on the lorry's carry-on, 1.6.0 uncapped): the lorry is credited only to its own front: held by it
+            Check(!p.HasRoom && p.BlockerIndex == 3 && p.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && !p.HasEye, "no eye: path order, the lorry counts where it is (JR-T-042) and holds X");
+            RoomScan p2 = EyeScan(4.2f, false);
+            p2.Add(10f, 12f, 10f, 3, 1, 10f, true);   // the lorry 10 m past the box: standing there leaves the room
+            p2.Add(23f, 4.2f, 0f, 4, 1, 0f, false);
+            p2.Add(40f, 4.2f, 0f, 6, 1, 0f, false);
+            p2.FinishLookPast();
+            Check(p2.HasRoom && p2.HiddenSeen == 2 && p2.OccluderIndex == 3, "no eye: path order, every vehicle after a blocking one is not read");
             RoomScan pArtic = EyeScan(4.2f, false);
-            pArtic.Add(1f, 9f, 10f, 5, 1, 10f, true);
-            pArtic.Add(10.2f, 6f, 10f, 5, 1, 10f, true);
-            Check(pArtic.HiddenSeen == 0 && pArtic.ElementsJoined == 1, "no eye: an artic never hides its own elements");
+            pArtic.Add(10f, 9f, 10f, 5, 1, 10f, true);
+            pArtic.Add(19.2f, 6f, 10f, 5, 1, 10f, true);
+            Check(pArtic.HiddenSeen == 0 && pArtic.ElementsJoined == 1 && pArtic.HasRoom, "no eye: an artic never hides its own elements");
 
             // ======== the blocker buffer: at most 8, the first read (nearest) kept
             RoomScan cap = EyeScan(4.2f);

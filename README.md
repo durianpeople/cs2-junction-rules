@@ -73,7 +73,7 @@ A yellow box marks an area drivers must not stop in.
 - No parking inside a box.
 
 **How drivers obey them.**
-- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to keep going and to stop only behind a queue or vehicle it can see standing, or at a red light (within its look-ahead distance, 100 m by default; nothing slow in sight means it goes). The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
+- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to keep going and to stop only behind a queue or vehicle it can see standing, or at a red light (within its look-ahead distance, 100 m by default; nothing slow in sight means it goes). A vehicle that hides the road (a lorry, bus or articulated vehicle, or every vehicle by setting) is expected to keep going only as far as the road past it is in view. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
   A queue creeping slower than the clearly moving speed (18 km/h by default) counts as standing. Lorries, buses and
   articulated vehicles are judged like cars.
 - The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (large vehicles only

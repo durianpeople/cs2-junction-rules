@@ -65,7 +65,8 @@ namespace JunctionRules.Tests
             // JR-T-029 (1.3.0, owner rule: nothing slow within 100 m -> go; vehicles beyond sight not read): nose 0 -> 3 on the
             // scenario set (its exits close dead past the sight edge). Worse than 1.2.0; reported in the digest; guarded at the measure.
             // JR-T-040 (1.6.0 owner rulings: uniform judging, no view end, hidden = not read): measured 3491 (1.5.0: 3); see BoxLookPastTests
-            Check(t.SetNoseOn <= 3550, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.0 level ({t.SetNoseOn} <= 3550; 1.5.0: 3)");
+            // JR-T-042 (1.6.0-cap): measured 42
+            Check(t.SetNoseOn <= 50, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.0-cap level ({t.SetNoseOn} <= 50; 1.6.0: 3491; 1.5.0: 3)");
             Check(t.NeedOn < t.NeedOff && t.PausesOn < t.PausesOff, $"seen stop: fewer needless pauses ({t.NeedOff} -> {t.NeedOn}) and pauses ({t.PausesOff} -> {t.PausesOn})");
             // measured 1.2.0 levels (1.1.0 on the same runs: scenario set 0, scenes let in 8 + 0), guarded against growth
             // JR-T-028 (LookPastMinSpeed 5 m/s, was 3: 579 / 282 / 335, pauses 12233, needless 1790): measured 57 / 247 / 288,
@@ -75,9 +76,11 @@ namespace JunctionRules.Tests
             // JR-T-040 (1.6.0): measured 19167 / 6203 / 555 (1.5.0: 211 / 261 / 309), pauses 10178, needless 1150: the seen stop line
             // is read, but the queue standing before it behind a lorry is not (ruling 4), and the lorry carries on (rulings 1 / 3).
             // Split (no vehicle blocking the view): 979 / 326 / 323. Guarded at the measure; the digest's main open point.
-            Check(t.SetViolOn <= 19250 && t.StoodLook <= 6250 && t.StoodLookDead <= 600,
-                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.0 level (set {t.SetViolOn} <= 19250, scenes {t.StoodLook} <= 6250, dead {t.StoodLookDead} <= 600; 1.5.0: 211 / 261 / 309)");
-            Check(t.PausesOn <= 13050 && t.NeedOn <= 1960, $"seen stop: pauses and needless pauses stay at the measured level ({t.PausesOn} <= 13050, {t.NeedOn} <= 1960)");
+            // JR-T-042 (1.6.0-cap: no carry-on credit past a view-blocking vehicle through road not seen): measured 308 / 226 / 341,
+            // pauses 13798, needless 1434. Guarded at the measure, small headroom.
+            Check(t.SetViolOn <= 320 && t.StoodLook <= 240 && t.StoodLookDead <= 360,
+                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.0-cap level (set {t.SetViolOn} <= 320, scenes {t.StoodLook} <= 240, dead {t.StoodLookDead} <= 360; 1.6.0: 19167 / 6203 / 555; 1.5.0: 211 / 261 / 309)");
+            Check(t.PausesOn <= 13850 && t.NeedOn <= 1960, $"seen stop: pauses and needless pauses stay at the measured 1.6.0-cap level ({t.PausesOn} <= 13850, {t.NeedOn} <= 1960; 1.6.0 guard 13050)");
             Check(RoomScan.LookPastMinSpeed == 5f, "JR-T-028: clearly moving = 5 m/s (a crawling, decelerating queue tail counts as standing)");
 
             // JR-T-028 (review E): the why-slowed readout uses the predicted room only with the look-past on (off = 1.0.1 MinRoomNow)
@@ -128,7 +131,8 @@ namespace JunctionRules.Tests
                 "sight (JR-T-029): the room up to the carrying-on car's predicted front runs past the sight edge, nothing slow seen -> go");
             // JR-T-040 (owner ruling 22 Nov 2026, item 1 overruled): a large vehicle past the box is judged as a car (it carries on
             // at >= the clearly moving speed); it only hides what lies beyond it (1.1.0-1.5.0: guaranteed travel less a margin)
-            RoomScan big = Scan();
+            // JR-T-042: big pins the uncapped 1.6.0 credit (CapCarryOn = false); with the cap (no eye) the lorry counts where it is
+            RoomScan big = Scan(); big.CapCarryOn = false;
             big.Add(2f, 16.5f, 20f, 3, 1, 10f, true);
             big.Add(25f, 4.5f, 0f, 4, 1, 0f);   // standing car behind it: hidden (path order), not read
             big.FinishLookPast();
@@ -137,6 +141,12 @@ namespace JunctionRules.Tests
             bigSlow.FinishLookPast();
             Check(big.HasRoom && big.AdmittedByLookPast && big.HiddenSeen == 1 && !bigSlow.HasRoom && bigSlow.BlockerIndex == 3,
                 "a view-blocking vehicle past the box is judged as a car (moving: carries on; crawling: holds); what lies beyond it is not read");
+            RoomScan bigCap = Scan();
+            bigCap.Add(2f, 16.5f, 20f, 3, 1, 10f, true);
+            bigCap.Add(25f, 4.5f, 0f, 4, 1, 0f);
+            bigCap.FinishLookPast();
+            Check(!bigCap.HasRoom && bigCap.BlockerIndex == 3 && bigCap.HiddenSeen == 0 && bigCap.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn,
+                "JR-T-042 cap, no eye: the moving lorry gets no credit past its front (the road behind it is hidden): held by it");
         }
     }
 }

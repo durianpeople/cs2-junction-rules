@@ -224,6 +224,24 @@ PROBE-STAGE3-PAINT.md section 10.
   The why-slowed readout's `hidden` block counts what was hidden by vehicles / buildings and names the first occluder.
   Offline (sim, no eye, 2 in 7 vehicles large): the box set's standing-in-box rises a lot (1.5.0 200 -> 17436); see the
   JR-T-040 digest and `ViewBlockerNumbersTests`.
+  JR-T-042 (carry-on cap, main 23 Nov 2026, one uniform sight rule): "a vehicle ahead is assumed to carry on only through
+  road the driver can see is free; road hidden behind it gives it no credit." A vehicle that hides road (A3 decides which:
+  large only by default, every vehicle with All vehicles) and is credited to carry on (past the box at >= the clearly
+  moving speed, or queued ahead of the car before / inside the box, its front taken at the window start) gets a cap
+  record (`RoomScan.CapRecord`, at most `RoomScan.MaxCaps` = 8; no slot = standing where it is). With the eye the job feeds
+  the path points (`JRWholeJunction.CapPoints`, every `RoomScan.CapSampleStep` = 2 m, one span behind the lanes read, the
+  last span before the verdict) to `RoomScan.PathPoint`: a point past the vehicle's front hidden by any kept blocking
+  footprint (its own included) or, if no vehicle hides it, a building (one line test) ends its credit at the last point
+  seen; it is then judged standing with its front there (`JudgeCap`: `PackedRoom` with only the vehicles before it).
+  No hidden point within the sight / the path read = the full carry-on. Without the eye the view ends at its own front:
+  it counts where it is (queued: standing in the box, so held). An artic is one capped object (the record stretches when
+  the tractor joins; queued elements join too). Differs from 1.5.0's `ViewEndsAtLarge`: that was a room-END test (the
+  room the car relied on had to end before the large vehicle's view end, refusing the look-past whole) and applied
+  only to large vehicles in path order; the cap leaves the room's end untested (rule 3), limits only the credited
+  vehicle's own travel, uses the straight-line geometry with buildings, and follows A3. Refusal `road_hidden_past_vehicle`
+  (9). `RoomScan.CapCarryOn` (true from `Begin`) is a test switch only, no setting. Offline (sim, no eye): box set
+  standing 17436 -> 337 (1.5.0: 200), nose 2904 -> 0; "All vehicles" holds behind every car (0 standing, pauses
+  5225 -> 23048, Fernbrook held 35 vs 26 with the look-past off); see the JR-T-042 digest.
   An artic is one vehicle
   (trailer and tractor share a controller): credited by its leading element, its elements never hide each other (1.1.0
   review fix). Lights are always seen. The decision runs again every step while the car can still stop at the line, so the safety stop stays; rare misjudgements that end with a car in the box (since 1.2.0 also a queue past it that closes after the car could no

@@ -121,6 +121,12 @@ namespace JunctionRules.Core
         QueuePushedByBox = 7,
         /// <summary>JR-T-029: as above, another junction's interior pushed the packed queue back.</summary>
         QueuePushedByJunction = 8,
+        /// <summary>
+        /// JR-T-042 (1.6.0-cap, main 23 Nov 2026: "a vehicle ahead is assumed to carry on only through road the driver can see is
+        /// free; road hidden behind it gives it no credit"): a view-blocking vehicle ahead (setting "What blocks the view") is
+        /// credited only up to where the driver's view of the road past it ends; standing there, it leaves the car too little room.
+        /// </summary>
+        HiddenPastCarryOn = 9,
     }
 
     public static class WhyRules
@@ -244,6 +250,7 @@ namespace JunctionRules.Core
                 case LookPastRefusal.QueuePushedByZebra: return "queue_pushed_back_by_zebra";
                 case LookPastRefusal.QueuePushedByBox: return "queue_pushed_back_by_box";
                 case LookPastRefusal.QueuePushedByJunction: return "queue_pushed_back_by_junction";
+                case LookPastRefusal.HiddenPastCarryOn: return "road_hidden_past_vehicle";
                 default: return "none";
             }
         }
