@@ -183,6 +183,41 @@ namespace JunctionRules.Tests
             qa.AddQueued(6f, 10f, 5, 1, true, VehicleBox.At(0f, 12.2f, 0f, 1f, -1.25f, 1.25f, -3f, 3f));
             Check(qa.CapsMade == 1 && qa.CapsPending, "cap, queued: an artic's queued trailer and tractor are one capped object");
 
+            // ======== JR-T-044 (review JR-T-043 F2): a capped vehicle whose own footprint was NOT kept (no valid box / the blocker cap
+            // full) hides nothing from itself: it takes the no-eye path (counts where it is; queued = standing in the box)
+            RoomScan BendBox(VehicleBox lorry)
+            {
+                RoomScan r = EyeScan(16.5f);
+                r.Add(1f, 12f, 10f, 3, 1, 10f, true, lorry);
+                Feed(ref r, ref none, 14f, 100f, East);
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan bendBad = BendBox(default);
+            Check(!bendBad.HasRoom && bendBad.BlockerIndex == 3 && bendBad.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && bendBad.CapsMade == 1 && bendBad.CapsHeld == 1 && bendBad.CapsJudged == 0 && bendBad.CapPoints == 0,
+                "JR-T-044: a lorry carrying on with no valid footprint (bend): it hides nothing from itself, so no view past it is found: capped as no-eye (held where it is, no path point)");
+            RoomScan qBendBad = Queued(true, default, EastQ, 0f);
+            Check(!qBendBad.HasRoom && qBendBad.BlockerIndex == 5 && qBendBad.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && qBendBad.CapsMade == 1 && qBendBad.CapsJudged == 0,
+                "JR-T-044: a queued lorry with no valid footprint (turn): capped as no-eye (standing in the box: held)");
+            // the blocker cap: an 8-element queued object off to the west (fills the 8 footprint slots, one cap, seen carrying on),
+            // then the lorry on the bend (rear 14: standing there leaves too little room past the queued 12 m): 9th blocker = not kept = no-eye; with a slot left (7 elements) it is kept: unchanged
+            RoomScan NinthBend(int queuedElements)
+            {
+                RoomScan r = EyeScan(4.2f);
+                for (int e = 0; e < queuedElements; e++) r.AddQueued(0.5f, 10f, 7, 1, true, VehicleBox.At(-40f, 2f + e, 1f, 0f, -0.25f, 0.25f, -0.25f, 0.25f));
+                r.Add(14f, 12f, 10f, 3, 1, 10f, true, VehicleBox.At(10f, 21f, 1f, 0f, -1.25f, 1.25f, -6f, 6f));
+                Feed(ref r, ref none, 14f, 100f, East);
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan ninth = NinthBend(8), eighth = NinthBend(7);
+            Check(ninth.CapsMade == 2 && !ninth.HasRoom && ninth.BlockerIndex == 3 && ninth.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn
+                && eighth.CapsMade == 2 && eighth.HasRoom && eighth.CapsJudged == 0,
+                "JR-T-044: a capped lorry that is the 9th blocker (its footprint not kept): no-eye (held where it is); the 8th (kept): the road past it is seen on the bend, full carry-on as before");
+            // JR-T-044 (F5): a capped vehicle judged with the eye sets HeldForMovingQueue as the no-eye path does
+            Check(stCarClose.HeldForMovingQueue && !st.HeldForMovingQueue,
+                "JR-T-044: held by a capped lorry's view end: HeldForMovingQueue when its moving credit where it is would have given the room (car X), not when even that is short (artic X)");
+
             // ======== the cap only takes credit away: never admits what the uncapped 1.6.0 scan refuses (random scans, eye and no
             // eye, cars / vans / lorries / artics, queued vehicles, further zebras, sight cuts, path points fed on a straight road)
             var rc = new Random(4243);

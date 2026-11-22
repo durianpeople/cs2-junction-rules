@@ -628,11 +628,15 @@ namespace JunctionRules.Core
             return !buildings.LineClear(m_EyeX, m_EyeZ, tx, tz);
         }
 
-        /// <summary>JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read, in path order).</summary>
-        private void KeepBlocker(in VehicleBox box, int index, int version)
+        /// <summary>
+        /// JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read, in path order). JR-T-044: false =
+        /// not kept (no space / no valid box): it hides nothing, not even from itself.
+        /// </summary>
+        private bool KeepBlocker(in VehicleBox box, int index, int version)
         {
-            if (!box.Valid || m_Blockers.Count >= MaxBlockers) return;
+            if (!box.Valid || m_Blockers.Count >= MaxBlockers) return false;
             m_Blockers.Add(box, index, version);
+            return true;
         }
 
         /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
@@ -665,11 +669,12 @@ namespace JunctionRules.Core
         }
 
         /// <summary>JR-T-042: a vehicle whose view end is found on the path points past <paramref name="front"/>; false = no slot left.</summary>
-        private bool NewCap(float front, float len, int index, int version, bool queued)
+        private bool NewCap(float front, float len, int index, int version, bool queued, float credit = 0f)
         {
             if (m_Caps.Count >= MaxCaps) return false;
             CapRecord c = default;
             c.Front = front; c.Len = len; c.LastSeen = front; c.PackN = m_PackN; c.Index = index; c.Version = version; c.Queued = queued;
+            c.Credit = credit;
             m_Caps.Add(c);
             return true;
         }
@@ -707,6 +712,8 @@ namespace JunctionRules.Core
             if (pred < m_MinPred) { m_MinPred = pred; m_MinPredIndex = c.Index; m_MinPredVersion = c.Version; }
             if (Blocked || pred >= Needed) return;
             Blocked = true; BlockerIndex = c.Index; BlockerVersion = c.Version;
+            // JR-T-044 (as the no-eye path): its moving credit where it is would have given the room
+            if (!c.Queued && PackedRoom(c.Front - c.Len, c.PackN, out _) + c.Credit >= Needed) HeldForMovingQueue = true;
             Refusal = (byte)LookPastRefusal.HiddenPastCarryOn;
             CapsHeld++;
         }
@@ -1021,6 +1028,7 @@ namespace JunctionRules.Core
                 if (blocks) { if (m_Geo) KeepBlocker(box, index, version); else Hide(index, version); }
                 return;
             }
+            bool kept = false;   // JR-T-044: its own footprint was kept (with the eye)
             if (!fixedObstacle)
             {
                 if (m_Geo)
@@ -1029,7 +1037,7 @@ namespace JunctionRules.Core
                     if (rear > SightLeft) { BeyondSightSkipped++; m_GroupOpen = false; return; }
                     // JR-T-040 (owner rule B): the straight line from the eye to it crosses a blocking vehicle kept so far
                     bool byVehicle = VehicleHides(box, index, version, out int oi, out int ov);
-                    if (blocks) KeepBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
+                    if (blocks) kept = KeepBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
                     if (byVehicle)
                     {
                         HiddenSeen++; HiddenByVehicle++;
@@ -1062,12 +1070,13 @@ namespace JunctionRules.Core
             bool carriesOn = !fixedObstacle && speed >= MinSpeed;
             // JR-T-042 (main 23 Nov 2026): a blocking vehicle that carries on is credited only through the road seen past it.
             // No eye (path order): the view ends at its own front, so it counts where it is. With the eye: provisionally carries
-            // on; its view end is found on the path points past its front (PathPoint) and it is judged there.
+            // on; its view end is found on the path points past its front (PathPoint) and it is judged there. JR-T-044: its own
+            // footprint not kept (blocker cap full / no valid box) = it hides nothing from itself: the no-eye path.
             bool capped = false;
             if (carriesOn && blocks && CapCarryOn)
             {
                 CapsMade++;
-                if (!m_Geo || !NewCap(rear + len, len, index, version, false)) { carriesOn = false; capped = true; }
+                if (!m_Geo || !kept || !NewCap(rear + len, len, index, version, false, c)) { carriesOn = false; capped = true; }
             }
             // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / slow, a red stop line): the vehicles
             // before it pack nose to tail at its back, never in a no-stop zone (zebra, other box, junction)
@@ -1121,19 +1130,21 @@ namespace JunctionRules.Core
         {
             if (LookPastOn && !Blocked)
             {
-                if (Blocks(large)) { if (m_Geo) KeepBlocker(box, index, version); else Hide(index, version); }
+                bool kept = false;   // JR-T-044: its own footprint was kept (with the eye)
+                if (Blocks(large)) { if (m_Geo) kept = KeepBlocker(box, index, version); else Hide(index, version); }
                 if (!m_LookSlow && !(speed >= MinSpeed)) { m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version; }
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
                 // JR-T-042 (main 23 Nov 2026): the car counts on a vehicle it follows through the box carrying on past it; a
                 // blocking one only through the road seen past it. Its front is taken at the window start (it has not left the
-                // box). No eye: the view ends there: it counts as standing in the box (no room past it now).
+                // box). No eye: the view ends there: it counts as standing in the box (no room past it now). JR-T-044: so too with
+                // the eye when its own footprint was not kept (it would hide nothing from itself).
                 if (Blocks(large) && CapCarryOn)
                 {
                     float qlen = length > 0f ? length : 0f;
                     if (!(m_Geo && CapJoinQueued(index, version, qlen)))
                     {
                         CapsMade++;
-                        if (!m_Geo || !NewCap(0f, qlen, index, version, true))
+                        if (!m_Geo || !kept || !NewCap(0f, qlen, index, version, true))
                         {
                             Blocked = true; BlockerIndex = index; BlockerVersion = version;
                             Refusal = (byte)LookPastRefusal.HiddenPastCarryOn; CapsHeld++;
@@ -1357,7 +1368,7 @@ namespace JunctionRules.Core
     /// </summary>
     public struct CapRecord
     {
-        public float Front, Len, LastSeen;
+        public float Front, Len, LastSeen, Credit;
         public int PackN, Index, Version;
         public bool Queued, Resolved;
     }
