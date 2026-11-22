@@ -1304,8 +1304,7 @@ namespace JunctionRules.Stage2
         public const int MaxRoomLanes = 3;
 
         /// <summary>
-        /// JR-T-029 (owner rule 1: the driver sees 100 m): most path lanes past the box lane a LOOK-PAST room scan reads (the
-        /// sight spans, box lane included, still fit JRSight's FixedList512Bytes&lt;SightSpan&gt;: 7 of 68 bytes). The scan stops
+        /// JR-T-029 (owner rule 1: the driver sees 100 m): most path lanes past the box lane a LOOK-PAST room scan reads. The scan stops
         /// earlier at the sight edge or once no vehicle further on can take the room (RoomScan.Done). The game's navigation
         /// buffer holds up to about 12 lanes ahead (CarNavigationSystem FillNavigationPaths).
         /// </summary>

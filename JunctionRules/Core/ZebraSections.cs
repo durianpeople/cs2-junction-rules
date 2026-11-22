@@ -563,7 +563,7 @@ namespace JunctionRules.Core
         public int ElementsJoined;
 
         // ---- JR-T-040: the driver's eye and the blocking footprints (straight-line vehicle occlusion) ----
-        /// <summary>JR-T-040: most blocking footprints kept per scan (the first read = the nearest; further ones do not block).</summary>
+        /// <summary>JR-T-040: most blocking footprints kept per scan (the first read, in path order, are kept; further ones do not block).</summary>
         public const int MaxBlockers = 8;
         private bool m_Geo;
         private float m_EyeX, m_EyeZ;
@@ -614,7 +614,7 @@ namespace JunctionRules.Core
             return !buildings.LineClear(m_EyeX, m_EyeZ, tx, tz);
         }
 
-        /// <summary>JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read are the nearest).</summary>
+        /// <summary>JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read, in path order).</summary>
         private void KeepBlocker(in VehicleBox box, int index, int version)
         {
             if (!box.Valid || m_Blockers.Count >= MaxBlockers) return;
