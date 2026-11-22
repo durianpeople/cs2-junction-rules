@@ -49,7 +49,7 @@ namespace JunctionRules.Stage2
             t.Finish(finalLimit, t.BeforeSteer);
             PtrStore s = default;
             s.p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(slot);
-            WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType);
+            WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType, t.HiddenVehicles, t.HiddenBuildings, t.Occluder);
         }
     }
 
@@ -80,6 +80,7 @@ namespace JunctionRules.Stage2
             m_WhyNoteExtra = float.NaN;
             m_WhyRoomShort = float.NaN;
             m_WhyRefusal = 0;
+            m_WhyHidV = 0; m_WhyHidB = 0; m_WhyOcc = 0;   // JR-T-040
         }
 
         private void WhyNote(WhyRule rule, float distance, float extra)

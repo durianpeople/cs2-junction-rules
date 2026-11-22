@@ -377,6 +377,8 @@ public class JRCarNavigationSystem : GameSystemBase
 		// JR-STAGE2 BEGIN S2-20: stage 2 mode and debug counters for this step
 		public int m_JRMode;
 
+		public int m_JRTuning;   // JR-T-040: the look-ahead settings (Core LookTuning; 0 = defaults)
+
 		[NativeDisableParallelForRestriction]
 		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
 		public NativeArray<long> m_JRCounters;
@@ -1628,7 +1630,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			{
 				jrVehicleLength = JunctionRules.Stage2.JRVehicleLength.WithTrailers(prefabObjectGeometryData, jrLayout, ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_JRTractorData, ref m_JRTrailerData);
 			}
-			carLaneSpeedIterator.m_JR = JunctionRules.Stage2.JRWholeJunction.Create(m_JRMode, m_NodeLaneData, m_OwnerData, m_LaneData, m_Lanes, m_JRConnectedEdges, m_JRCounters, jrVehicleLength);
+			carLaneSpeedIterator.m_JR = JunctionRules.Stage2.JRWholeJunction.Create(m_JRMode, m_NodeLaneData, m_OwnerData, m_LaneData, m_Lanes, m_JRConnectedEdges, m_JRCounters, jrVehicleLength, m_JRTuning);
 			if ((m_JRMode & JunctionRules.Core.Stage2Mode.Count) != 0)
 			{
 				carLaneSpeedIterator.m_JR.SetWatch(m_JRWatch);
@@ -3354,6 +3356,7 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_TrafficAmbienceEffects = m_Actions.m_TrafficAmbienceQueue.AsParallelWriter();
 		// JR-STAGE2 BEGIN S2-23: take this step's stage 2 mode (main thread, once per step)
 		jobData.m_JRMode = JunctionRules.Stage2.JRStage2Bridge.BeginStep();
+		jobData.m_JRTuning = JunctionRules.Stage2.JRStage2Bridge.AppliedTuning;   // JR-T-040
 		jobData.m_JRCounters = JunctionRules.Stage2.JRStage2Bridge.Counters;
 		jobData.m_JRSafetyEvents = JunctionRules.Stage2.JRStage2Bridge.SafetyEvents;
 		jobData.m_JRConnectedEdges = GetBufferLookup<ConnectedEdge>(isReadOnly: true);

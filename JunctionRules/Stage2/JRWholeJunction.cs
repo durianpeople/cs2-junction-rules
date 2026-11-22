@@ -212,6 +212,17 @@ namespace JunctionRules.Stage2
         /// and the next junction no longer ends the sight (FurtherBoxes); without it the next-junction cut stays (conservative).
         /// </summary>
         private bool m_SightEye;
+        /// <summary>
+        /// JR-T-040 (1.6.0): the look-ahead settings (Core LookTuning: sight radius, "clearly moving" speed, who blocks the view,
+        /// give-way look-ahead time); 0 = every default (exactly 1.5.0). Handed over next to the mode (S2-23 m_JRTuning).
+        /// </summary>
+        private int m_Tuning;
+        /// <summary>JR-T-040 (why slowed, tracked car only): the last look-past scan's hidden vehicles (by a vehicle / a building) and the first occluder.</summary>
+        private int m_WhyHidV, m_WhyHidB;
+        private long m_WhyOcc;
+        public int WhyHiddenVehicles => m_WhyHidV;
+        public int WhyHiddenBuildings => m_WhyHidB;
+        public long WhyOccluder => m_WhyOcc;
 
         // 0.4.10 (G18): m_BoxEntranceLength removed: bands are the painted windows (JRBoxEdges), not t + the box length.
         /// <summary>SetBoxes ran (the box lookups below are valid).</summary>
@@ -441,9 +452,10 @@ namespace JunctionRules.Stage2
 
         public static JRWholeJunction Create(int mode, ComponentLookup<NodeLane> nodeLaneData, ComponentLookup<Owner> ownerData,
             ComponentLookup<Lane> laneData, BufferLookup<Game.Net.SubLane> subLanes, BufferLookup<ConnectedEdge> connectedEdges,
-            NativeArray<long> counters, float vehicleLength = 0f)
+            NativeArray<long> counters, float vehicleLength = 0f, int tuning = 0)
         {
             JRWholeJunction j = default;
+            j.m_Tuning = tuning;   // JR-T-040 (0 = defaults)
             // 0.3.2: the no-push setting travels in the same handed-over int but is not part of the stage 2 mode.
             j.m_NoPushPeople = (mode & Stage2Mode.NoPushPeople) != 0;
             // 0.4.1: so does the zebra rule with its room margin.
@@ -937,6 +949,10 @@ namespace JunctionRules.Stage2
             // false = a pure free-now verdict with the setting on (the exit zebra wait's re-ask): no credit, no sight test, no
             // building query, no hidden-vehicle hold.
             scan.LookPast = freeNow && m_BoxLookPast && lookPast;
+            // JR-T-040: the settings (defaults = the 1.5.0 constants)
+            scan.SightMetres = LookTuning.SightMetres(m_Tuning);
+            scan.MinSpeed = LookTuning.MinSpeed(m_Tuning);
+            scan.AllVehiclesBlock = LookTuning.AllVehiclesBlock(m_Tuning);
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's
             // position unknown: the 50 m along the path fallback (never longer than the radius allows); no distance = nothing seen.
             float2 eye = default;
@@ -944,14 +960,16 @@ namespace JunctionRules.Stage2
             if (scan.LookPast)
             {
                 hasEye = frontToStart >= 0f && Eye(self, ref laneObjects, ref curves, out eye);
-                scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart) : 0f;
+                scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart, scan.SightMetres) : 0f;
+                // JR-T-040 (owner rule B): vehicles hide by straight-line geometry from the eye (else path order)
+                if (hasEye) scan.SetEye(eye.x, eye.y);
                 // JR-T-022d: buildings are tested on the straight line to each target (JRSight.cs) with the lookups and the eye
                 // (JR-T-022e: set only here; FurtherBoxes reads it only when scan.LookPast)
                 m_SightEye = hasEye && m_SightLookups;
             }
-            // JR-T-022d: the lane spans read (filled only with the eye). The declaration stays out here: C# needs it assigned
-            // for the ref uses below, and the job's locals are zero-initialised anyway.
-            FixedList512Bytes<SightSpan> sightSpans = default;
+            // JR-T-040: the look-past's view (vehicle transforms, building test) with the eye; null = vehicles in path order
+            BuildingSight look = hasEye ? LookSight(ref prefabRefs, ref geometries) : default;
+            BuildingSight* sight = hasEye ? &look : null;
             m_FreeNowHeld = false;
             m_LastLightLane = Entity.Null;
             bool unsorted = false;
@@ -960,11 +978,11 @@ namespace JunctionRules.Stage2
             // following another into a box was judged with the leader's room and could be past its braking point when the
             // leader took it (it then rolled in unable to stop).
             if (freeNow) AheadFirst(ref scan, lane, inverse, length, queueFrom >= 0f && queueFrom < fromDriving ? queueFrom : fromDriving, self, safeTimeStep,
-                ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted);
+                ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight);
             if (queueFrom >= 0f && fromDriving > queueFrom)
             {
                 ScanLane(ref scan, lane, StretchGeometry.ToDriving(queueFrom, inverse), inverse, length, (fromDriving - queueFrom) * length, 0f, true, self, safeTimeStep,
-                    ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted);
+                    ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight);
             }
             float read = (1f - fromDriving) * length;
             // 0.4.10 (sweep): a further box on this same lane inside the reach (the car's own band merge covers its length +
@@ -982,12 +1000,9 @@ namespace JunctionRules.Stage2
                 }
             }
             if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))
-            {
                 SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f, eye);   // JR-T-022b
-                NoteSpan(ref sightSpans, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);   // JR-T-022d
-            }
             ScanLane(ref scan, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f, false, self, safeTimeStep, ref laneObjects, ref curves,
-                ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted);
+                ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight);
             if (!scan.Done(read) && m_HasPath)
             {
                 int start = -1;
@@ -1012,15 +1027,11 @@ namespace JunctionRules.Stage2
                     // this box must not be inside another box or before a red light
                     if (freeNow && !inBox && m_BoxLookups) FurtherBoxes(ref scan, nav, navInverse, navCurve, read, ref carLanes, ref curves);
                     if (scan.Blocked) break;
-                    if (hasEye && !inBox)
-                    {
-                        SightCut(ref scan, navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read, eye);   // JR-T-022b
-                        NoteSpan(ref sightSpans, navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read);   // JR-T-022d
-                    }
+                    if (hasEye && !inBox) SightCut(ref scan, navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read, eye);   // JR-T-022b
                     // JR-T-029 (owner rule 4): where on this lane the queue ahead cannot stand (look-past only)
                     if (!inBox && scan.LookPastOn) NoStopZones(ref scan, nav, navInverse, navCurve, read, span, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes);
                     ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, inBox ? 0f : read, inBox, self, safeTimeStep, ref laneObjects,
-                        ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted);
+                        ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight);
                     if (!inBox) read += span;
                 }
             }
@@ -1030,9 +1041,9 @@ namespace JunctionRules.Stage2
             if (scan.LookPast)
             {
                 if (hasEye) scan.LimitSight(read);
+                // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
-                // JR-T-022d (owner ruling 2): about to give room on the look-past: every target must be seen past the buildings
-                BuildingSightCheck(ref scan, hasEye, eye, ref sightSpans, ref prefabRefs, ref geometries);
+                if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); }
             }
             // 0.4.9 (G15b): a vehicle turning into (or out of) a driveway whose body still lies across this lane is not one of
             // this lane's objects (the game lists a car only on its current lane), so the scan above did not see it.
@@ -1051,10 +1062,10 @@ namespace JunctionRules.Stage2
         /// path lanes before <paramref name="lane"/>, and <paramref name="lane"/> from where the path enters it up to the line.
         /// Only vehicles ahead on the same path (downstream): no new wait points back up the road.
         /// </summary>
-        private void AheadFirst(ref RoomScan scan, Entity lane, bool inverse, float length, float boxEntryD, Entity self, float safeTimeStep,
+        private unsafe void AheadFirst(ref RoomScan scan, Entity lane, bool inverse, float length, float boxEntryD, Entity self, float safeTimeStep,
             ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, BuildingSight* sight = null)
         {
             if (lane == m_CurrentLane || lane == m_CurrentLane2)
             {
@@ -1062,7 +1073,7 @@ namespace JunctionRules.Stage2
                 {
                     float ownD = StretchGeometry.ToDriving(own, inverse);
                     if (boxEntryD > ownD) ScanLane(ref scan, lane, own, inverse, length, (boxEntryD - ownD) * length, 0f, true, self, safeTimeStep, ref laneObjects, ref curves,
-                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true);
+                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight);
                 }
                 return;
             }
@@ -1072,20 +1083,20 @@ namespace JunctionRules.Stage2
             if (idx < 0 || idx > MaxRoomLanes) return;   // not on the known path (or far ahead): nothing to add
             float enterGame = m_Path[idx].m_CurvePosition.x, enterD = StretchGeometry.ToDriving(enterGame, inverse);
             if (boxEntryD > enterD) ScanLane(ref scan, lane, enterGame, inverse, length, (boxEntryD - enterD) * length, 0f, true, self, safeTimeStep, ref laneObjects, ref curves,
-                ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true);
+                ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight);
             for (int j = 0; j < idx; j++)
             {
                 CarNavigationLane nav = m_Path[j];
                 if (!curves.TryGetComponent(nav.m_Lane, out Curve nc)) continue;
                 bool ni = nav.m_CurvePosition.y < nav.m_CurvePosition.x;
                 ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, ni, nc.m_Length, math.abs(nav.m_CurvePosition.y - nav.m_CurvePosition.x) * nc.m_Length, 0f, true, self,
-                    safeTimeStep, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true);
+                    safeTimeStep, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight);
             }
             if (m_CurrentLane != Entity.Null && curves.TryGetComponent(m_CurrentLane, out Curve cc) && OwnPosition(m_CurrentLane, self, ref laneObjects, out float cur, out bool curInverse))
             {
                 float rest = curInverse ? cur : 1f - cur;
                 ScanLane(ref scan, m_CurrentLane, cur, curInverse, cc.m_Length, rest * cc.m_Length, 0f, true, self, safeTimeStep, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true);
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight);
             }
         }
 
@@ -1267,7 +1278,7 @@ namespace JunctionRules.Stage2
         /// HasRoomPast: vehicles on each lane ahead of where the path enters it, in path order, up to MaxRoomLanes lanes; a
         /// lane that is not a car lane (parking space, spawn location) ends the read (the rest counts as free).
         /// </summary>
-        private bool HasRoomInto(int from, Entity self, float safeTimeStep, ref ComponentLookup<Game.Net.CarLane> carLanes, ref BufferLookup<LaneObject> laneObjects,
+        private unsafe bool HasRoomInto(int from, Entity self, float safeTimeStep, ref ComponentLookup<Game.Net.CarLane> carLanes, ref BufferLookup<LaneObject> laneObjects,
             ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars)
         {
@@ -1428,10 +1439,10 @@ namespace JunctionRules.Stage2
         /// path order. JR-T-010-r: a buffer already in reading order is read straight; objects more than MaxRearReach
         /// behind <paramref name="from"/> are never selected.
         /// </summary>
-        private static void ScanLane(ref RoomScan scan, Entity lane, float from, bool inverse, float laneLength, float span, float baseDistance,
+        private static unsafe void ScanLane(ref RoomScan scan, Entity lane, float from, bool inverse, float laneLength, float span, float baseDistance,
             bool queued, Entity self, float safeTimeStep, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false, BuildingSight* sight = null)
         {
             if (!laneObjects.TryGetBuffer(lane, out DynamicBuffer<LaneObject> objects) || objects.Length == 0) return;
             bool hasCurve = curves.TryGetComponent(lane, out Curve curve);
@@ -1490,8 +1501,10 @@ namespace JunctionRules.Stage2
                     {
                         // JR-T-022: a vehicle the car follows through the box: its forward speed decides whether the queue is clearly moving
                         Entity lw = controllers.TryGetComponent(e, out Controller lc) && lc.m_Controller != Entity.Null ? lc.m_Controller : e;
+                        // JR-T-040 (owner rule B, replaces JR-T-022f): a blocking vehicle queued ahead blocks the view with its footprint
+                        VehicleBox qb = sight != null && scan.HasEye ? Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight) : default;
                         scan.AddQueued(MathUtils.Size(g.m_Bounds.z), ForwardSpeed(e, o.m_CurvePosition.x, inverse, hasCurve, curve, ref moving), lw.Index, lw.Version,
-                            BlocksView(pr.m_Prefab, ref prefabCars));   // JR-T-022f: a large vehicle ahead switches the look-past off (1.0.1 verdict)
+                            BlocksView(pr.m_Prefab, ref prefabCars), in qb);
                         continue;
                     }
                     scan.AddQueued(MathUtils.Size(g.m_Bounds.z));
@@ -1508,10 +1521,19 @@ namespace JunctionRules.Stage2
                 Entity who = controllers.TryGetComponent(e, out Controller wc) && wc.m_Controller != Entity.Null ? wc.m_Controller : e;
                 if (scan.LookPast)
                 {
-                    // JR-T-022: its forward speed and the distance it covers at the least if it brakes now (from the same braking distance)
+                    // JR-T-022: its forward speed (JR-T-040: every size judged alike)
                     float fwd = noCredit ? 0f : ForwardSpeed(e, o.m_CurvePosition.x, inverse, hasCurve, curve, ref moving);
-                    scan.Add(baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd,
-                        RoomScan.GuaranteedTravel(credit, fwd, safeTimeStep), BlocksView(pr.m_Prefab, ref prefabCars));   // JR-T-022b: large = hides what lies beyond it
+                    float rear = baseDistance + d + g.m_Bounds.min.z;
+                    VehicleBox vb = default;
+                    if (sight != null && scan.HasEye)
+                    {
+                        // JR-T-040 (owner rule B + ruling 4): its footprint; the building test only when it can still be read
+                        // (within the sight radius and not already hidden by a blocking vehicle): one tree query per vehicle
+                        vb = Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight);
+                        if (vb.Valid && sight->HasBuildings && !(rear > scan.SightLeft) && !scan.VehicleHides(vb, who.Index, who.Version, out _, out _))
+                            vb.BuildingHidden = scan.BuildingHides(ref *sight, vb);
+                    }
+                    scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb);
                     continue;
                 }
                 scan.Add(baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version);
@@ -1519,8 +1541,32 @@ namespace JunctionRules.Stage2
         }
 
         /// <summary>
+        /// JR-T-040: a lane object's footprint for the sight lines (Core VehicleBox): its object bounds at its Transform (the
+        /// job's transform lookup, SetSight), else at its point on the lane curve facing the driving direction. Not known =
+        /// default (never blocks, never hidden).
+        /// </summary>
+        private static unsafe VehicleBox Footprint(Entity e, float curvePosition, bool inverse, bool hasCurve, Curve curve, ObjectGeometryData g, BuildingSight* sight)
+        {
+            float3 p, f;
+            if (sight != null && sight->Transforms != null && sight->Transforms->TryGetComponent(e, out Transform tr))
+            {
+                p = tr.m_Position;
+                f = math.forward(tr.m_Rotation);
+            }
+            else if (hasCurve)
+            {
+                p = MathUtils.Position(curve.m_Bezier, curvePosition);
+                f = MathUtils.Tangent(curve.m_Bezier, curvePosition);
+                if (inverse) f = -f;
+            }
+            else return default;
+            return VehicleBox.At(p.x, p.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
+        }
+
+        /// <summary>
         /// JR-T-022b: the vehicle (or trailer) blocks the driver's view: its prefab's game SizeClass is Large (lorries, buses,
-        /// articulated tractors and trailers; RoomScan.BlocksView). Cars (Small) and vans (Medium) do not.
+        /// articulated tractors and trailers; RoomScan.BlocksView). Cars (Small) and vans (Medium) do not (JR-T-040: unless the
+        /// setting "What blocks the view" is All vehicles, RoomScan.AllVehiclesBlock).
         /// </summary>
         private static bool BlocksView(Entity prefab, ref ComponentLookup<CarData> prefabCars)
             => prefabCars.TryGetComponent(prefab, out CarData d) && RoomScan.BlocksView((int)d.m_SizeClass);
@@ -1547,7 +1593,7 @@ namespace JunctionRules.Stage2
         {
             if (!(scan.SightLeft > baseDistance)) return;
             Bezier4x3 b = c.m_Bezier;
-            if (SightLine.FirstExit(b.a.x, b.a.z, b.b.x, b.b.z, b.c.x, b.c.z, b.d.x, b.d.z, eye.x, eye.y, RoomScan.LookPastSightMetres, tFrom, tTo, out float t))
+            if (SightLine.FirstExit(b.a.x, b.a.z, b.b.x, b.b.z, b.c.x, b.c.z, b.d.x, b.d.z, eye.x, eye.y, scan.SightMetres, tFrom, tTo, out float t))
                 scan.LimitSight(baseDistance + math.abs(t - tFrom) * length);
         }
 
@@ -1757,7 +1803,7 @@ namespace JunctionRules.Stage2
             if (!inScope || projectedY == originalY) return projectedY;
             if (StretchState.UndoProjection(m_OvPhase, objectPastStart)) return originalY;
             if (!Projecting) return projectedY;
-            float extended = ArrivalProjection.ExtendLookAhead(originalY, projectedY, m_OvDelta);
+            float extended = ArrivalProjection.ExtendLookAhead(originalY, projectedY, m_OvDelta, LookTuning.LookAhead(m_Tuning));   // JR-T-040 (A4)
             if (Counting)
             {
                 bool stockCounts = flag2 ? projectedY < threshold : projectedY > threshold;

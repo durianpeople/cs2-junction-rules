@@ -1821,7 +1821,7 @@ namespace JunctionRules.Stage2
                 // 0.4.11 (G21): an entrant's scan (m_EntryScan) also lets a standing vehicle that waits for a gap to turn in go unseen
                 // (two facing entrances would otherwise wait for each other); exits still wait for it (it stands in the lane they join).
                 if (entering && Counting) { if (m_EntryScan) m_EntryEntrantIgnored = true; else m_ExitEntrantIgnored = true; }
-                if (ExitGiveWay.VehicleBlocks(gap, occupies, speed, braking, delta, entering)) { m_LastBlocker = e; m_LastBlockerStanding = ExitTrace.Standing(speed); return true; }   // 0.4.9 (G17): the exit's blocker; 0.4.12 (G27): standing or moving, for the trace
+                if (ExitGiveWay.VehicleBlocks(gap, occupies, speed, braking, delta, entering, LookTuning.LookAhead(m_Tuning))) { m_LastBlocker = e; m_LastBlockerStanding = ExitTrace.Standing(speed); return true; }   // 0.4.9 (G17): the exit's blocker; 0.4.12 (G27): standing or moving, for the trace
             }
             return false;
         }

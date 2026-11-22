@@ -1,0 +1,115 @@
+using System.Threading;
+
+namespace JunctionRules.Core
+{
+    /// <summary>
+    /// JR-T-040 (1.6.0, owner 22 Nov 2026): the four look-ahead settings, packed into one int handed to the navigation job
+    /// next to the stage 2 mode (whose 32 bits are all taken). Every field is 0 at its default, so a tuning of 0 (also a
+    /// job struct made with <c>default</c>, as the tests do) is exactly the 1.5.0 behaviour.
+    /// Bits 0-7: look-ahead distance at a box in steps of <see cref="SightStep"/> m (0 = <see cref="RoomScan.LookPastSightMetres"/>).
+    /// Bits 8-15: "clearly moving" speed in km/h (0 = 18 km/h = <see cref="RoomScan.LookPastMinSpeed"/>, exactly 5 m/s).
+    /// Bits 16-19: give-way look-ahead time in half seconds + 1 (0 = <see cref="ArrivalProjection.StockLookAhead"/>, 2 s).
+    /// Bit 20: who blocks the view: 0 = large vehicles only (default), 1 = all vehicles.
+    /// Pure arithmetic: Burst-safe.
+    /// </summary>
+    public static class LookTuning
+    {
+        public const float SightMin = 25f, SightMax = 250f, SightStep = 5f;
+        public const int SpeedKmhMin = 5, SpeedKmhMax = 50, SpeedKmhStep = 1;
+        /// <summary>18 km/h = 5 m/s exactly (<see cref="SpeedFromKmh"/>: 18 * 5 / 18 = 5 in float arithmetic).</summary>
+        public const int DefaultSpeedKmh = 18;
+        public const float LookAheadMin = 0f, LookAheadMax = 6f, LookAheadStep = 0.5f;
+
+        private const int SightMask = 0xFF, SpeedShift = 8, SpeedMask = 0xFF << SpeedShift;
+        private const int AheadShift = 16, AheadMask = 0xF << AheadShift;
+        public const int AllVehiclesBit = 1 << 20;
+
+        /// <summary>km/h to m/s as kmh * 5 / 18 (exact for the 18 km/h default: 90 / 18 = 5).</summary>
+        public static float SpeedFromKmh(int kmh) => kmh * 5f / 18f;
+
+        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        public static int Pack(float sightMetres, int speedKmh, float lookAheadSeconds, bool allVehiclesBlock)
+        {
+            int t = 0;
+            float s = Clamp(sightMetres, SightMin, SightMax);
+            int si = (int)System.Math.Round(s / SightStep);
+            if (si * SightStep != RoomScan.LookPastSightMetres) t |= si & SightMask;
+            int k = speedKmh < SpeedKmhMin ? SpeedKmhMin : speedKmh > SpeedKmhMax ? SpeedKmhMax : speedKmh;
+            if (k != DefaultSpeedKmh) t |= (k << SpeedShift) & SpeedMask;
+            float a = Clamp(lookAheadSeconds, LookAheadMin, LookAheadMax);
+            int hs = (int)System.Math.Round(a * 2f);
+            if (hs * 0.5f != ArrivalProjection.StockLookAhead) t |= ((hs + 1) << AheadShift) & AheadMask;
+            if (allVehiclesBlock) t |= AllVehiclesBit;
+            return t;
+        }
+
+        /// <summary>A1: the sight radius at a box (m).</summary>
+        public static float SightMetres(int tuning)
+        {
+            int si = tuning & SightMask;
+            return si == 0 ? RoomScan.LookPastSightMetres : si * SightStep;
+        }
+
+        /// <summary>A2: the "clearly moving" speed (m/s).</summary>
+        public static float MinSpeed(int tuning)
+        {
+            int k = (tuning & SpeedMask) >> SpeedShift;
+            return k == 0 ? RoomScan.LookPastMinSpeed : SpeedFromKmh(k);
+        }
+
+        /// <summary>A2 in km/h (for the log).</summary>
+        public static int MinSpeedKmh(int tuning)
+        {
+            int k = (tuning & SpeedMask) >> SpeedShift;
+            return k == 0 ? DefaultSpeedKmh : k;
+        }
+
+        /// <summary>A3: every vehicle blocks the view (false = large vehicles only).</summary>
+        public static bool AllVehiclesBlock(int tuning) => (tuning & AllVehiclesBit) != 0;
+
+        /// <summary>A4: the give-way look-ahead time (s).</summary>
+        public static float LookAhead(int tuning)
+        {
+            int hs = (tuning & AheadMask) >> AheadShift;
+            return hs == 0 ? ArrivalProjection.StockLookAhead : (hs - 1) * 0.5f;
+        }
+
+        public static string Describe(int tuning)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            return "look-ahead at a box " + SightMetres(tuning).ToString("0", ci) + " m, clearly moving from " + MinSpeedKmh(tuning).ToString(ci)
+                + " km/h, view blocked by " + (AllVehiclesBlock(tuning) ? "all vehicles" : "large vehicles only")
+                + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s";
+        }
+
+        private static float Clamp(float v, float lo, float hi) => !(v >= lo) ? lo : v > hi ? hi : v;
+    }
+
+    /// <summary>JR-T-040 (setting A3 "What blocks the view"): who hides what lies behind it from a driver at a box.</summary>
+    public enum BoxViewBlockers
+    {
+        /// <summary>Only large vehicles (the game's SizeClass Large: lorries, buses, articulated tractors and trailers). Default.</summary>
+        LargeVehicles = 0,
+        /// <summary>Every vehicle.</summary>
+        AllVehicles = 1,
+    }
+
+    /// <summary>JR-T-040: the look-ahead tuning for the next step (main thread writes, the copy's OnUpdate reads; as Stage2Handoff).</summary>
+    public static class TuningHandoff
+    {
+        private static int s_Tuning;
+        private static int s_Logged = -1;
+
+        public static int Requested => Volatile.Read(ref s_Tuning);
+
+        /// <summary>Publishes the tuning; returns a log line when it changed (or the first time), else null.</summary>
+        public static string Publish(int tuning)
+        {
+            Volatile.Write(ref s_Tuning, tuning);
+            if (tuning == s_Logged) return null;
+            bool first = s_Logged == -1;
+            s_Logged = tuning;
+            return (first ? "look-ahead settings: " : "look-ahead settings changed (applies at the next simulation step): ") + LookTuning.Describe(tuning);
+        }
+    }
+}

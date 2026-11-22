@@ -120,7 +120,7 @@ namespace JunctionRules.Tests
             Check(yb.Contains("role == BoxDriving.EntranceRole.Entering") && yb.Contains("EnteringHold(") && yb.Contains("m_EdgeLaneData.HasComponent(nextLane)"),
                 "BoxHold judges Entering cars; a lane change (EdgeLane of the same road) is not an entry");
             string whole = File.ReadAllText(Path.Combine(root, "Stage2", "JRWholeJunction.cs"));
-            Check(whole.Contains("private bool HasRoomInto(") && whole.Contains("Stage2Counters.EntranceHeldEntering"), "room into the building: same RoomScan / ScanLane as HasRoomPast; counted");
+            Check(whole.Contains("private unsafe bool HasRoomInto(") && whole.Contains("Stage2Counters.EntranceHeldEntering"), "room into the building: same RoomScan / ScanLane as HasRoomPast; counted");
         }
 
         private static void G9EntranceLogTests()

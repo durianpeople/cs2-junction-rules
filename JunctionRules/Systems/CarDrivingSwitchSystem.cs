@@ -218,6 +218,9 @@ namespace JunctionRules.Systems
                 // JR-T-022: look past the car in front at a box.
                 Mod.Settings == null || Mod.Settings.BoxLookPast);
             Stage2Handoff.Publish(stage2Mode);
+            // JR-T-040: the four look-ahead settings (a second int: the mode's 32 bits are all taken); logged when they change
+            string tuningNote = TuningHandoff.Publish(Mod.Settings != null ? Mod.Settings.LookTuningValue() : 0);
+            if (tuningNote != null) Mod.log.Info(tuningNote);
             // 0.4.7 (G1): the per-vehicle exit trace (logged by the copy side, rate-limited).
             ExitTraceHandoff.Publish(Mod.Settings != null && Mod.Settings.ExitTrace);
             UpdateBoxEdges((stage2Mode & Stage2Mode.BoxEntrances) != 0);

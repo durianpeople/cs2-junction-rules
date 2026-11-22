@@ -172,7 +172,13 @@ namespace JunctionRules.Tests
         /// <summary>JR-T-027 sim: this step's closed stop point (NaN = open or not seen).</summary>
         private static float s_SimStopAt = float.NaN;
 
-        private static bool SimLarge(SimVehicle o) => o.Length >= 12f || o.ArticElement;
+        /// <summary>
+        /// JR-T-040 sim: who blocks the view (0 = large vehicles only, the default; 1 = every vehicle, setting A3 "All vehicles";
+        /// 2 = no vehicle, only to split the 1.6.0 rulings' effects in the digest numbers). SizeClass Large decides nothing else.
+        /// </summary>
+        private static int s_SimBlockers;
+
+        private static bool SimLarge(SimVehicle o) => s_SimBlockers == 1 || (s_SimBlockers == 0 && (o.Length >= 12f || o.ArticElement));
 
         private static float SimBraking(SimVehicle o) => o.Speed > 0.001f ? 0.5f * o.Speed * o.Speed / o.Decel + o.Speed * SimDt : 0f;
 
@@ -251,7 +257,7 @@ namespace JunctionRules.Tests
                 if (scan.Blocked) break;
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
                 if (legacy || o.Id < 0) scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1);   // a light's stop line: the old call
-                else scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, RoomScan.GuaranteedTravel(SimBraking(o), o.Speed, SimDt), SimLarge(o));
+                else scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, SimLarge(o));
                 Extensions();
             }
             if (!legacy) scan.FinishLookPast();

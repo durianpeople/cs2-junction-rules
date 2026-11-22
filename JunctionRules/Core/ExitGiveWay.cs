@@ -129,6 +129,13 @@ namespace JunctionRules.Core
         /// short of the exit) does not block; one standing on it does.
         /// </summary>
         public static bool VehicleBlocks(float gap, bool occupies, float speed, float braking, float delta)
+            => VehicleBlocks(gap, occupies, speed, braking, delta, false, ArrivalProjection.StockLookAhead);
+
+        /// <summary>
+        /// JR-T-040 (setting "Give-way look-ahead time", A4, rulings item 5: the same idea as the Whole junction projection): as
+        /// above with the look-ahead <paramref name="lookAhead"/> (s) in place of the stock 2 s. Default 2 s = the same bits.
+        /// </summary>
+        public static bool VehicleBlocks(float gap, bool occupies, float speed, float braking, float delta, float lookAhead)
         {
             if (occupies || !(gap > 0f)) return true;
             // 0.4.8 (G7, owner: the exit gives way to the westbound truck right next to it): a road vehicle standing or
@@ -137,7 +144,7 @@ namespace JunctionRules.Core
             // block (0.4.7 review F2: a jam that stopped short of the exit).
             if (gap <= PresentMetres) return true;
             if (!(speed > 0f)) return false;
-            float reach = (braking > 0f ? braking : 0f) + speed * (ArrivalProjection.StockLookAhead + (delta > 0f ? delta : 0f));
+            float reach = (braking > 0f ? braking : 0f) + speed * ((lookAhead > 0f ? lookAhead : 0f) + (delta > 0f ? delta : 0f));
             return reach >= gap;
         }
 
@@ -151,10 +158,14 @@ namespace JunctionRules.Core
         /// moving towards it still blocks exactly as before.
         /// </summary>
         public static bool VehicleBlocks(float gap, bool occupies, float speed, float braking, float delta, bool waitingToEnter)
+            => VehicleBlocks(gap, occupies, speed, braking, delta, waitingToEnter, ArrivalProjection.StockLookAhead);
+
+        /// <summary>JR-T-040 (A4): as above with the give-way look-ahead time <paramref name="lookAhead"/> (s; stock 2 s).</summary>
+        public static bool VehicleBlocks(float gap, bool occupies, float speed, float braking, float delta, bool waitingToEnter, float lookAhead)
         {
-            if (!waitingToEnter || occupies || !(gap > 0f) || speed > EnteringStandSpeed) return VehicleBlocks(gap, occupies, speed, braking, delta);
+            if (!waitingToEnter || occupies || !(gap > 0f) || speed > EnteringStandSpeed) return VehicleBlocks(gap, occupies, speed, braking, delta, lookAhead);
             if (!(speed > 0f)) return false;
-            float reach = (braking > 0f ? braking : 0f) + speed * (ArrivalProjection.StockLookAhead + (delta > 0f ? delta : 0f));
+            float reach = (braking > 0f ? braking : 0f) + speed * ((lookAhead > 0f ? lookAhead : 0f) + (delta > 0f ? delta : 0f));
             return reach >= gap;
         }
 

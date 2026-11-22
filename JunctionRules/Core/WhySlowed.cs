@@ -104,13 +104,16 @@ namespace JunctionRules.Core
         None = 0,
         /// <summary>A vehicle it follows through the box is slower than LookPastMinSpeed.</summary>
         SlowAhead = 1,
-        /// <summary>The room it needs ends beyond a large vehicle that ends the view.</summary>
+        /// <summary>RETIRED 1.6.0 (JR-T-040, owner ruling 3: the room's end needs no sight test): never set; id kept, never reused.</summary>
         ViewEndsAtLarge = 2,
         /// <summary>The room it needs ends beyond what the driver sees (radius / path read). 1.2.0 only: JR-T-029 (1.3.0) no longer sets it.</summary>
         BeyondSight = 3,
-        /// <summary>A building blocks the straight line of sight to a credited vehicle (1.2.0 also tested the end of the room; 1.3.0 does not).</summary>
+        /// <summary>
+        /// RETIRED 1.6.0 (JR-T-040, owner ruling 4: a vehicle hidden by a building is not read at all, no hold): never set; id
+        /// kept, never reused. The why readout's "hidden" block counts what buildings hid instead.
+        /// </summary>
         Building = 4,
-        /// <summary>A large vehicle queued ahead switched the look-past off for this decision (free-now verdict).</summary>
+        /// <summary>RETIRED 1.6.0 (JR-T-040: JR-T-022f removed; a queued blocking vehicle hides by geometry): never set; id kept, never reused.</summary>
         LargeQueuedAhead = 5,
         /// <summary>JR-T-029: the vehicles ahead packed behind the standing one / red line had to skip a zebra: the car's room is gone.</summary>
         QueuePushedByZebra = 6,
@@ -323,6 +326,20 @@ namespace JunctionRules.Core
         /// <summary>The car's limit before the game's turning / reversing tail (NaN = the step returned before it).</summary>
         public float BeforeSteer;
 
+        /// <summary>
+        /// JR-T-040 (information only): what the box look-past of this step did not read because something hid it: vehicles
+        /// hidden by a blocking vehicle / by a building, and the first vehicle that hid one (JunctionWatch key; 0 = none).
+        /// </summary>
+        public int HiddenVehicles, HiddenBuildings;
+        public long Occluder;
+
+        /// <summary>JR-T-040: the box hook's hidden counts (kept when it hid something; the last such hook of the step wins).</summary>
+        public void NoteHidden(int byVehicle, int byBuilding, long occluder)
+        {
+            if (byVehicle <= 0 && byBuilding <= 0) return;
+            HiddenVehicles = byVehicle; HiddenBuildings = byBuilding; Occluder = occluder;
+        }
+
         /// <summary>Final limit and record differ by more than this (m/s): the record does not explain the limit.</summary>
         public const float Tolerance = 0.001f;
 
@@ -334,6 +351,7 @@ namespace JunctionRules.Core
             Bound.Distance = float.NaN;
             Bound.Extra = float.NaN;
             BeforeSteer = float.NaN;
+            HiddenVehicles = 0; HiddenBuildings = 0; Occluder = 0;
         }
 
         public void Bind(WhyRule rule, float limit, long blocker, long lane, float distance, float extra)
@@ -415,7 +433,9 @@ namespace JunctionRules.Core
     public static class WhySlot
     {
         public const int Tracked = 0, Seq = 1, Frame = 2, Car = 3, Rule = 4, Blocker = 5, Lane = 6, DistLimit = 7, ExtraSpeed = 8, Pos = 9, FinalGameType = 10, GameBlocker = 11;
-        public const int Length = 12;
+        /// <summary>JR-T-040: hidden counts (by vehicle hi / by building lo) and the first occluder (appended: older indices unchanged).</summary>
+        public const int Hidden = 12, Occluder = 13;
+        public const int Length = 14;
 
         /// <summary>NaN / out of range stored as this.</summary>
         public const int NaNFixed = int.MinValue;
@@ -444,6 +464,12 @@ namespace JunctionRules.Core
         /// <summary>Job side: one car-step of the tracked car (seqlock write). The caller already checked <see cref="ShouldWrite"/>.</summary>
         public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType)
             where S : struct, IWhySlotStore
+            => Write(ref store, frame, car, in r, speed, x, z, finalLimit, gameBlocker, gameType, 0, 0, 0);
+
+        /// <summary>JR-T-040: as above with the look-past's hidden counts and first occluder.</summary>
+        public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
+            int hiddenByVehicle, int hiddenByBuilding, long occluder)
+            where S : struct, IWhySlotStore
         {
             long seq = store.Read(Seq);
             if ((seq & 1) == 0) seq++;
@@ -458,6 +484,8 @@ namespace JunctionRules.Core
             store.Write(Pos, Pack2(ToFixed(x, PosScale), ToFixed(z, PosScale)));
             store.Write(FinalGameType, Pack2(ToFixed(finalLimit, MilliScale), gameType));
             store.Write(GameBlocker, gameBlocker);
+            store.Write(Hidden, Pack2(hiddenByVehicle, hiddenByBuilding));
+            store.Write(Occluder, occluder);
             store.WriteSeq(seq + 1);   // even: done
         }
 
@@ -483,6 +511,10 @@ namespace JunctionRules.Core
             s.FinalLimit = FromFixed(Hi(fg), MilliScale);
             s.GameBlockerType = Lo(fg);
             s.GameBlocker = store.Read(GameBlocker);
+            long h = store.Read(Hidden);
+            s.HiddenByVehicle = Hi(h);
+            s.HiddenByBuilding = Lo(h);
+            s.Occluder = store.Read(Occluder);
             return store.Read(Seq) == a;
         }
     }
@@ -511,6 +543,9 @@ namespace JunctionRules.Core
         /// <summary>The game's Blocker component after the step (entity, BlockerType byte).</summary>
         public long GameBlocker;
         public int GameBlockerType;
+        /// <summary>JR-T-040 (information): vehicles the box look-past did not read, hidden by a vehicle / a building; the first vehicle occluder.</summary>
+        public int HiddenByVehicle, HiddenByBuilding;
+        public long Occluder;
         /// <summary>Filled on the main thread (entity components): what the blocker is and where.</summary>
         public WhyKind BlockerKind;
         public float BlockerX, BlockerZ;
@@ -709,6 +744,11 @@ namespace JunctionRules.Core
             j.Prop("finalLimit", s.FinalLimit, 3);
             j.Prop("gameBlocker", s.GameBlocker == 0 ? null : KeyText(s.GameBlocker));
             j.Prop("gameBlockerType", JunctionWatch.BlockerTypeName(s.GameBlockerType));
+            // JR-T-040: what the look-past did not read and what hid it (information; null = nothing hidden)
+            j.Name("hidden");
+            if (s.HiddenByVehicle <= 0 && s.HiddenByBuilding <= 0) j.Null();
+            else j.BeginObject().Prop("byVehicle", (double)s.HiddenByVehicle, 0).Prop("byBuilding", (double)s.HiddenByBuilding, 0)
+                .Prop("occluder", s.Occluder == 0 ? null : KeyText(s.Occluder)).EndObject();
             j.EndObject();
         }
 

@@ -24,6 +24,9 @@ namespace JunctionRules.Stage2
         /// <summary>The mode the copy's last navigation step ran with (main thread).</summary>
         public static int AppliedMode { get; private set; }
 
+        /// <summary>JR-T-040: the look-ahead settings (Core LookTuning) the copy's last navigation step ran with (main thread; S2-23 hands it to the job).</summary>
+        public static int AppliedTuning { get; private set; }
+
         /// <summary>Number of copy navigation steps so far (lets the probe see which steps ran with which rule).</summary>
         public static long Steps { get; private set; }
 
@@ -38,6 +41,7 @@ namespace JunctionRules.Stage2
             if (!s_SafetyEvents.IsCreated) s_SafetyEvents = new NativeArray<long>(SafetyEventSlots, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             if (!s_TraceRing.IsCreated) s_TraceRing = new NativeArray<long>(ExitTrace.RingLength, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             AppliedMode = Stage2Handoff.Requested;
+            AppliedTuning = TuningHandoff.Requested;   // JR-T-040
             bool trace = ExitTraceHandoff.Requested;
             if (!s_TraceLogged || trace != TraceOn)
             {

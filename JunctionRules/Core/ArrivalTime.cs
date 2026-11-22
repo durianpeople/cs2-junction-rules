@@ -148,10 +148,25 @@ namespace JunctionRules.Core
         /// applied only where stock applied its own (stockY != originalY). delta = 0 returns stock exactly.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float ExtendLookAhead(float originalY, float stockY, float delta)
+        public static float ExtendLookAhead(float originalY, float stockY, float delta) => ExtendLookAhead(originalY, stockY, delta, StockLookAhead);
+
+        /// <summary>
+        /// JR-T-040 (setting "Give-way look-ahead time", A4): as above with the look-ahead time <paramref name="lookAhead"/> (s) in
+        /// place of the stock 2 s: y + v * (lookAhead + delta) / len. The stock projection stockY - originalY = v * 2 / len is
+        /// scaled, so the divisor stays the stock constant 2 (a 0 s setting never divides by zero; 0 s + delta 0 = no projection).
+        /// At the default 2 s exactly the 3-argument version (same expression, same bits).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ExtendLookAhead(float originalY, float stockY, float delta, float lookAhead)
         {
-            if (stockY == originalY || !(delta > 0f)) return stockY;
-            return originalY + (stockY - originalY) * ((StockLookAhead + delta) / StockLookAhead);
+            if (stockY == originalY) return stockY;
+            if (!(delta > 0f))
+            {
+                if (lookAhead == StockLookAhead) return stockY;
+                delta = 0f;
+            }
+            float a = lookAhead > 0f ? lookAhead : 0f;
+            return originalY + (stockY - originalY) * ((a + delta) / StockLookAhead);
         }
 
         /// <summary>

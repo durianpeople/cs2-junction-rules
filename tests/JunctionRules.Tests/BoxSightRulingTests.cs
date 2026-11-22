@@ -4,152 +4,239 @@ using JunctionRules.Core;
 namespace JunctionRules.Tests
 {
     /// <summary>
-    /// JR-T-022d (owner rulings 19 Nov 2026, binding): (1) vehicles hidden beyond a large vehicle are NOT READ AT ALL; the view
-    /// ends at the large vehicle, which itself counts with its own speed (less RoomScan.LookPastLargeMargin); (2) buildings
-    /// block the view: a straight 2D line from the driver to each look-past target must cross no building footprint.
+    /// JR-T-022d / JR-T-040 (1.6.0, owner rule B + rulings 22 Nov 2026, binding): (1) every SEEN vehicle, any size, is judged
+    /// like an ordinary car (no large-vehicle margin or guaranteed-travel credit); (B) vehicles block the view by straight-line
+    /// geometry: a vehicle past the box is read only when the 2D segment from the driver's eye to its rear crosses no blocking
+    /// vehicle's footprint (SizeClass Large, or every vehicle with "All vehicles"); (3) the end of the room relied on needs no
+    /// sight test; (4) anything hidden, by a building or a blocking vehicle, is NOT READ AT ALL (no credit, no block, no hold).
+    /// Driver position unknown: path order (everything after a blocking vehicle is not read).
     /// </summary>
     internal static partial class Program
     {
         /// <summary>
-        /// The tests' sight: the car's path past the window start as a polyline (path metres along it), the driver's eye and a
-        /// list of building footprints (cx, cz, fx, fz, minX, maxX, minZ, maxZ each), tested with the same Core geometry as the
-        /// job (SightLine.SightBlocked: a footprint containing the eye does not block). Counts its queries (the job queries the search tree once per call).
+        /// The tests' building test: a list of building footprints (cx, cz, fx, fz, minX, maxX, minZ, maxZ each), tested with the
+        /// same Core geometry as the job (SightLine.SightBlocked: a footprint containing the eye does not block). Counts queries.
         /// </summary>
-        private struct PolySight : ISightTest
+        private struct BoxLines : ISightTest
         {
-            public float Ex, Ez;
-            public float[] Px, Pz;
             public float[] Boxes;
             public int Queries;
 
-            public bool Seen(float d)
+            public bool LineClear(float ax, float az, float bx, float bz)
             {
                 Queries++;
-                float x = Px[Px.Length - 1], z = Pz[Pz.Length - 1], at = 0f;
-                bool placed = false;
-                for (int i = 1; i < Px.Length; i++)
-                {
-                    float len = (float)Math.Sqrt((Px[i] - Px[i - 1]) * (Px[i] - Px[i - 1]) + (Pz[i] - Pz[i - 1]) * (Pz[i] - Pz[i - 1]));
-                    if (d <= at + len)
-                    {
-                        float u = len > 0f ? (d - at) / len : 0f;
-                        x = Px[i - 1] + u * (Px[i] - Px[i - 1]);
-                        z = Pz[i - 1] + u * (Pz[i] - Pz[i - 1]);
-                        placed = true;
-                        break;
-                    }
-                    at += len;
-                }
-                if (!placed) return false;   // beyond the path read: not seen (as the job)
                 for (int b = 0; Boxes != null && b + 7 < Boxes.Length; b += 8)
-                    if (SightLine.SightBlocked(Ex, Ez, x, z, Boxes[b], Boxes[b + 1], Boxes[b + 2], Boxes[b + 3], Boxes[b + 4], Boxes[b + 5], Boxes[b + 6], Boxes[b + 7]))
+                    if (SightLine.SightBlocked(ax, az, bx, bz, Boxes[b], Boxes[b + 1], Boxes[b + 2], Boxes[b + 3], Boxes[b + 4], Boxes[b + 5], Boxes[b + 6], Boxes[b + 7]))
                         return false;
                 return true;
             }
         }
 
+        // The straight test road: the eye at (0, 0), the car's path runs north (+z); the window start (the box's far end) is at
+        // z = Window, so a vehicle whose rear is r path metres past it has its rear at z = Window + r.
+        private const float Window = 10f;
+
+        /// <summary>A vehicle on the straight road: rear r past the window start, length len, width 2.5 m (x -1.25..1.25), facing north.</summary>
+        private static VehicleBox OnRoad(float rear, float len, float x = 0f)
+            => VehicleBox.At(x, Window + rear + 0.5f * len, 0f, 1f, -1.25f, 1.25f, -0.5f * len, 0.5f * len);
+
+        private static RoomScan EyeScan(float vehicleLength, bool eye = true, bool allBlock = false)
+        {
+            RoomScan r = RoomScan.Begin(vehicleLength, 1f);
+            r.FreeNow = true; r.LookPast = true; r.SightLeft = float.MaxValue;
+            r.AllVehiclesBlock = allBlock;
+            if (eye) r.SetEye(0f, 0f);
+            return r;
+        }
+
         private static void BoxSightOwnerRulingTests()
         {
-            // ======== ruling 1: hidden beyond a large vehicle = not read at all; the view ends at it
-            RoomScan Truck(bool lookPast, float need, bool large, float speed, float travel, float beyondRear, float beyondSpeed, out RoomScan r)
+            // ======== ruling 1 (owner, 22 Nov 2026): a seen large vehicle is judged like any car, by its own speed
+            RoomScan Judge(bool large, float speed, float need)
             {
-                r = RoomScan.Begin(need - 1f, 1f);
-                r.FreeNow = true; r.LookPast = lookPast; r.SightLeft = 50f;
-                r.Add(1f, 12f, travel + speed, 3, 1, speed, travel, large);   // a 12 m vehicle, rear 1 m past the box (front 13 m)
-                if (beyondRear >= 0f) r.Add(beyondRear, 4.2f, beyondSpeed, 4, 1, beyondSpeed, beyondSpeed);
+                RoomScan r = EyeScan(need - 1f);
+                r.Add(1f, 12f, speed, 3, 1, speed, large, OnRoad(1f, 12f));
                 r.FinishLookPast();
                 return r;
             }
-            // (a) fast lorry; X (an artic, needs 17.5 m) would need road past the lorry's front (13 m), where only the hidden car
-            // beyond gives room (its rear 40 m: free now): unseen -> no credit, X waits naming the lorry; off: held too
-            Truck(true, 17.5f, true, 12f, 30f, 40f, 8f, out RoomScan hiddenRoom);
-            Truck(false, 17.5f, true, 12f, 30f, 40f, 8f, out RoomScan hiddenRoomOff);
-            Truck(true, 17.5f, false, 12f, 30f, 40f, 8f, out RoomScan seenRoom);   // the same 12 m vehicle if it did not block the view
-            Check(!hiddenRoom.HasRoom && hiddenRoom.BlockerIndex == 3 && hiddenRoom.HiddenSeen == 1 && !hiddenRoomOff.HasRoom && seenRoom.HasRoom && seenRoom.AdmittedByLookPast,
-                "ruling 1: fast truck, the room X needs lies past the truck's front (only behind the hidden car): not seen -> no credit, X waits naming the truck; a vehicle that does not block the view: seen, credited");
-            // (b) fast lorry whose own credit suffices (X a car, 5.2 m; pred 1 + 12 - 5 = 8): X goes, a car standing hidden
-            // right beyond the lorry is not read (neither for nor against)
-            Truck(true, 5.2f, true, 12f, 12f, 13.5f, 0f, out RoomScan ownCredit);
-            Truck(false, 5.2f, true, 12f, 12f, 13.5f, 0f, out RoomScan ownCreditOff);
-            Check(ownCredit.HasRoom && ownCredit.AdmittedByLookPast && ownCredit.HiddenSeen == 1 && !ownCreditOff.HasRoom,
-                "ruling 1: fast truck whose own credit suffices -> X goes; the standing car hidden beyond it is not read (off: held)");
-            // (c) slow lorry (2 m/s) -> no credit, X waits naming it
-            Truck(true, 5.2f, true, 2f, 12f, -1f, 0f, out RoomScan slow);
-            Check(!slow.HasRoom && slow.BlockerIndex == 3, "ruling 1: slow truck -> X waits, naming the truck");
-            // (d) the general caution: a large vehicle's credit is its guaranteed travel less LookPastLargeMargin (5 m): travel 6 m
-            // (pred 1 + 1 = 2 < 5.2) gives none; the same travel on an ordinary vehicle does (pred 7)
-            Truck(true, 5.2f, true, 12f, 6f, -1f, 0f, out RoomScan careful);
-            Truck(true, 5.2f, false, 12f, 6f, -1f, 0f, out RoomScan ordinary);
-            Check(RoomScan.LookPastLargeMargin == 5f && !careful.HasRoom && careful.BlockerIndex == 3 && ordinary.HasRoom,
-                "ruling 1 caution: a view-blocking vehicle is credited with its guaranteed travel less 5 m (no hidden information used)");
-            // (e) never negative: a large vehicle with travel under the margin still counts its room free now (no new refusal)
-            RoomScan free = RoomScan.Begin(4.2f, 1f);
-            free.FreeNow = true; free.LookPast = true; free.SightLeft = 50f;
-            free.Add(8f, 12f, 3f, 3, 1, 4f, 2f, true);
-            free.ExtendPast(1f);   // needed 6.2: the lorry's room free now (8) still suffices
-            free.FinishLookPast();
-            Check(free.HasRoom && !free.AdmittedByLookPast, "ruling 1 caution: the margin never takes away room that is free now");
-            // (f) JR-T-022f (owner call B): a large vehicle queued ahead of X before / inside the box switches the look-past off for
-            // this decision: the 1.0.1 free-now verdict (X goes when the room is free now, as with the setting off)
-            RoomScan q = RoomScan.Begin(4.2f, 1f);
-            q.FreeNow = true; q.LookPast = true; q.SightLeft = 50f;
-            q.AddQueued(12f, 10f, 5, 1, true);
-            q.Add(40f, 4.2f, 10f, 7, 1, 8f, 6f);
-            q.FinishLookPast();
-            RoomScan qOff = RoomScan.Begin(4.2f, 1f);
-            qOff.FreeNow = true;
-            qOff.AddQueued(12f, 10f, 5, 1, true);
-            qOff.Add(40f, 4.2f, 10f, 7, 1, 8f, 6f);
-            Check(q.HasRoom && q.QueuedLargeFreeNow && !q.AdmittedByLookPast && q.HiddenSeen == 0 && qOff.HasRoom && !qOff.QueuedLargeFreeNow,
-                "JR-T-022f: a lorry queued ahead in the box -> look-past off: room free now past the box -> X goes (as off; no hold of its own)");
-            // ... and room only on a car's travel past the box is NOT credited (free-now verdict), naming that car, as off
-            RoomScan q2 = RoomScan.Begin(4.2f, 1f), q2Off = RoomScan.Begin(4.2f, 1f), q2Van = RoomScan.Begin(4.2f, 1f);
-            q2.FreeNow = q2Off.FreeNow = q2Van.FreeNow = true; q2.LookPast = q2Van.LookPast = true; q2.SightLeft = q2Van.SightLeft = 50f;
-            q2.AddQueued(12f, 10f, 5, 1, true); q2.Add(15f, 4.2f, 10f, 7, 1, 8f, 6f); q2.FinishLookPast();
-            q2Off.AddQueued(12f, 10f, 5, 1, true); q2Off.Add(15f, 4.2f, 10f, 7, 1, 8f, 6f);
-            q2Van.AddQueued(12f, 10f, 5, 1, false); q2Van.Add(15f, 4.2f, 10f, 7, 1, 8f, 6f); q2Van.FinishLookPast();
-            Check(!q2.HasRoom && q2.BlockerIndex == 7 && q2.BlockerIndex == q2Off.BlockerIndex && !q2Off.HasRoom && q2Van.HasRoom && q2Van.AdmittedByLookPast,
-                "JR-T-022f: lorry queued ahead + a car past the box with free-now room short: held at that car (as off); behind a van it is credited");
-            // a large vehicle past the box after the switch is not a hider any more: everything is read as off
-            RoomScan q3 = RoomScan.Begin(4.2f, 1f), q3Off = RoomScan.Begin(4.2f, 1f);
-            q3.FreeNow = q3Off.FreeNow = true; q3.LookPast = true; q3.SightLeft = 50f;
-            q3.AddQueued(4.2f, 10f, 4, 1, false); q3.AddQueued(12f, 10f, 5, 1, true); q3.Add(20f, 12f, 20f, 6, 1, 10f, 12f, true); q3.Add(34f, 4.2f, 0f, 7, 1, 0f, 0f); q3.FinishLookPast();
-            q3Off.AddQueued(4.2f); q3Off.AddQueued(12f); q3Off.Add(20f, 12f, 20f, 6, 1); q3Off.Add(34f, 4.2f, 0f, 7, 1);
-            Check(q3.HasRoom == q3Off.HasRoom && q3.BlockerIndex == q3Off.BlockerIndex && q3.Reach == q3Off.Reach && q3.Obstacles == q3Off.Obstacles && q3.HiddenSeen == 0,
-                "JR-T-022f: after the switch the scan is the 1.0.1 scan call for call (a lorry past the box hides nothing, the standing car beyond it is read)");
-            // credit given before the switch (a vehicle read before the queued lorry) is withdrawn: free-now verdict naming it
-            RoomScan q4 = RoomScan.Begin(4.2f, 1f);
-            q4.FreeNow = true; q4.LookPast = true; q4.SightLeft = 50f;
-            q4.Add(2f, 4.2f, 10f, 3, 1, 8f, 6f);   // now 2, pred 8: credited
-            q4.AddQueued(12f, 10f, 5, 1, true);
-            q4.FinishLookPast();
-            Check(!q4.HasRoom && q4.BlockerIndex == 3 && !q4.AdmittedByLookPast, "JR-T-022f: look-past credit given before the switch is withdrawn (free-now verdict, naming that vehicle)");
+            RoomScan fastTruck = Judge(true, 12f, 17.5f), fastCar = Judge(false, 12f, 17.5f);
+            RoomScan slowTruck = Judge(true, 2f, 5.2f), slowCar = Judge(false, 2f, 5.2f);
+            Check(fastTruck.HasRoom && fastTruck.AdmittedByLookPast && fastCar.HasRoom && fastTruck.HiddenSeen == 0,
+                "ruling 1: a fast lorry past the box carries on exactly as a fast car (no margin, no guaranteed-travel cap): an artic goes behind it");
+            Check(!slowTruck.HasRoom && slowTruck.BlockerIndex == 3 && !slowCar.HasRoom && slowCar.BlockerIndex == 3,
+                "ruling 1: a lorry below the clearly moving speed is standing, as a car (held, naming it)");
+            RoomScan atSpeed = Judge(true, RoomScan.LookPastMinSpeed, 17.5f);
+            Check(atSpeed.HasRoom, "ruling 1: a lorry at exactly the clearly moving speed carries on");
 
-            // ======== ruling 2: buildings block the straight line
-            // geometry: segment vs box (axis-aligned box [-1, 1] x [-1, 1] at the origin)
+            // ======== rule B: straight road + truck ahead hides the queue behind it
+            // X (a car, needs 5.2 + 1) behind a lorry 12 m long past the box (rear 1, moving 10 m/s); a car standing right behind
+            // the lorry (rear 14): in a straight line behind the lorry -> not read -> X goes (owner accepts the misjudgement)
+            RoomScan Straight(bool large, bool allBlock, bool eye)
+            {
+                RoomScan r = EyeScan(4.2f, eye, allBlock);
+                r.Add(1f, 12f, 10f, 3, 1, 10f, large, OnRoad(1f, 12f));
+                r.Add(14f, 4.2f, 0f, 4, 1, 0f, false, OnRoad(14f, 4.2f));
+                r.ExtendPast(10f);   // the room X needs ends 15.2 m past the window start: behind the standing car's rear
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan hid = Straight(true, false, true), seen = Straight(false, false, true);
+            Check(hid.HasRoom && hid.HiddenSeen == 1 && hid.HiddenByVehicle == 1 && hid.OccluderIndex == 3 && hid.Refusal == 0,
+                "rule B: straight road, a lorry ahead hides the standing car behind it: not read (no hold), occluder named");
+            Check(!seen.HasRoom && seen.BlockerIndex == 4 && seen.HiddenSeen == 0,
+                "rule B: the same 12 m vehicle that does not block the view: the standing car is seen and holds X");
+            // A3 "All vehicles": an ordinary car ahead on a straight hides too
+            RoomScan allHide = Straight(false, true, true);
+            Check(allHide.HasRoom && allHide.HiddenByVehicle == 1 && allHide.OccluderIndex == 3,
+                "A3 All vehicles: a car ahead on a straight hides the vehicle behind it");
+            // an offset lane: the lorry is in the next lane (x = 3.5), the car behind on X's lane is seen beside it
+            RoomScan beside = EyeScan(4.2f);
+            beside.Add(1f, 12f, 10f, 3, 1, 10f, true, OnRoad(1f, 12f, 3.5f));
+            beside.Add(14f, 4.2f, 0f, 4, 1, 0f, false, OnRoad(14f, 4.2f));
+            beside.ExtendPast(10f);
+            beside.FinishLookPast();
+            Check(!beside.HasRoom && beside.BlockerIndex == 4 && beside.HiddenSeen == 0, "rule B: a lorry beside the line of sight hides nothing");
+
+            // ======== rule B: bend + truck ahead: the lead car beyond is seen
+            // the road bends right after the lorry: the lead car stands at (15, 32) facing east (rear at x 12.9); the line from
+            // the eye passes x 4.4..9.3 where the lorry is (z 11..23, x -1.25..1.25): clear -> seen -> it holds X
+            RoomScan bend = EyeScan(4.2f);
+            bend.Add(1f, 12f, 10f, 3, 1, 10f, true, OnRoad(1f, 12f));
+            bend.Add(14f, 4.2f, 0f, 4, 1, 0f, false, VehicleBox.At(15f, 32f, 1f, 0f, -1.25f, 1.25f, -2.1f, 2.1f));
+            bend.ExtendPast(10f);
+            bend.FinishLookPast();
+            Check(!bend.HasRoom && bend.BlockerIndex == 4 && bend.HiddenSeen == 0, "rule B: on a bend X sees past the lorry to the standing lead car (held by it)");
+
+            // ======== rule B: an articulated vehicle never hides itself
+            RoomScan artic = EyeScan(4.2f);
+            artic.Add(1f, 9f, 10f, 5, 1, 10f, true, OnRoad(1f, 9f));     // trailer
+            artic.Add(10.2f, 6f, 10f, 5, 1, 10f, true, OnRoad(10.2f, 6f)); // tractor (same controller), straight ahead of it
+            artic.FinishLookPast();
+            Check(artic.HiddenSeen == 0 && artic.ElementsJoined == 1 && artic.Blockers == 2, "rule B: the artic's tractor straight ahead of its trailer is not hidden by it (one object)");
+            RoomScan articB = EyeScan(4.2f);
+            articB.Add(1f, 9f, 10f, 5, 1, 10f, true, OnRoad(1f, 9f));
+            articB.Add(14f, 6f, 10f, 5, 1, 10f, true, OnRoad(14f, 6f));    // not coupled (gap): read alone, still not hidden by itself
+            Check(articB.HiddenSeen == 0 && articB.ElementsJoined == 0 && articB.Obstacles == 2, "rule B: elements of one vehicle never hide each other, coupled or not");
+
+            // ======== item 2: the red stop line is seen behind a truck
+            RoomScan Red(bool large)
+            {
+                RoomScan r = EyeScan(19f);
+                r.Add(1f, 12f, 10f, 3, 1, 10f, large, OnRoad(1f, 12f));
+                r.Add(30f, 0f, 0f, 0, 0);   // a red light's stop line 30 m past the window start (fixed obstacle)
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan redT = Red(true), redC = Red(false);
+            Check(!redT.HasRoom && redT.HiddenSeen == 0 && !redC.HasRoom && redT.BlockerIndex == 0,
+                "item 2: a red stop line behind a lorry is always seen (the lorry packs at it: 17 m left < 20 m needed)");
+
+            // ======== ruling 3: the room relied on may end behind a truck or a building: no hold
+            RoomScan endTruck = EyeScan(19f);
+            endTruck.Add(1f, 12f, 10f, 3, 1, 10f, true, OnRoad(1f, 12f));
+            endTruck.FinishLookPast();
+            Check(endTruck.HasRoom && endTruck.AdmittedByLookPast && endTruck.Refusal == 0, "ruling 3: the room's end behind a lorry needs no sight: X goes");
+            var allWalls = new BoxLines { Boxes = new[] { 0f, 30f, 0f, 1f, -20f, 20f, -2f, 2f } };   // a building across the road at z 28..32
+            RoomScan endBuilding = EyeScan(30f);
+            VehicleBox fast = OnRoad(1f, 4.2f);
+            fast.BuildingHidden = endBuilding.BuildingHides(ref allWalls, fast);
+            endBuilding.Add(1f, 4.2f, 10f, 3, 1, 10f, false, fast);
+            endBuilding.FinishLookPast();
+            Check(!fast.BuildingHidden && endBuilding.HasRoom && endBuilding.AdmittedByLookPast && allWalls.Queries == 1,
+                "ruling 3: the room's end behind a building needs no sight test either (only the vehicle read is tested: one query)");
+
+            // ======== ruling 4: buildings hide exactly as blocking vehicles do: not read, no hold
+            var kiosk = new BoxLines { Boxes = new[] { 0f, 20f, 0f, 1f, -1f, 1f, -1f, 1f } };   // a kiosk on the line at z 19..21
+            RoomScan Behind(bool building)
+            {
+                RoomScan r = EyeScan(4.2f);
+                VehicleBox b = OnRoad(14f, 4.2f);
+                if (building) b.BuildingHidden = r.BuildingHides(ref kiosk, b);
+                r.Add(14f, 4.2f, 0f, 4, 1, 0f, false, b);   // standing car, rear 24 m from the eye
+                r.ExtendPast(10f);
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan bHid = Behind(true), bSeen = Behind(false);
+            Check(bHid.HasRoom && bHid.HiddenByBuilding == 1 && bHid.HiddenByVehicle == 0 && bHid.Refusal == 0 && bHid.Obstacles == 0,
+                "ruling 4: a standing car hidden by a building is NOT READ (no credit, no block, no hold, no room taken)");
+            Check(!bSeen.HasRoom && bSeen.BlockerIndex == 4, "ruling 4: without the building the standing car holds X");
+            // a building-hidden vehicle takes no room either: the car behind it on the road is read where it is (room before it)
+            RoomScan noRoom = EyeScan(4.2f);
+            VehicleBox hb = OnRoad(10f, 4.2f); hb.BuildingHidden = true;
+            noRoom.Add(10f, 4.2f, 0f, 4, 1, 0f, false, hb);
+            noRoom.Add(20f, 4.2f, 0f, 6, 1, 0f, false, OnRoad(20f, 4.2f, 1.5f));
+            noRoom.FinishLookPast();
+            Check(noRoom.HasRoom && noRoom.MinRoomNow == 20f, "ruling 4: a hidden vehicle takes no room (the next one read counts from 20 m, not 20 - 5.2)");
+            // one occlusion path: the building test is not asked for a vehicle already hidden by a vehicle (the job's order)
+            RoomScan order = EyeScan(4.2f);
+            order.Add(1f, 12f, 10f, 3, 1, 10f, true, OnRoad(1f, 12f));
+            VehicleBox behindTruck = OnRoad(14f, 4.2f);
+            bool vehHides = order.VehicleHides(behindTruck, 4, 1, out int occI, out _);
+            Check(vehHides && occI == 3 && !order.VehicleHides(OnRoad(14f, 4.2f, 3.5f), 4, 1, out _, out _),
+                "one occlusion path: VehicleHides names the lorry; a vehicle off the line is not hidden");
+
+            // ======== queued vehicles block with their footprints (replaces JR-T-022f)
+            RoomScan Queued(bool large, bool eye)
+            {
+                RoomScan r = EyeScan(4.2f, eye);
+                r.AddQueued(12f, 10f, 5, 1, large, VehicleBox.At(0f, 7f, 0f, 1f, -1.25f, 1.25f, -5f, 5f));   // a lorry queued in the box (z 2..12)
+                r.Add(8f, 4.2f, 0f, 7, 1, 0f, false, OnRoad(8f, 4.2f));
+                r.ExtendPast(10f);
+                r.FinishLookPast();
+                return r;
+            }
+            RoomScan qL = Queued(true, true), qC = Queued(false, true), qPath = Queued(true, false);
+            Check(qL.HasRoom && qL.HiddenByVehicle == 1 && qL.OccluderIndex == 5 && qL.Refusal == 0,
+                "queued: a lorry queued ahead in the box hides the standing car behind it in a straight line");
+            Check(!qC.HasRoom && qC.BlockerIndex == 7, "queued: a car queued ahead does not block the view (default): the standing car holds X");
+            Check(qPath.HasRoom && qPath.HiddenByVehicle == 1 && qPath.OccluderIndex == 5, "queued, driver position unknown: path order (everything after the queued lorry is not read)");
+            Check(qL.LookPastOn, "queued: the look-past stays on with a lorry queued ahead (JR-T-022f removed)");
+
+            // ======== no eye: the 1.5.0 path order for vehicles (no view-end test)
+            RoomScan p = EyeScan(4.2f, false);
+            p.Add(1f, 12f, 10f, 3, 1, 10f, true);
+            p.Add(14f, 4.2f, 0f, 4, 1, 0f, false);
+            p.Add(40f, 4.2f, 0f, 6, 1, 0f, false);
+            p.FinishLookPast();
+            Check(p.HasRoom && p.HiddenSeen == 2 && p.OccluderIndex == 3 && !p.HasEye, "no eye: path order, every vehicle after a blocking one is not read");
+            RoomScan pArtic = EyeScan(4.2f, false);
+            pArtic.Add(1f, 9f, 10f, 5, 1, 10f, true);
+            pArtic.Add(10.2f, 6f, 10f, 5, 1, 10f, true);
+            Check(pArtic.HiddenSeen == 0 && pArtic.ElementsJoined == 1, "no eye: an artic never hides its own elements");
+
+            // ======== the blocker buffer: at most 8, the first read (nearest) kept
+            RoomScan cap = EyeScan(4.2f);
+            for (int i = 0; i < 10; i++) cap.AddQueued(12f, 10f, 10 + i, 1, true, VehicleBox.At(-30f + 6f * i, 5f, 0f, 1f, -1f, 1f, -1f, 1f));
+            Check(cap.Blockers == RoomScan.MaxBlockers && RoomScan.MaxBlockers == 8, "blockers: at most 8 footprints kept per scan");
+            RoomScan beyondCap = EyeScan(4.2f);
+            for (int i = 0; i < 8; i++) beyondCap.AddQueued(4.2f, 10f, 10 + i, 1, true, VehicleBox.At(-30f, 5f + i, 0f, 1f, -1f, 1f, -0.4f, 0.4f));
+            beyondCap.AddQueued(4.2f, 10f, 30, 1, true, VehicleBox.At(0f, 5f, 0f, 1f, -1.25f, 1.25f, -2f, 2f));   // the 9th: on the line, not kept
+            Check(!beyondCap.VehicleHides(OnRoad(14f, 4.2f), 4, 1, out _, out _), "blockers: a 9th blocking vehicle is not kept (bounded cost; stated cap)");
+
+            // ======== setting off / lookPast off: no geometry at all
+            RoomScan off = RoomScan.Begin(4.2f, 1f);
+            off.FreeNow = true; off.SetEye(0f, 0f);
+            off.Add(1f, 12f, 10f, 3, 1, 10f, true, OnRoad(1f, 12f));
+            off.Add(14f, 4.2f, 0f, 4, 1, 0f, false, OnRoad(14f, 4.2f));
+            Check(!off.HasRoom && off.HiddenSeen == 0, "look-past off: nothing is hidden (the 1.0.1 free-now scan)");
+
+            // ======== geometry (unchanged Core SightLine)
             bool Hit(float ax, float az, float bx, float bz, float fx = 0f, float fz = 1f, float cx = 0f, float cz = 0f, float minX = -1f, float maxX = 1f, float minZ = -1f, float maxZ = 1f)
                 => SightLine.SegmentHitsBox(ax, az, bx, bz, cx, cz, fx, fz, minX, maxX, minZ, maxZ);
             Check(Hit(-5f, 0f, 5f, 0f) && Hit(0f, -5f, 0f, 5f) && !Hit(-5f, 2f, 5f, 2f) && Hit(-5f, 1f, 5f, 1f) && !Hit(-5f, 0f, -2f, 0f) && Hit(-0.5f, 0f, 0.5f, 0f)
                 && Hit(0f, 0f, 0f, 0f) && !Hit(3f, 3f, 3f, 3f) && Hit(-3f, -2.5f, 3f, 2.5f) && !Hit(-3f, 0f, 0f, 3f),
                 "sight geometry: a segment through / along the edge / inside the box hits; one passing by, ending short or a point outside does not");
-            float r = (float)Math.Sqrt(0.5);
-            Check(Hit(-5f, 1.2f, 5f, 1.2f, r, r) && !Hit(0.9f, 0.9f, 3f, 3f, r, r) && Hit(0.9f, 0.9f, 3f, 3f) && !Hit(-5f, 1.2f, 5f, 1.2f),
-                "sight geometry: the footprint turns with the building (45 degrees: its corner reaches 1.41 m, its side does not)");
+            float r45 = (float)Math.Sqrt(0.5);
+            Check(Hit(-5f, 1.2f, 5f, 1.2f, r45, r45) && !Hit(0.9f, 0.9f, 3f, 3f, r45, r45) && Hit(0.9f, 0.9f, 3f, 3f) && !Hit(-5f, 1.2f, 5f, 1.2f),
+                "sight geometry: the footprint turns with the object (45 degrees: its corner reaches 1.41 m, its side does not)");
             Check(Hit(0f, 0f, 20f, 0f, 0f, 1f, 10f, 0f, 0f, 4f, -1f, 1f) && !Hit(0f, 0f, 9f, 0f, 0f, 1f, 10f, 0f, 0f, 4f, -1f, 1f) && !Hit(0f, 0f, 20f, 0f, 0f, 0f, 10f, 3f, -1f, 1f, -1f, 1f),
-                "sight geometry: off-centre bounds are placed by the building's position; a zero rotation axis is taken as unrotated");
-
-            // JR-T-022e (review F2): a footprint that contains the eye does not block (the lot box a car leaves its building through)
+                "sight geometry: off-centre bounds are placed by the object's position; a zero rotation axis is taken as unrotated");
             bool Blk(float ax, float az, float bx, float bz, float fx = 0f, float fz = 1f, float cx = 0f, float cz = 0f, float minX = -1f, float maxX = 1f, float minZ = -1f, float maxZ = 1f)
                 => SightLine.SightBlocked(ax, az, bx, bz, cx, cz, fx, fz, minX, maxX, minZ, maxZ);
             Check(!Blk(0f, 0f, 5f, 0f) && !Blk(0.9f, 0.9f, 5f, 5f) && !Blk(1f, 0f, 5f, 0f) && !Blk(0f, 0f, 0f, 0f)
                 && Blk(-5f, 0f, 5f, 0f) && Blk(-5f, 0f, 0f, 0f) && !Blk(-5f, 2f, 5f, 2f),
                 "F2: the eye inside (or on the edge of) a footprint: that footprint does not block; from outside it blocks as before, also when the target is inside it");
-            Check(SightLine.PointInBox(0.9f, 0.9f, 0f, 0f, 0f, 1f, -1f, 1f, -1f, 1f) && !SightLine.PointInBox(0.9f, 0.9f, 0f, 0f, r, r, -1f, 1f, -1f, 1f)
-                && SightLine.PointInBox(1.3f, 0f, 0f, 0f, r, r, -1f, 1f, -1f, 1f) && !SightLine.PointInBox(1.3f, 0f, 0f, 0f, 0f, 1f, -1f, 1f, -1f, 1f)
-                && SightLine.PointInBox(1.3f, 0f, 0f, 0f, 0f, 0f, -1f, 1.4f, -1f, 1f)
-                && SightLine.PointInBox(10.5f, 0.5f, 10f, 0f, 0f, 1f, 0f, 4f, -1f, 1f) && !SightLine.PointInBox(9.5f, 0f, 10f, 0f, 0f, 1f, 0f, 4f, -1f, 1f),
-                "F2: point in footprint follows the rotation and the off-centre bounds");
-            // the frame of PointInBox matches SegmentHitsBox: a point is inside iff the zero-length segment at it hits, at any angle
             var rng = new Random(2219);
             int frameMismatch = 0, aabbMismatch = 0, aabbTrue = 0, eyeInBlocked = 0;
             for (int i = 0; i < 200000; i++)
@@ -162,87 +249,22 @@ namespace JunctionRules.Tests
                 bool inside = SightLine.PointInBox(px, pz, cx, cz, fx, fz, x0, x1, z0, z1);
                 if (inside != SightLine.SegmentHitsBox(px, pz, px, pz, cx, cz, fx, fz, x0, x1, z0, z1)) frameMismatch++;
                 if (inside && SightLine.SightBlocked(px, pz, qx, qz, cx, cz, fx, fz, x0, x1, z0, z1)) eyeInBlocked++;
-                // F5: the axis-aligned segment test = the box test unrotated (and placed at the origin)
                 bool a = SightLine.SegmentHitsAabb(px, pz, qx, qz, cx + x0, cx + x1, cz + z0, cz + z1);
                 if (a) aabbTrue++;
                 if (a != SightLine.SegmentHitsBox(px, pz, qx, qz, cx, cz, 0f, 1f, x0, x1, z0, z1)) aabbMismatch++;
             }
             Check(frameMismatch == 0 && eyeInBlocked == 0, $"F2: PointInBox uses SegmentHitsBox's frame (200000 random rotated boxes: {frameMismatch} mismatches); an eye inside never blocks ({eyeInBlocked})");
             Check(aabbMismatch <= 2 && aabbTrue > 20000, $"F5: SegmentHitsAabb = SegmentHitsBox unrotated (200000 cases, {aabbTrue} hits, {aabbMismatch} float-edge mismatches)");
-            // F5: a diagonal 50 m line skips a box in the corner of its bounding box (the old prune visited it), keeps one on it
-            Check(!SightLine.SegmentHitsAabb(0f, 0f, 35f, 35f, 25f, 34f, 0f, 9f) && SightLine.SegmentHitsAabb(0f, 0f, 35f, 35f, 15f, 20f, 16f, 22f)
-                && SightLine.SegmentHitsAabb(0f, 0f, 35f, 35f, 35f, 40f, 35f, 40f) && SightLine.SegmentHitsAabb(3f, 3f, 3f, 3f, 0f, 9f, 0f, 9f)
-                && !SightLine.SegmentHitsAabb(0f, 0f, 0f, 30f, 0.01f, 5f, -5f, 40f),
-                "F5: the tree prune follows the line itself: a box beside a diagonal line in its bounding box is skipped; on the line, touching its end, holding a point: visited");
-
-            // the scan on a turn: eye (0, 0); the box's far end (window start) at (0, 30); the path runs on to the corner (0, 40)
-            // then east along z = 40. X an artic (needs 17.5) behind a car queued in the box (occupied 5.2); a car past the box,
-            // rear 12 m (2 m round the corner) moving away: now 6.8, pred 26.8 -> credited; the room relied on ends 22.7 m
-            // past the window start, (12.7, 40), round the corner
-            RoomScan TurnScan()
-            {
-                RoomScan t = RoomScan.Begin(16.5f, 1f);
-                t.FreeNow = true; t.LookPast = true; t.SightLeft = 50f;
-                t.AddQueued(4.2f, 8f, 3, 1);
-                t.Add(12f, 4.2f, 30f, 7, 1, 8f, 20f);
-                t.FinishLookPast();
-                return t;
-            }
-            PolySight Path(float[] boxes) => new PolySight { Ex = 0f, Ez = 0f, Px = new[] { 0f, 0f, 200f }, Pz = new[] { 30f, 40f, 40f }, Boxes = boxes };
-            RoomScan open = TurnScan();
-            PolySight openSight = Path(null);
-            open.FinishSight(ref openSight);
-            // a building on the inside of the corner: footprint x 4..14, z 25..35
-            RoomScan corner = TurnScan();
-            PolySight cornerSight = Path(new[] { 9f, 30f, 0f, 1f, -5f, 5f, -5f, 5f });
-            corner.FinishSight(ref cornerSight);
-            // a building on the outside of the corner (x -20..-8, z 42..60) and one far down the road (x 60..80): no effect
-            RoomScan outside = TurnScan();
-            PolySight outsideSight = Path(new[] { -14f, 51f, 0f, 1f, -6f, 6f, -9f, 9f, 70f, 46f, 0f, 1f, -10f, 10f, -4f, 4f });
-            outside.FinishSight(ref outsideSight);
-            Check(open.HasRoom && open.AdmittedByLookPast && !open.BuildingCut && openSight.Queries == 1,
-                "ruling 2: an open corner: the credited car is seen in a straight line -> X goes (1 sight query; JR-T-029: the end of the room is no longer a target)");
-            Check(corner.HasRoom && corner.AdmittedByLookPast && !corner.BuildingCut,
-                "ruling 2 (JR-T-029): a corner building hiding only the empty road round the corner no longer holds X: nothing slow is seen, standing cars behind buildings are still read");
-            Check(outside.HasRoom && !outside.BuildingCut, "ruling 2: buildings off the line (outside the corner, further down the road) do not block");
-            // a building hiding the credited car itself (it stands between the eye and the car, beside the path)
-            RoomScan hidCar = TurnScan();
-            PolySight hidCarSight = Path(new[] { 1.9f, 38f, 0f, 1f, -0.3f, 0.3f, -0.5f, 0.5f });   // a kiosk on the line to (2, 40)
-            hidCar.FinishSight(ref hidCarSight);
-            Check(!hidCar.HasRoom && hidCar.BlockerIndex == 7 && hidCarSight.Queries == 1, "ruling 2: a building between the driver and the credited car: not seen -> no credit (first target fails, one query)");
-            // only when the look-past is about to give credit: free-now room or a refused scan makes no query
-            RoomScan freeNow = RoomScan.Begin(4.2f, 1f);
-            freeNow.FreeNow = true; freeNow.LookPast = true; freeNow.SightLeft = 50f;
-            freeNow.Add(20f, 4.2f, 10f, 7, 1, 8f, 6f);
-            freeNow.FinishLookPast();
-            PolySight fq = Path(new[] { 9f, 30f, 0f, 1f, -5f, 5f, -5f, 5f });
-            freeNow.FinishSight(ref fq);
-            RoomScan offScan = TurnScan();
-            offScan.LookPast = false;
-            PolySight oq = Path(null);
-            offScan.FinishSight(ref oq);
-            Check(freeNow.HasRoom && fq.Queries == 0 && oq.Queries == 0, "ruling 2: no building query unless the look-past is about to give the room (free-now room, setting off: none)");
-            // the path read ends before a target: not seen
-            RoomScan shortPath = TurnScan();
-            PolySight sp = new PolySight { Ex = 0f, Ez = 0f, Px = new[] { 0f, 0f }, Pz = new[] { 30f, 35f } };   // 5 m read, the car is 12 m in
-            shortPath.FinishSight(ref sp);
-            Check(!shortPath.HasRoom, "ruling 2: a target past the road read is not seen");
-            // F2: the driver stands in a lot box (leaving its building: a lot x -10..10, z -12..2 around the eye): the look-past
-            // still works; a building on the line beyond it still blocks; standing in one lot does not exempt another
-            RoomScan inLot = TurnScan();
-            PolySight inLotSight = Path(new[] { 0f, -5f, 0f, 1f, -10f, 10f, -7f, 7f });
-            inLot.FinishSight(ref inLotSight);
-            RoomScan inLotCorner = TurnScan();
-            PolySight inLotCornerSight = Path(new[] { 0f, -5f, 0f, 1f, -10f, 10f, -7f, 7f, 1.9f, 38f, 0f, 1f, -0.3f, 0.3f, -0.5f, 0.5f });
-            inLotCorner.FinishSight(ref inLotCornerSight);
-            RoomScan nextToLot = TurnScan();
-            PolySight nextToLotSight = Path(new[] { 0f, -5f, 0f, 1f, -10f, 10f, -7f, 7f, 0f, 20f, 0f, 1f, -2f, 2f, -1f, 1f });
-            nextToLot.FinishSight(ref nextToLotSight);
-            // without the rule the same lot would withdraw every credit (the eye is inside it)
-            bool lotWouldBlock = SightLine.SegmentHitsBox(0f, 0f, 2f, 40f, 0f, -5f, 0f, 1f, -10f, 10f, -7f, 7f);
-            Check(lotWouldBlock && inLot.HasRoom && inLot.AdmittedByLookPast && !inLot.BuildingCut && inLotSight.Queries == 1
-                && !inLotCorner.HasRoom && inLotCorner.BuildingCut && !nextToLot.HasRoom && nextToLot.BuildingCut,
-                "F2: a car standing in a lot box (building exit, car park) still looks past: its own lot does not block, a kiosk or another building on the line to the credited car still does");
+            // VehicleBox.Rear: the middle of the rear edge in the same frame as SegmentHitsBox (rotated and off-centre)
+            VehicleBox vr = VehicleBox.At(10f, 20f, 1f, 0f, -1f, 3f, -4f, 2f);   // facing east; local +x = (fz, -fx) = (0, -1)
+            vr.Rear(out float rx, out float rz);
+            Check(Math.Abs(rx - 6f) < 1e-4f && Math.Abs(rz - 19f) < 1e-4f && SightLine.PointInBox(rx, rz, 10f, 20f, 1f, 0f, -1f, 3f, -4f, 2f),
+                "VehicleBox.Rear: rear edge middle, turned with the vehicle, on its own footprint");
+            // F2 for vehicles: a car whose eye is inside a blocker's footprint (overlapping) is not blinded by it
+            RoomScan inside2 = RoomScan.Begin(4.2f, 1f);
+            inside2.FreeNow = true; inside2.LookPast = true; inside2.SightLeft = float.MaxValue; inside2.SetEye(0f, 3f);
+            inside2.AddQueued(12f, 10f, 5, 1, true, VehicleBox.At(0f, 4f, 0f, 1f, -1.25f, 1.25f, -6f, 6f));
+            Check(!inside2.VehicleHides(OnRoad(14f, 4.2f), 4, 1, out _, out _), "F2: a footprint holding the eye does not block (SightLine.SightBlocked)");
 
             // ======== the job wiring (source)
             string root = RepoRoot();
@@ -253,12 +275,15 @@ namespace JunctionRules.Tests
                 && js.Contains("g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z") && js.Contains("public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && OnLine(bounds);")
                 && js.Contains("if (Hit || !OnLine(bounds) || !Buildings->HasComponent(item)) return;")
                 && js.Contains("&& SightLine.SegmentHitsAabb(A.x, A.y, B.x, B.y, b.min.x - Pad, b.max.x + Pad, b.min.z - Pad, b.max.z + Pad);")
-                && js.Contains("if (!hasEye || !m_SightLookups || !scan.AdmittedByLookPast) return;") && js.Contains("if (!m_BoxLookPast) return;"),
-                "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; queried only when the look-past is about to give room");
-            Check(wj.Contains("BuildingSightCheck(ref scan, hasEye, eye, ref sightSpans, ref prefabRefs, ref geometries);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")
-                && wj.Contains("NoteSpan(ref sightSpans, boxCurve,") && wj.Contains("NoteSpan(ref sightSpans, navCurve,"),
-                "job: the building test runs after FinishLookPast on the lane spans read");
-            Check(js.Contains("if (d < 0f) d = 0f;"), "job: a credited vehicle straddling the window start (rear before it) is placed at the start of the first span, not 'not seen'");
+                && js.Contains("public bool LineClear(float ax, float az, float bx, float bz)") && js.Contains("if (!m_BoxLookPast) return;")
+                && !js.Contains("FinishSight") && !js.Contains("NoteSpan"),
+                "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; one line test per vehicle read");
+            Check(wj.Contains("if (hasEye) scan.SetEye(eye.x, eye.y);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")
+                && wj.Contains("if (vb.Valid && sight->HasBuildings && !(rear > scan.SightLeft) && !scan.VehicleHides(vb, who.Index, who.Version, out _, out _))")
+                && wj.Contains("vb.BuildingHidden = scan.BuildingHides(ref *sight, vb);")
+                && wj.Contains("BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
+                && !wj.Contains("BuildingSightCheck") && !wj.Contains("GuaranteedTravel"),
+                "job: the eye set on the scan, each vehicle past the box gets its footprint and (when still readable) one building test at read time; queued vehicles pass their footprints");
             Check(nav.Contains("carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings);")
                 && nav.Contains("jobData.m_StaticObjectSearchTree = m_ObjectSearchSystem.GetStaticSearchTree(readOnly: true, out var dependencies3);")
                 && nav.Contains("m_ObjectSearchSystem.AddStaticSearchTreeReader(jobHandle);"),

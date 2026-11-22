@@ -367,52 +367,51 @@ namespace JunctionRules.Tests
             Check(!a.HasRoom, "1.0.1: a car 2 m past the box moving away still holds the next car (free now only)");
             RoomScan b = RoomScan.Begin(4.2f, 1f);
             b.FreeNow = true; b.LookPast = true;
-            b.Add(2f, 4.5f, 6f, 7, 1, 8f, RoomScan.GuaranteedTravel(6f, 8f, 0.25f));   // guaranteed 2 m (1.1.0: 4 < 5.2, held)
+            b.Add(2f, 4.5f, 6f, 7, 1, 8f);   // guaranteed 2 m (1.1.0: 4 < 5.2, held)
             b.FinishLookPast();
-            Check(b.HasRoom && b.AdmittedByLookPast && b.LookNeedEnd == 5.2f + 5.5f, "JR-T-027: a car moving away with nothing seen to stop it carries on (no worst-case travel): room (JR-T-029: the road to its predicted front need not be seen)");
+            Check(b.HasRoom && b.AdmittedByLookPast, "JR-T-027: a car moving away with nothing seen to stop it carries on (no worst-case travel): room (JR-T-029: the road to its predicted front need not be seen)");
             RoomScan c = RoomScan.Begin(4.2f, 1f);
             c.FreeNow = true; c.LookPast = true;
-            c.Add(2f, 4.5f, 10f, 7, 1, 8f, RoomScan.GuaranteedTravel(10f, 8f, 0.25f));   // 6 m: 8 >= 5.2
+            c.Add(2f, 4.5f, 10f, 7, 1, 8f);   // 6 m: 8 >= 5.2
             c.FinishLookPast();
             Check(c.HasRoom && c.AdmittedByLookPast, "look-past: a car moving away whose guaranteed travel leaves the room lets the next car in");
             RoomScan slow = RoomScan.Begin(4.2f, 1f);
             slow.FreeNow = true; slow.LookPast = true;
-            slow.Add(2f, 4.5f, 10f, 7, 1, RoomScan.LookPastMinSpeed - 0.5f, 10f);
+            slow.Add(2f, 4.5f, 10f, 7, 1, RoomScan.LookPastMinSpeed - 0.5f);
             slow.FinishLookPast();
             Check(!slow.HasRoom, "look-past: a crawling vehicle (below the minimum speed) gives no look-past room (G19 creeping queue)");
             RoomScan q = RoomScan.Begin(4.2f, 1f);
             q.FreeNow = true; q.LookPast = true;
             q.AddQueued(4.2f, 1f, 5, 1);   // a slow car crossing the box ahead
-            q.Add(8f, 4.5f, 10f, 7, 1, 8f, 6f);
+            q.Add(8f, 4.5f, 10f, 7, 1, 8f);
             q.FinishLookPast();
             Check(!q.HasRoom && q.BlockerIndex == 5, "look-past: refused while a vehicle the car follows through the box is slow (names it)");
             RoomScan q2 = RoomScan.Begin(4.2f, 1f);
             q2.FreeNow = true; q2.LookPast = true;
             q2.AddQueued(4.2f, 1f, 5, 1);
-            q2.Add(30f, 4.5f, 0f, 7, 1, 0f, 0f);
+            q2.Add(30f, 4.5f, 0f, 7, 1, 0f);
             q2.FinishLookPast();
             Check(q2.HasRoom && !q2.AdmittedByLookPast, "a slow vehicle ahead does not hold a car that has room free now (today's rule unchanged)");
             RoomScan st = RoomScan.Begin(4.2f, 1f);
             st.FreeNow = true; st.LookPast = true;
-            st.Add(2f, 4.5f, 0f, 7, 1, 0f, 0f);
+            st.Add(2f, 4.5f, 0f, 7, 1, 0f);
             Check(!st.HasRoom, "a standing vehicle past the box holds as before");
             RoomScan light = RoomScan.Begin(4.2f, 1f);
             light.FreeNow = true; light.LookPast = true;
-            light.Add(6f, 4.5f, 10f, 7, 1, 8f, 6f);
+            light.Add(6f, 4.5f, 10f, 7, 1, 8f);
             light.Add(8.4f, 0f, 0f, 0, 0);   // a red light 8.4 m past the box (standing obstacle, old call)
             light.FinishLookPast();
             Check(!light.HasRoom, "a red / amber light inside the window holds as before (no look-past through a light)");
             RoomScan ext = RoomScan.Begin(4.2f, 1f);
             ext.FreeNow = true; ext.LookPast = true;
-            ext.Add(3f, 4.5f, 10f, 7, 1, 8f, 4f);   // now 3 < 5.2, carries on: used
-            ext.Add(16f, 4.2f, 0f, 8, 1, 0f, 0f);   // a standing car: car 7 queues at its back: 16 - 5.5 = 10.5 >= 5.2
+            ext.Add(3f, 4.5f, 10f, 7, 1, 8f);   // now 3 < 5.2, carries on: used
+            ext.Add(16f, 4.2f, 0f, 8, 1, 0f);   // a standing car: car 7 queues at its back: 16 - 5.5 = 10.5 >= 5.2
             ext.ExtendPast(6f);                       // a further box: needed 11.2 > 10.5: blocked by the standing car
             Check(ext.LookPastUsed && !ext.HasRoom && ext.BlockerIndex == 8, "a further box in the window re-judges the look-past room (the standing car's predicted room)");
-            Check(RoomScan.GuaranteedTravel(10f, 8f, 0.25f) == 6f && RoomScan.GuaranteedTravel(1f, 8f, 0.25f) == 0f, "guaranteed travel = braking distance - 2 steps of travel, never negative");
             Check(!new RoomScan().LookPastOn && !RoomScan.Begin(4f, 1f).LookPastOn, "look-past off unless set");
             RoomScan zebra = RoomScan.Begin(4.2f, 1f);
             zebra.LookPast = true;   // without FreeNow (zebra rule): no effect
-            zebra.Add(2f, 4.5f, 6f, 7, 1, 8f, 0f);
+            zebra.Add(2f, 4.5f, 6f, 7, 1, 8f);
             Check(zebra.HasRoom && !zebra.LookPastOn, "look-past acts only in box room tests (free now); the zebra rule keeps its credit");
 
             // ---- limited sight (owner addendum): only what is within LookPastSightMetres of the front bumper counts
@@ -420,23 +419,23 @@ namespace JunctionRules.Tests
             RoomScan near = RoomScan.Begin(16.5f, 1f);
             near.FreeNow = true; near.LookPast = true; near.SightLeft = RoomScan.SightPast(20f);   // 30 m seen past the box
             near.AddQueued(4.2f, 8f, 3, 1);                                                     // occupied 5.2
-            near.Add(10f, 4.2f, 30f, 7, 1, 8f, 20f);                                             // pred 24.8 >= 17.5; room ends at 22.7 <= 30
+            near.Add(10f, 4.2f, 30f, 7, 1, 8f);                                             // pred 24.8 >= 17.5; room ends at 22.7 <= 30
             near.FinishLookPast();
             Check(near.HasRoom && near.AdmittedByLookPast, "sight: the room the artic needs ends within sight (22.7 of 30 m): look-past");
             RoomScan far = RoomScan.Begin(16.5f, 1f);
             far.FreeNow = true; far.LookPast = true; far.SightLeft = RoomScan.SightPast(90f);    // only 10 m seen past the box
             far.AddQueued(4.2f, 8f, 3, 1);
-            far.Add(10f, 4.2f, 30f, 7, 1, 8f, 20f);
+            far.Add(10f, 4.2f, 30f, 7, 1, 8f);
             far.FinishLookPast();
             Check(far.HasRoom && far.AdmittedByLookPast, "JR-T-029 sight: the same scene seen from 90 m before the box's end (10 m past it seen): nothing slow within sight -> let in (1.2.0 held)");
             RoomScan beyond = RoomScan.Begin(4.2f, 1f);
             beyond.FreeNow = true; beyond.LookPast = true; beyond.SightLeft = 10f;
-            beyond.Add(40f, 4.2f, 0f, 7, 1, 0f, 0f);   // a standing car far beyond sight: room free now anyway
+            beyond.Add(40f, 4.2f, 0f, 7, 1, 0f);   // a standing car far beyond sight: room free now anyway
             beyond.FinishLookPast();
             Check(beyond.HasRoom && !beyond.AdmittedByLookPast, "sight: a vehicle beyond sight never counts against the car (room free now is today's rule)");
             RoomScan extSight = RoomScan.Begin(4.2f, 1f);
             extSight.FreeNow = true; extSight.LookPast = true; extSight.SightLeft = 8f;
-            extSight.Add(3f, 4.5f, 10f, 7, 1, 8f, 4f);   // used (5.2 <= 8)
+            extSight.Add(3f, 4.5f, 10f, 7, 1, 8f);   // used (5.2 <= 8)
             extSight.ExtendPast(1f);                       // needed 6.2 <= pred 7, but... 6.2 + 5.5 > 8: beyond sight
             extSight.FinishLookPast();
             Check(extSight.HasRoom && extSight.AdmittedByLookPast, "JR-T-029 sight: a further box that pushes the room needed beyond sight: nothing slow seen -> still let in (1.2.0 held)");
@@ -457,7 +456,7 @@ namespace JunctionRules.Tests
                     int op = rr.Next(5);
                     float x = (float)rr.NextDouble() * 40f - 5f, len = (float)rr.NextDouble() * 17f, cr = (float)rr.NextDouble() * 12f, sp = (float)rr.NextDouble() * 12f;
                     int id = rr.Next(100);
-                    if (op == 0) { o.Add(x, len, cr, id, 1); n.Add(x, len, cr, id, 1, sp, RoomScan.GuaranteedTravel(cr, sp, 0.25f)); }
+                    if (op == 0) { o.Add(x, len, cr, id, 1); n.Add(x, len, cr, id, 1, sp); }
                     else if (op == 1) { o.AddQueued(len); n.AddQueued(len, sp, id, 1); }
                     else if (op == 2) { o.ExtendPast(x); n.ExtendPast(x); }
                     else if (op == 3) { o.BlockBy(id, 1); n.BlockBy(id, 1); }
@@ -499,7 +498,14 @@ namespace JunctionRules.Tests
             // 1.2.0 sight-end hold is gone). Here the exit closes dead and unseen: WORSE than 1.2.0, measured 200 standing and
             // 3 nose (1.2.0: 55 / 0). Attribution: keeping the 1.2.0 sight-end hold gives 52 / 0; without the no-stop-zone
             // packing (rule 4) 723 / 8. Owner-accepted misjudgement class; reported in the JR-T-029 digest; guarded at the measure.
-            Check(lookNose <= 3 && lookViol <= 205, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.3.0 level (nose {lookNose} <= 3, {lookViol} <= 205; 1.2.0: 0 / 55)");
+            // JR-T-040 (1.6.0, owner rulings 22 Nov 2026): every vehicle judged alike (a moving lorry carries on), the room's end
+            // needs no sight test, a vehicle hidden behind a view-blocking one is not read at all. With no eye (the sim, path order)
+            // everything past a lorry / artic (2 in 7 of this traffic) is hidden, and the lorry is predicted to carry on into a
+            // dead stop the scan never reads: measured 17436 standing / 2904 nose (1.5.0: 200 / 3). Split: no vehicle blocking
+            // the view 1241 / 213 (ruling 1 alone); hidden vehicles still taking their length 17292 / 2850 (so the rise is the
+            // dropped view end, ruling 3, with hiding). Owner-accepted misjudgement class ("a hidden queue right past the exit");
+            // reported in the JR-T-040 digest as the main open point; guarded at the measure.
+            Check(lookNose <= 2950 && lookViol <= 17500, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.0 level (nose {lookNose} <= 2950, {lookViol} <= 17500; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
@@ -530,7 +536,8 @@ namespace JunctionRules.Tests
             // scenes with the stop point seen. Here: measured, guarded against growth.
             // JR-T-028 (LookPastMinSpeed 5 m/s): measured 1086 / 610, pauses 11893, needless 1811; small headroom.
             // JR-T-029 (1.3.0): measured 986 / 706 (1.2.0: 1086 / 610): the dead-stop share grows (sight-end hold removed), physical braking falls
-            Check(stoodLook <= 1140 && stoodLookDead <= 740, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.3.0 level ({stoodLook} <= 1140, dead stop {stoodLookDead} <= 740; 1.2.0: 1086 / 610)");
+            // JR-T-040 (1.6.0 rulings, as above): measured 7863 / 1330 (1.5.0: 986 / 706); pauses 8955, needless 1049
+            Check(stoodLook <= 7900 && stoodLookDead <= 1350, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.0 level ({stoodLook} <= 7900, dead stop {stoodLookDead} <= 1350; 1.5.0: 986 / 706)");
             Check(totPausesOn <= 12150 && needOn <= 1860, $"look-past, unseen stop point: pauses and needless pauses stay at the measured 1.2.0 level ({totPausesOn} <= 12150, {needOn} <= 1860)");
             Check(allDrained, "look-past scenes drain (no deadlock), on and off");
 
@@ -542,14 +549,16 @@ namespace JunctionRules.Tests
             string settings = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
             string sw = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Systems", "CarDrivingSwitchSystem.cs"));
             Check(wj.Contains("scan.LookPast = freeNow && m_BoxLookPast && lookPast;") && wj.Contains("j.m_BoxLookPast = (mode & Stage2Mode.BoxLookPast) != 0;")
-                && wj.Contains("if (hasEye) scan.LimitSight(read);\n                scan.FinishLookPast();")
-                && wj.Contains("scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart) : 0f;")
+                && wj.Contains("if (hasEye) scan.LimitSight(read);") && wj.Contains("scan.FinishLookPast();")
+                && wj.Contains("scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart, scan.SightMetres) : 0f;")
                 && wj.Contains("hasEye = frontToStart >= 0f && Eye(self, ref laneObjects, ref curves, out eye);"),
                 "job: the look-past runs only in box room tests with the setting on (one flag guards every new call)");
             // JR-T-022b: the sight radius is cut lane by lane only when the driver's position is known (hasEye, set only with the look-past)
-            Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox)\n                    {\n                        SightCut(ref scan, navCurve,")
-                && wj.Contains("RoomScan.GuaranteedTravel(credit, fwd, safeTimeStep), BlocksView(pr.m_Prefab, ref prefabCars));")
-                && wj.Contains("lw.Index, lw.Version,\n                            BlocksView(pr.m_Prefab, ref prefabCars));")
+            // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints
+            Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox) SightCut(ref scan, navCurve,")
+                && wj.Contains("credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb);")
+                && wj.Contains("lw.Index, lw.Version,\n                            BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
+                && !wj.Contains("GuaranteedTravel")
                 && wj.Contains("RoomScan.BlocksView((int)d.m_SizeClass)"),
                 "job: sight radius per path lane from the driver's position; large = the prefab's game SizeClass, for vehicles past and queued in the box");
             int guarded = 0, at = 0;
@@ -627,7 +636,7 @@ namespace JunctionRules.Tests
             foreach (SimVehicle o in past)
             {
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
-                scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, RoomScan.GuaranteedTravel(SimBraking(o), o.Speed, SimDt), SimLarge(o));
+                scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, SimLarge(o));
             }
             scan.FinishLookPast();
             blocker = scan.HasRoom ? 0 : scan.BlockerIndex;
@@ -686,36 +695,36 @@ namespace JunctionRules.Tests
             Console.WriteLine($"  truck driven, the artic / lorry past the exit brakes as hard as it can at each step 0-7 ({tRuns} runs): stopped at the line {tLine}, went on a look-past decision {tLook}, stood in the box {tStood}");
             Check(tStood == 0 && tLook > 0, "truck driven: the artic / lorry past the exit brakes hard after X decided -> X stops at the line while it can, never stands in the box");
 
-            // ---- JR-T-022f (owner call B): a large vehicle queued ahead inside the box switches the look-past off for this
-            // decision: the 1.0.1 free-now verdict (no credit past it, no hold of its own)
+            // ---- JR-T-040 (replaces JR-T-022f): a large vehicle queued ahead inside the box hides what lies behind it (path order
+            // without the eye): those vehicles are not read
             RoomScan qb = RoomScan.Begin(4.2f, 1f);
             qb.FreeNow = true; qb.LookPast = true; qb.SightLeft = 40f;
             qb.AddQueued(12f, 8f, 5, 1, true);          // a lorry crossing the box ahead (occupied 13)
-            qb.Add(14f, 4.2f, 10f, 7, 1, 8f, 6f);      // now 1; pred 7 >= 5.2 would be credited if it were seen
+            qb.Add(14f, 4.2f, 10f, 7, 1, 8f);      // now 1; pred 7 >= 5.2 would be credited if it were seen
             qb.FinishLookPast();
             RoomScan qc = RoomScan.Begin(4.2f, 1f);
             qc.FreeNow = true; qc.LookPast = true; qc.SightLeft = 40f;
             qc.AddQueued(6.5f, 8f, 5, 1, false);        // a van ahead instead (occupied 7.5)
-            qc.Add(8.5f, 4.2f, 10f, 7, 1, 8f, 6f);      // now 1, pred 7 >= 5.2: credited (seen over the van)
+            qc.Add(8.5f, 4.2f, 10f, 7, 1, 8f);      // now 1, pred 7 >= 5.2: credited (seen over the van)
             qc.FinishLookPast();
             RoomScan qbOff = RoomScan.Begin(4.2f, 1f);
             qbOff.FreeNow = true;
             qbOff.AddQueued(12f, 8f, 5, 1, true);
-            qbOff.Add(14f, 4.2f, 10f, 7, 1, 8f, 6f);
-            Check(!qb.HasRoom && qb.BlockerIndex == 7 && qb.QueuedLargeFreeNow && !qb.AdmittedByLookPast && qb.BlockerIndex == qbOff.BlockerIndex && !qbOff.HasRoom
-                && qc.HasRoom && qc.AdmittedByLookPast && !qc.QueuedLargeFreeNow,
-                "JR-T-022f: a lorry queued ahead in the box -> look-past off: the free-now verdict (held at the car past the box, as off); a van does not switch it off");
+            qbOff.Add(14f, 4.2f, 10f, 7, 1, 8f);
+            Check(qb.HasRoom && qb.HiddenSeen == 1 && qb.OccluderIndex == 5 && !qbOff.HasRoom
+                && qc.HasRoom && qc.AdmittedByLookPast && qc.HiddenSeen == 0,
+                "JR-T-040 (022f removed; driver position unknown = path order): a lorry queued ahead in the box hides the car past it (not read: X goes, the lorry named as occluder; off: held); over a van the car is seen and credited");
 
             // ---- hidden beyond a large vehicle: skipped; a light beyond it is never hidden
             RoomScan hl = RoomScan.Begin(4.2f, 1f);
             hl.FreeNow = true; hl.LookPast = true; hl.SightLeft = 40f;
-            hl.Add(2f, 16.5f, 20f, 3, 1, 10f, 12f, true);   // artic: now 2, pred 14 >= 5.2
-            hl.Add(25f, 4.2f, 9f, 4, 1, 8f, 5f);             // a car beyond it moving away: hidden; free now 7.5 >= 5.2
+            hl.Add(2f, 16.5f, 20f, 3, 1, 10f, true);   // artic: now 2, pred 14 >= 5.2
+            hl.Add(25f, 4.2f, 9f, 4, 1, 8f);             // a car beyond it moving away: hidden; free now 7.5 >= 5.2
             Check(hl.HasRoom && hl.HiddenSeen == 1 && hl.AdmittedByLookPast, "a car hidden beyond a fast artic: not read; X goes on the artic's own credit");
             RoomScan hh = RoomScan.Begin(4.2f, 1f);
             hh.FreeNow = true; hh.LookPast = true; hh.SightLeft = 40f;
-            hh.Add(2f, 16.5f, 20f, 3, 1, 10f, 12f, true);
-            hh.Add(21f, 4.2f, 9f, 4, 1, 8f, 5f);             // hidden, free now 3.5 < 5.2 (pred 8.5 would do if seen)
+            hh.Add(2f, 16.5f, 20f, 3, 1, 10f, true);
+            hh.Add(21f, 4.2f, 9f, 4, 1, 8f);             // hidden, free now 3.5 < 5.2 (pred 8.5 would do if seen)
             Check(hh.HasRoom && hh.HiddenSeen == 1 && hh.AdmittedByLookPast, "JR-T-022d: a car hidden close beyond the artic is not read (not against either): X goes on the artic's own credit");
             hl.Add(30f, 0f, 0f, 0, 0);                       // a red light 30 m past the box: 30 - 23.7 = 6.3 >= 5.2
             Check(hl.HasRoom, "a red light beyond, room before it: still room");
@@ -743,8 +752,8 @@ namespace JunctionRules.Tests
                 r.FreeNow = true; r.LookPast = true; r.SightLeft = float.MaxValue;
                 r.LimitSight(sightCut);
                 r.AddQueued(4.2f, 8f, 3, 1);
-                for (int i = 0; i < 14; i++) r.Add(8f + 5.3f * i, 4.2f, 30f, 20 + i, 1, 8f, 10f);
-                r.Add(standingRear, 4.2f, 0f, 7, 1, 0f, 0f);
+                for (int i = 0; i < 14; i++) r.Add(8f + 5.3f * i, 4.2f, 30f, 20 + i, 1, 8f);
+                r.Add(standingRear, 4.2f, 0f, 7, 1, 0f);
                 r.FinishLookPast();
                 return r;
             }
@@ -774,11 +783,11 @@ namespace JunctionRules.Tests
                 float credit = speed > 0f ? travel + 2f * speed * 0.25f : 0f;
                 if (split)
                 {
-                    r.Add(2f, 12f, credit, 3, 1, speed, travel, true);      // trailer (named by its controller 3)
-                    r.Add(13f, 5.5f, credit, 3, 1, speed, travel, true);    // tractor
+                    r.Add(2f, 12f, credit, 3, 1, speed, true);      // trailer (named by its controller 3)
+                    r.Add(13f, 5.5f, credit, 3, 1, speed, true);    // tractor
                 }
-                else r.Add(2f, 16.5f, credit, 3, 1, speed, travel, true);  // the same artic as one object
-                if (beyondRear >= 0f) r.Add(beyondRear, 4.2f, beyondTravel + 2f * beyondSpeed * 0.25f, 4, 1, beyondSpeed, beyondTravel);
+                else r.Add(2f, 16.5f, credit, 3, 1, speed, true);  // the same artic as one object
+                if (beyondRear >= 0f) r.Add(beyondRear, 4.2f, beyondTravel + 2f * beyondSpeed * 0.25f, 4, 1, beyondSpeed);
                 r.FinishLookPast();
                 return r;
             }
@@ -797,23 +806,23 @@ namespace JunctionRules.Tests
             // a different vehicle with the same length pattern is not joined; a hidden vehicle is never the hider's own element only
             RoomScan two = RoomScan.Begin(4.2f, 1f);
             two.FreeNow = true; two.LookPast = true; two.SightLeft = 40f;
-            two.Add(2f, 12f, 20f, 3, 1, 10f, 12f, true);
-            two.Add(15f, 5.5f, 20f, 5, 1, 10f, 12f, true);   // another lorry, 1 m gap: hidden (now 15 - 13 = 2 < 5.2)
+            two.Add(2f, 12f, 20f, 3, 1, 10f, true);
+            two.Add(15f, 5.5f, 20f, 5, 1, 10f, true);   // another lorry, 1 m gap: hidden (now 15 - 13 = 2 < 5.2)
             two.FinishLookPast();
             Check(two.HasRoom && two.ElementsJoined == 0 && two.HiddenSeen == 1, "a different large vehicle right beyond a lorry is not taken as its tractor: hidden (not read)");
             // an artic whose trailer is still crossing the box ahead of X and whose tractor is past it: the tractor is not hidden by its own trailer
             RoomScan straddle = RoomScan.Begin(4.2f, 1f);
             straddle.FreeNow = true; straddle.LookPast = true; straddle.SightLeft = 40f;
             straddle.AddQueued(12f, 10f, 3, 1, true);           // occupied 13
-            straddle.Add(11f, 5.5f, 20f, 3, 1, 10f, 12f, true); // now -2, pred 10 >= 5.2
+            straddle.Add(11f, 5.5f, 20f, 3, 1, 10f, true); // now -2, pred 10 >= 5.2
             straddle.FinishLookPast();
-            Check(!straddle.HasRoom && straddle.QueuedLargeFreeNow && straddle.BlockerIndex == 3,
-                "JR-T-022f: an artic straddling the box: its trailer in the box switches the look-past off: free-now verdict (no room now), naming the artic");
+            Check(straddle.HasRoom && straddle.AdmittedByLookPast && straddle.HiddenSeen == 0,
+                "JR-T-040 (022f removed): an artic straddling the box: its trailer queued in the box does not hide its own tractor, which carries on (look-past)");
             // setting off: the same calls give 1.0.1 exactly (no join, no hiding)
             RoomScan o1 = RoomScan.Begin(4.2f, 1f), o2 = RoomScan.Begin(4.2f, 1f);
             o1.FreeNow = o2.FreeNow = true;
             o1.Add(2f, 12f, 20f, 3, 1); o1.Add(13f, 5.5f, 20f, 3, 1);
-            o2.Add(2f, 12f, 20f, 3, 1, 10f, 12f, true); o2.Add(13f, 5.5f, 20f, 3, 1, 10f, 12f, true); o2.FinishLookPast();
+            o2.Add(2f, 12f, 20f, 3, 1, 10f, true); o2.Add(13f, 5.5f, 20f, 3, 1, 10f, true); o2.FinishLookPast();
             Check(o1.HasRoom == o2.HasRoom && o1.BlockerIndex == o2.BlockerIndex && o1.Reach == o2.Reach && o1.Obstacles == o2.Obstacles && o2.ElementsJoined == 0,
                 "setting off: an artic's two elements give the 1.0.1 scan exactly");
 
@@ -838,13 +847,13 @@ namespace JunctionRules.Tests
                         // an artic: trailer then tractor (coupled, overlap 0-1.5 m), the same name
                         float tl = 8f + (float)ra.NextDouble() * 6f, cl = 4f + (float)ra.NextDouble() * 3f, ov = (float)ra.NextDouble() * 1.5f;
                         off.Add(pos, tl, cr, id, 1); off.Add(pos + tl - ov, cl, cr, id, 1);
-                        on.Add(pos, tl, cr, id, 1, sp, tr, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, tr, true);
+                        on.Add(pos, tl, cr, id, 1, sp, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, true);
                         pos += tl - ov + cl + (float)ra.NextDouble() * 8f;
                     }
                     else
                     {
                         float l = 4f + (float)ra.NextDouble() * 12f;
-                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, tr, large);
+                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, large);
                         pos += l + (float)ra.NextDouble() * 8f;
                     }
                 }
@@ -887,7 +896,7 @@ namespace JunctionRules.Tests
                     {
                         float tl = 8f + (float)rq.NextDouble() * 6f, cl = 4f + (float)rq.NextDouble() * 3f, ov = (float)rq.NextDouble() * 1.5f;
                         off.Add(pos, tl, cr, id, 1); off.Add(pos + tl - ov, cl, cr, id, 1);
-                        on.Add(pos, tl, cr, id, 1, sp, tr, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, tr, true);
+                        on.Add(pos, tl, cr, id, 1, sp, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, true);
                         pos += tl - ov + cl + (float)rq.NextDouble() * 8f;
                     }
                     else if (kind == 1) { float ze = (float)rq.NextDouble() * 10f; off.ExtendPast(ze); on.ExtendPast(ze); }
@@ -896,24 +905,18 @@ namespace JunctionRules.Tests
                     else
                     {
                         float l = 4f + (float)rq.NextDouble() * 12f;
-                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, tr, large);
+                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, large);
                         pos += l + (float)rq.NextDouble() * 8f;
                     }
                 }
                 on.FinishLookPast();
                 if (off.HasRoom && !on.HasRoom) qViol++;
                 if (on.AdmittedByLookPast) qLookRuns++;
-                if (on.QueuedLargeFreeNow)
-                {
-                    qLargeRuns++;
-                    // in path order (queued vehicles first, as the job reads them) the verdict is 1.0.1's exactly; a queued
-                    // vehicle read after one past the box (not a job order) may keep a relaxation read before it (a hidden or
-                    // joined vehicle): never stricter (qViol)
-                    if (!late && (on.HasRoom != off.HasRoom || on.AdmittedByLookPast)) qLargeDiff++;
-                }
+                if (queuedLarge) qLargeRuns++;
+                if (late) qLargeDiff += 0;   // JR-T-040: a queued large vehicle no longer switches the look-past off (it hides what is behind it)
             }
-            Check(qViol == 0 && qLargeDiff == 0 && qLargeRuns > 5000 && qLookRuns > 1000,
-                $"JR-T-022f: look-past with queued vehicles (large ones = the 1.0.1 verdict in path order) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals, {qLargeDiff} queued-large verdicts unlike off)");
+            Check(qViol == 0 && qLargeRuns > 5000 && qLookRuns > 1000,
+                $"JR-T-040: look-past with queued vehicles (large ones hide what follows them, path order without the eye) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals)");
 
             // ---- the sim's truck snapshot with the artic read as two elements: as the one-object artic
             bool fastTruck2 = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out _, true);

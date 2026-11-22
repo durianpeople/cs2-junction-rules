@@ -14,18 +14,18 @@ namespace JunctionRules.Tests
         {
             RoomScan Scan(float sight) { RoomScan r = RoomScan.Begin(4.2f, 1f); r.FreeNow = true; r.LookPast = true; r.SightLeft = sight; return r; }
             // eight lorries (10 m, not large) moving away at 10 m/s: rears 2, 13, .. 79, occupied 88 m
-            void Lorries(ref RoomScan r) { for (int i = 0; i < 8; i++) r.Add(2f + 11f * i, 10f, 20f, 20 + i, 1, 10f, 8f); }
+            void Lorries(ref RoomScan r) { for (int i = 0; i < 8; i++) r.Add(2f + 11f * i, 10f, 20f, 20 + i, 1, 10f); }
 
             // ---- the 100 m cap
             Check(RoomScan.LookPastSightMetres == 100f && RoomScan.SightPast(0f) == 100f && RoomScan.SightPast(30f) == 70f,
                 "JR-T-029: sight 100 m from the driver (was 50)");
             RoomScan at90 = Scan(RoomScan.SightPast(5f));   // 95 m of road past the window start seen
             Lorries(ref at90);
-            at90.Add(90f, 4.5f, 0f, 7, 1, 0f, 0f);
+            at90.Add(90f, 4.5f, 0f, 7, 1, 0f);
             at90.FinishLookPast();
             RoomScan at110 = Scan(RoomScan.SightPast(0f));   // 100 m sight: a car standing 110 m on lies beyond it
             Lorries(ref at110);
-            at110.Add(110f, 4.5f, 0f, 7, 1, 0f, 0f);
+            at110.Add(110f, 4.5f, 0f, 7, 1, 0f);
             at110.FinishLookPast();
             Check(!at90.HasRoom && at90.BlockerIndex == 7 && at90.BeyondSightSkipped == 0,
                 "100 m cap: a car standing 90 m on is seen; the lorries packed behind it leave 2 m < 5.2 -> held");
@@ -47,8 +47,8 @@ namespace JunctionRules.Tests
             {
                 RoomScan r = Scan(100f);
                 if (kind != 0) r.NoStopZone(zs, ze, kind);
-                r.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
-                r.Add(15f, 4.5f, 0f, 7, 1, 0f, 0f);
+                r.Add(2f, 4.5f, 10f, 3, 1, 10f);
+                r.Add(15f, 4.5f, 0f, 7, 1, 0f);
                 r.FinishLookPast();
                 return r;
             }
@@ -80,21 +80,21 @@ namespace JunctionRules.Tests
             RoomScan two = Scan(100f);
             two.NoStopZone(20f, 24f, RoomScan.ZoneZebra);
             two.NoStopZone(12f, 19.5f, RoomScan.ZoneJunction);
-            two.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
+            two.Add(2f, 4.5f, 10f, 3, 1, 10f);
             // without zones: rear 20.5; zebra 20..24 -> front 20, body 15.5..20 overlaps the junction 12..19.5 -> front 12, rear 7.5
             float twoRoom = two.PackedRoom(26f, out byte pk);
-            two.Add(26f, 4.5f, 0f, 7, 1, 0f, 0f);
+            two.Add(26f, 4.5f, 0f, 7, 1, 0f);
             two.FinishLookPast();
             Check(two.HasRoom && Math.Abs(twoRoom - 7.5f) < 1e-4f && pk == RoomScan.ZoneJunction,
                 "packing: zones in a row push the queue back one after another (26 -> 7.5, last push the junction)");
 
             // PackedReach: without zones exactly Needed + occupied; with a zone in the way it grows
             RoomScan reach = Scan(100f);
-            reach.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
+            reach.Add(2f, 4.5f, 10f, 3, 1, 10f);
             Check(Math.Abs(reach.PackedReach() - (5.2f + 5.5f)) < 1e-4f, "PackedReach: no zones = Needed + occupied");
             RoomScan reachZ = Scan(100f);
             reachZ.NoStopZone(6f, 9f, RoomScan.ZoneBox);
-            reachZ.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
+            reachZ.Add(2f, 4.5f, 10f, 3, 1, 10f);
             Check(Math.Abs(reachZ.PackedReach() - (9f + 5.5f)) < 1e-4f && !reachZ.Done(14f) && reachZ.Done(14.5f),
                 "PackedReach: the mover packs past a box in its way: the scan reads further (14.5)");
 
@@ -162,14 +162,14 @@ namespace JunctionRules.Tests
                 RoomScan lc = Scan(100f);
                 byte lcZone = RoomScan.NodeZone(Arms(levelCrossing), RoomScan.IsLevelCrossingLane(0x40u));
                 if (lcZone != 0) lc.NoStopZone(8f, 12f, lcZone);
-                lc.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
-                lc.Add(15f, 4.5f, 0f, 7, 1, 0f, 0f);
+                lc.Add(2f, 4.5f, 10f, 3, 1, 10f);
+                lc.Add(15f, 4.5f, 0f, 7, 1, 0f);
                 lc.FinishLookPast();
                 RoomScan noTrack = Scan(100f);
                 byte ntZone = RoomScan.NodeZone(Arms(midBlockPath), RoomScan.IsLevelCrossingLane(0u));
                 if (ntZone != 0) noTrack.NoStopZone(8f, 12f, ntZone);
-                noTrack.Add(2f, 4.5f, 10f, 3, 1, 10f, 8f);
-                noTrack.Add(15f, 4.5f, 0f, 7, 1, 0f, 0f);
+                noTrack.Add(2f, 4.5f, 10f, 3, 1, 10f);
+                noTrack.Add(15f, 4.5f, 0f, 7, 1, 0f);
                 noTrack.FinishLookPast();
                 Check(lcZone == RoomScan.ZoneJunction && !lc.HasRoom && lc.BlockerIndex == 7 && lc.Refusal == (byte)LookPastRefusal.QueuePushedByJunction,
                     "JR-T-031: a level crossing pushes the packed tail back off the track: go -> held (queue_pushed_back_by_junction)");
@@ -186,13 +186,13 @@ namespace JunctionRules.Tests
             RoomScan off = RoomScan.Begin(4.2f, 1f);
             off.FreeNow = true; off.SightLeft = 100f;
             off.NoStopZone(8f, 12f, RoomScan.ZoneZebra);
-            off.Add(8f, 4.5f, 0f, 3, 1, 0f, 0f);   // a car standing on the zebra: 1.0.1 counts it where it is
-            off.Add(15f, 4.5f, 0f, 7, 1, 0f, 0f);
+            off.Add(8f, 4.5f, 0f, 3, 1, 0f);   // a car standing on the zebra: 1.0.1 counts it where it is
+            off.Add(15f, 4.5f, 0f, 7, 1, 0f);
             Check(off.Zones == 0 && off.HasRoom && off.BeyondSightSkipped == 0,
                 "look-past off: no zones are kept, 1.0.1 room (8 >= 5.2, 15 - 5.5 = 9.5 >= 5.2)");
             RoomScan offFar = RoomScan.Begin(4.2f, 1f);
             offFar.FreeNow = true; offFar.SightLeft = 50f;
-            offFar.Add(200f, 4.5f, 0f, 7, 1, 0f, 0f);
+            offFar.Add(200f, 4.5f, 0f, 7, 1, 0f);
             Check(offFar.BeyondSightSkipped == 0 && offFar.Obstacles == 1 && offFar.HasRoom,
                 "look-past off: no sight cap (a vehicle 200 m on is read as in 1.0.1)");
         }

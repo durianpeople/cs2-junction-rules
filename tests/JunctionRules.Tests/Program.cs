@@ -185,6 +185,8 @@ namespace JunctionRules.Tests
             ("BoxLookPastTests", BoxLookPastTests),
             ("FernbrookReplayTests", FernbrookReplayTests),
             ("LookPastPredictTests", LookPastPredictTests),
+            ("LookTuningTests", LookTuningTests),
+            ("ViewBlockerNumbersTests", ViewBlockerNumbersTests),
             ("Sight100Tests", Sight100Tests),
             ("ExitZebraTodayTests", ExitZebraTodayTests),
             ("ExitZebraRuleTests", ExitZebraRuleTests),

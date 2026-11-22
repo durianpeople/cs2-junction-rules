@@ -66,6 +66,9 @@ namespace JunctionRules.Tests
         private static float FbBrakingDistance(float v) => v > 0.001f ? v * v / (2f * FbBraking) + v * FbStep : 0f;
 
 
+        /// <summary>JR-T-040: blocks the view under the sim's blocker setting (<see cref="s_SimBlockers"/>).</summary>
+        private static bool FbBlocks(in FbVehicle v) => s_SimBlockers == 1 || (s_SimBlockers == 0 && v.Large);
+
         /// <summary>The job's box room test for car <paramref name="x"/> in this poll (look-past on / off).</summary>
         private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan)
         {
@@ -85,14 +88,14 @@ namespace JunctionRules.Tests
                 {
                     // AheadFirst / in the box: a standing one blocks (named); a moving one takes exit room first
                     if (v.Speed < 0.5f) scan.BlockBy(v.Id, 1);
-                    else scan.AddQueued(v.Length, v.Speed, v.Id, 1, v.Large);
+                    else scan.AddQueued(v.Length, v.Speed, v.Id, 1, FbBlocks(v));
                 }
                 else past.Add(v);
             }
             foreach (FbVehicle v in past)
             {
                 float credit = FbBrakingDistance(v.Speed);
-                scan.Add(v.S - 0.5f * v.Length - FbExit, v.Length, credit, v.Id, 1, v.Speed, RoomScan.GuaranteedTravel(credit, v.Speed, FbStep), v.Large);
+                scan.Add(v.S - 0.5f * v.Length - FbExit, v.Length, credit, v.Id, 1, v.Speed, FbBlocks(v));
             }
             scan.FinishLookPast();
             return scan.HasRoom;

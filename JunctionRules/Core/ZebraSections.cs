@@ -431,31 +431,29 @@ namespace JunctionRules.Core
         /// the human thinks it obviously has space, they don't like to jitter and pause behind the box for the car right in
         /// front to clear it first"), setting "Look past the car in front at a box" (default on), acts only with
         /// <see cref="FreeNow"/>. ONE rule: the car judges the whole stretch ahead (every vehicle the scan reads: before the
-        /// line, in the box, past it), not only the room free now. A vehicle past the box whose free-now room is short still
-        /// gives room when it is clearly moving away (<see cref="LookPastMinSpeed"/> or faster). JR-T-027 (1.2.0, owner rule 20 Nov
-        /// 2026): an ordinary vehicle moving away is expected to carry on and stops only behind the back of a visible standing
-        /// vehicle / queue or at a red stop line (the scan reads these where they are; the road up to its predicted front must lie
-        /// inside the sight). JR-T-029 (1.3.0, owner rule 20 Nov 2026): the sight is <see cref="LookPastSightMetres"/> (100 m); a vehicle
-        /// beyond it is not read; when nothing within sight is standing or slow the car goes (no hold because the room it needs
-        /// runs past the sight edge); when it sees a standing / slow vehicle or a red stop line, every vehicle between the box
-        /// and that blocker is packed nose to tail behind it, skipping the places nobody may stand in (<see cref="NoStopZone"/>:
-        /// other yellow boxes, zebras except the soft zebra, other junction interiors): is the car's own room left? A LARGE vehicle keeps the 1.1.0 credit: its position plus the distance it is GUARANTEED to cover even
-        /// if it brakes as hard as it can now (<see cref="GuaranteedTravel"/>), less <see cref="LookPastLargeMargin"/>. The look-past is refused (today's free-now verdict) when any vehicle the car follows
-        /// through the box (queued ahead of it before / inside the box) is slower than that speed, and every other block
-        /// (a standing vehicle, a red / amber light, people on a further zebra, a further box) holds as before. The decision
-        /// runs again at every step while the car can still stop at the line, so a queue that brakes holds it there (the
-        /// existing safety stop). False = 1.0.1 behaviour bit for bit (every new path tests this flag first).
-        /// JR-T-022b (owner sight rule): it judges only what the driver sees: a <see cref="LookPastSightMetres"/> radius around
-        /// the driver (<see cref="SightLeft"/>); ordinary cars never block the view, a large vehicle does
-        /// (<see cref="BlocksView"/>). JR-T-022d (owner rulings 19 Nov 2026, binding): the view ENDS at a large vehicle: it is
-        /// judged itself (position + guaranteed travel), the vehicles beyond it are NOT READ AT ALL (neither for nor against),
-        /// and the room the look-past relies on must end within what is seen (at the latest the large vehicle's front).
-        /// JR-T-022f (owner call B): a large vehicle queued ahead of the car before / inside the box switches the look-past off
-        /// for that decision (today's 1.0.1 free-now verdict, never stricter than off). Buildings block the view: every target the look-past credits (each vehicle credited, the end of the room
-        /// relied on) must be in a straight 2D line from the driver that crosses no building footprint
-        /// (<see cref="FinishSight{T}"/>, Core <see cref="SightLine.SegmentHitsBox"/>). JR-T-022c: an articulated vehicle
-        /// (trailer and tractor read as separate lane objects, named by the same controller) is ONE vehicle: credited by its
-        /// leading element in path order, its own elements never hide each other; the view ends at the whole artic's front.
+        /// line, in the box, past it), not only the room free now. JR-T-027 (1.2.0) / JR-T-040 (1.6.0, owner ruling 22 Nov 2026:
+        /// every seen vehicle, any size, is judged alike): a vehicle moving away at <see cref="MinSpeed"/> or faster carries on
+        /// and stops only behind the back of a visible standing vehicle / queue or at a red stop line (the scan reads these where
+        /// they are); slower ones count where they are. JR-T-029 (1.3.0): the sight is <see cref="SightMetres"/> around the
+        /// driver; a vehicle beyond it is not read; when nothing within sight is standing or slow the car goes; when it sees a
+        /// standing / slow vehicle or a red stop line, every vehicle between the box and that blocker is packed nose to tail
+        /// behind it, skipping the places nobody may stand in (<see cref="NoStopZone"/>). The look-past is refused when a
+        /// vehicle the car follows through the box (queued ahead of it before / inside the box) is slower than that speed, and
+        /// every other block (a standing vehicle, a red / amber light, people on a further zebra, a further box) holds as
+        /// before. The decision runs again at every step while the car can still stop at the line. False = 1.0.1 behaviour bit
+        /// for bit (every new path tests this flag first).
+        /// JR-T-040 (1.6.0, owner rule B + rulings 3 / 4, 22 Nov 2026): the driver sees what a straight 2D line from its eye
+        /// reaches. A vehicle past the box is read only when the segment from the eye (<see cref="SetEye"/>) to its rear crosses
+        /// no blocking vehicle's footprint (<see cref="VehicleBox"/>: object bounds at its transform; SizeClass Large, or every
+        /// vehicle with <see cref="AllVehiclesBlock"/>; up to <see cref="MaxBlockers"/> footprints, nearest first) and no
+        /// building (the caller's test, <see cref="VehicleBox.BuildingHidden"/>). Hidden by anything = NOT READ AT ALL: no
+        /// credit, no block, no room taken (counted in <see cref="HiddenByVehicle"/> / <see cref="HiddenByBuilding"/>, the
+        /// first vehicle occluder named in <see cref="OccluderIndex"/>). The end of the room relied on needs no sight test
+        /// (1.3.0 rule 2 everywhere). Blockers are themselves read when their own line is clear; vehicles queued ahead before /
+        /// inside the box are always read (they are the queue the car follows) and block with their footprints. An articulated
+        /// vehicle's elements (named by the same controller, JR-T-022c) never hide each other; the eye's own vehicle is never
+        /// read. A red stop line is always seen. Driver position unknown: the 1.5.0 path order instead (every vehicle after a
+        /// blocking one, queued or past the box, is not read; no view-end test).
         /// </summary>
         public bool LookPast;
 
@@ -463,6 +461,19 @@ namespace JunctionRules.Core
         /// JR-T-028 (1.2.0): 5 m/s, was 3 m/s in 1.1.0: with no travel limit on a carrying-on vehicle, a crawling, decelerating
         /// queue tail counts as standing (owner rule "standing queue").</summary>
         public const float LookPastMinSpeed = 5f;
+
+        /// <summary>
+        /// JR-T-040 (setting "Clearly moving" speed, A2): the speed (m/s) from which a vehicle ahead counts as moving away (it
+        /// carries on; a vehicle the car follows through the box slower than it refuses the look-past). Default
+        /// <see cref="LookPastMinSpeed"/> (set by <see cref="Begin"/>).
+        /// </summary>
+        public float MinSpeed;
+
+        /// <summary>JR-T-040 (setting "Look-ahead distance at a box", A1): the sight radius around the driver (m). Default <see cref="LookPastSightMetres"/>.</summary>
+        public float SightMetres;
+
+        /// <summary>JR-T-040 (setting "What blocks the view", A3): every vehicle blocks the view, not only SizeClass Large.</summary>
+        public bool AllVehiclesBlock;
 
         /// <summary>
         /// JR-T-022b (owner sight rule 19 Nov 2026, replaces the 50 m along the path): the driver's line of sight is a RADIUS
@@ -479,8 +490,8 @@ namespace JunctionRules.Core
         /// JR-T-022b: how far past the window start (the box's far end), along the car's path in the scan's coordinates, the
         /// road is seen: where the path first leaves the <see cref="LookPastSightMetres"/> radius around the driver
         /// (<see cref="SightLine.FirstExit"/>), cut further by <see cref="LimitSight"/> (the end of the path read; the next
-        /// junction only when the driver's position is unknown, JR-T-022d: buildings are tested instead,
-        /// <see cref="FinishSight{T}"/>). Set by the caller with the look-past; float.MaxValue = no cut found yet.
+        /// junction only when the driver's position is unknown, JR-T-022d / JR-T-040: buildings are tested on the straight line
+        /// to each vehicle instead, <see cref="BuildingHides{T}"/>). Set by the caller with the look-past; float.MaxValue = no cut found yet.
         /// </summary>
         public float SightLeft;
 
@@ -489,13 +500,17 @@ namespace JunctionRules.Core
         /// for a car whose front bumper is <paramref name="frontToWindowStart"/> path metres before it. Never longer than the
         /// radius rule allows (a path is never shorter than the straight line).
         /// </summary>
-        public static float SightPast(float frontToWindowStart) => LookPastSightMetres - (frontToWindowStart > 0f ? frontToWindowStart : 0f);
+        public static float SightPast(float frontToWindowStart) => SightPast(frontToWindowStart, LookPastSightMetres);
+
+        /// <summary>JR-T-040 (A1): as above for a sight radius of <paramref name="sightMetres"/>.</summary>
+        public static float SightPast(float frontToWindowStart, float sightMetres) => sightMetres - (frontToWindowStart > 0f ? frontToWindowStart : 0f);
 
         /// <summary>
         /// JR-T-022b: the game's SizeClass of a LARGE vehicle (Game.Vehicles.SizeClass: Small 0, Medium 1, Large 2,
         /// Undefined 3; CarData.m_SizeClass from CarBasePrefab.m_SizeClass): lorries, buses, articulated tractors and their
         /// trailers (the class the game bars with heavy-traffic bans: VehicleUtils.GetIgnoredPathfindRules). Cars are Small,
-        /// vans Medium. Such a vehicle blocks the driver's view (tall); smaller ones do not.
+        /// vans Medium. Such a vehicle blocks the driver's view (tall); smaller ones do not unless <see cref="AllVehiclesBlock"/>.
+        /// JR-T-040 (owner ruling 22 Nov 2026): the class decides ONLY who blocks the view; a large vehicle is judged like any car.
         /// </summary>
         public const int LargeSizeClass = 2;
 
@@ -509,79 +524,105 @@ namespace JunctionRules.Core
         private int m_MinPredIndex, m_MinPredVersion;
         private bool m_LookSlow;
         private int m_SlowIndex, m_SlowVersion;
-        /// <summary>JR-T-022: where the room the look-past relies on ends (metres past the window start; the furthest so far).</summary>
-        private float m_LookNeedEnd;
         /// <summary>
-        /// JR-T-022b: the view is blocked from here on: a LARGE vehicle past the box was read (it is seen and judged itself,
-        /// with its own position + guaranteed travel). (JR-T-022f: one queued ahead before / inside the box no longer hides:
-        /// it switches the look-past off, <see cref="AddQueued(float, float, int, int, bool)"/>.) JR-T-022d (owner ruling 1, 19 Nov 2026: "I don't want it to see the hidden queue, so just
-        /// limit the visibility"): every vehicle after it in path order is NOT READ AT ALL: no credit, no block, no room taken
-        /// (<see cref="HiddenSeen"/> counts them); the view ends at the large vehicle (<see cref="m_ViewEnd"/>).
-        /// JR-T-022c: never the hiding vehicle's own other elements (an artic's tractor behind its trailer): see
-        /// <see cref="m_HiderIndex"/> and the join in <see cref="AddLook"/>.
+        /// JR-T-022b / 022d path order, JR-T-040: used only when the driver's position is unknown (no <see cref="SetEye"/>): a
+        /// blocking vehicle was read (or queued ahead), so every vehicle after it in path order is NOT READ AT ALL. JR-T-022c:
+        /// never the hiding vehicle's own other elements (<see cref="m_HiderIndex"/>).
         /// </summary>
         private bool m_Hidden;
-        /// <summary>
-        /// JR-T-022d: where the view ends (metres past the window start, scan coordinates): the front of the large vehicle
-        /// that hides the rest (the whole artic's front once its other elements joined). The room the look-past relies on must end here at the latest (<see cref="FinishLookPast"/>).
-        /// float.MaxValue = nothing hides the view.
-        /// </summary>
-        private float m_ViewEnd;
-        /// <summary>
-        /// JR-T-022c (review finding 1): the vehicle that set <see cref="m_Hidden"/>, named as passed to Add / AddQueued (its
-        /// controller for a trailer). An element never hides another element of the same vehicle: the trailer of an
-        /// articulated vehicle (read first when it drives away) does not hide its own tractor.
-        /// </summary>
         private int m_HiderIndex, m_HiderVersion;
         /// <summary>
         /// JR-T-022c: the vehicle the last <see cref="AddLook"/> judged (by name), its rear and front in the scan's
         /// coordinates and the occupied length before it. A further element of the same vehicle read straight after it
         /// (an articulated vehicle's tractor after its trailer) is part of that one object: it only stretches the object's
-        /// length; the object is judged once, by its leading element in path order (the one nearest the car: its rear),
-        /// with that element's position + guaranteed travel.
+        /// length; the object is judged once, by its leading element in path order (the one nearest the car: its rear).
         /// </summary>
         private bool m_GroupOpen;
         private int m_GroupIndex, m_GroupVersion;
         private float m_GroupRear, m_GroupFront, m_GroupOccupied;
-        /// <summary>JR-T-022b / 022d (tests / probe): vehicles behind a large vehicle, not read (022b: judged free-now).</summary>
+        /// <summary>JR-T-040 (tests / probe / why slowed): vehicles not read because something hides them (vehicles + buildings).</summary>
         public int HiddenSeen;
-        /// <summary>
-        /// JR-T-022f (owner call B, 19 Nov 2026): a large vehicle queued ahead of the car (before / inside the box) switched the
-        /// look-past OFF for this decision: the rest of the scan and the verdict are the 1.0.1 free-now rule (tests / probe).
-        /// </summary>
-        public bool QueuedLargeFreeNow;
-        /// <summary>JR-T-022f: set by a large vehicle queued ahead: <see cref="LookPastOn"/> is false from then on.</summary>
-        private bool m_LookPastOff;
-        /// <summary>JR-T-022d (owner ruling 2, tests / probe): a building blocked the line of sight to a look-past target.</summary>
-        public bool BuildingCut;
+        /// <summary>JR-T-040 (probe / why slowed): vehicles not read because a blocking vehicle hides them.</summary>
+        public int HiddenByVehicle;
+        /// <summary>JR-T-040 (probe / why slowed): vehicles not read because a building hides them.</summary>
+        public int HiddenByBuilding;
+        /// <summary>JR-T-040 (why slowed): the vehicle that hid the first vehicle hidden by a vehicle (0 / 0 = none).</summary>
+        public int OccluderIndex, OccluderVersion;
         /// <summary>JR-T-025 (why slowed): why a look-past gave no room (Core LookPastRefusal code; 0 = not refused by the look-past).</summary>
         public byte Refusal;
         /// <summary>JR-T-025 (why slowed): the least room seen (m; float.MaxValue = none read). Room short by = Needed - this.</summary>
         public readonly float MinRoomNow => m_MinRoom;
         /// <summary>
         /// JR-T-027 (why slowed): the least PREDICTED room with the look-past (m; float.MaxValue = none): vehicles that carry on
-        /// do not count, a standing vehicle / a light counts where it is (less the vehicles queued before it), a view-blocking
-        /// vehicle at its position + guaranteed travel less the margin. Predicted room short by = Needed - this.
+        /// do not count, a standing vehicle / a light counts where it is (less the vehicles queued before it). Predicted room
+        /// short by = Needed - this.
         /// </summary>
         public readonly float MinRoomPredicted => m_MinPred;
 
-        /// <summary>JR-T-022d: at most this many credited vehicles are kept as sight targets (the nearest ones and the furthest).</summary>
-        public const int MaxSightTargets = 4;
-
-        /// <summary>
-        /// JR-T-022d (owner ruling 1: "a cheap GENERAL way to be careful with a view-blocking vehicle is fine if needed, but
-        /// it must not use hidden information"): a large vehicle's look-past credit is its guaranteed travel LESS this many
-        /// metres: the driver allows for one car (4.2 m + the 1 m spacing) standing unseen just ahead of it. Measured in the
-        /// offline scenes (JR-T-022d digest): without it the cars the look-past let in stood in a box 575 vehicle-steps under
-        /// physical braking, with 2 m 198, 4 m 55, 5 m 2. One constant, no special cases.
-        /// </summary>
-        public const float LookPastLargeMargin = 5f;
-        /// <summary>JR-T-022d: the vehicles the look-past credited (rear, scan coordinates; name), for the building test.</summary>
-        private float m_T0, m_T1, m_T2, m_T3;
-        private int m_TI0, m_TV0, m_TI1, m_TV1, m_TI2, m_TV2, m_TI3, m_TV3;
-        private int m_Targets;
         /// <summary>JR-T-022c (tests / probe): further elements of a vehicle just read, taken as part of it (artic tractors).</summary>
         public int ElementsJoined;
+
+        // ---- JR-T-040: the driver's eye and the blocking footprints (straight-line vehicle occlusion) ----
+        /// <summary>JR-T-040: most blocking footprints kept per scan (the first read = the nearest; further ones do not block).</summary>
+        public const int MaxBlockers = 8;
+        private bool m_Geo;
+        private float m_EyeX, m_EyeZ;
+        private BlockerSet m_Blockers;
+
+        /// <summary>JR-T-040: the driver's position is known: vehicles hide by straight-line geometry (else path order).</summary>
+        public readonly bool HasEye => m_Geo;
+        /// <summary>JR-T-040 (tests / probe): blocking footprints kept.</summary>
+        public readonly int Blockers => m_Blockers.Count;
+
+        /// <summary>
+        /// JR-T-040: the driver's eye (x / z, the game's horizontal plane): from now on a vehicle past the box is read only when
+        /// the straight line to its rear is clear of blocking vehicles and buildings. Call right after <see cref="Begin"/>.
+        /// </summary>
+        public void SetEye(float x, float z)
+        {
+            m_Geo = true; m_EyeX = x; m_EyeZ = z;
+        }
+
+        /// <summary>
+        /// JR-T-040: a blocking vehicle already kept (not the same vehicle: an artic never hides itself) crosses the line from the
+        /// eye to the rear of <paramref name="box"/> (Core <see cref="SightLine.SightBlocked"/>: a footprint holding the eye does
+        /// not count). Names that blocker.
+        /// </summary>
+        public readonly bool VehicleHides(in VehicleBox box, int index, int version, out int occluderIndex, out int occluderVersion)
+        {
+            occluderIndex = 0; occluderVersion = 0;
+            if (!m_Geo || !box.Valid) return false;
+            box.Rear(out float tx, out float tz);
+            for (int k = 0; k < m_Blockers.Count; k++)
+            {
+                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
+                if (SameVehicle(index, version, bi, bv)) continue;
+                if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
+                {
+                    occluderIndex = bi; occluderVersion = bv;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>JR-T-040: the caller's building test for <paramref name="box"/>: the straight line from the eye to its rear.</summary>
+        public readonly bool BuildingHides<T>(ref T buildings, in VehicleBox box) where T : struct, ISightTest
+        {
+            if (!m_Geo || !box.Valid) return false;
+            box.Rear(out float tx, out float tz);
+            return !buildings.LineClear(m_EyeX, m_EyeZ, tx, tz);
+        }
+
+        /// <summary>JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read are the nearest).</summary>
+        private void KeepBlocker(in VehicleBox box, int index, int version)
+        {
+            if (!box.Valid || m_Blockers.Count >= MaxBlockers) return;
+            m_Blockers.Add(box, index, version);
+        }
+
+        /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
+        private readonly bool Blocks(bool large) => large || AllVehiclesBlock;
 
         /// <summary>JR-T-029 (tests / probe): vehicles / stop lines beyond the sight (<see cref="SightLeft"/>), not read.</summary>
         public int BeyondSightSkipped;
@@ -764,31 +805,6 @@ namespace JunctionRules.Core
             m_Hidden = true; m_HiderIndex = index; m_HiderVersion = version;
         }
 
-        /// <summary>JR-T-022d: a vehicle credited by the look-past at <paramref name="rear"/>: it must be seen (building test).</summary>
-        private void NoteTarget(float rear, int index, int version)
-        {
-            int k = m_Targets < MaxSightTargets ? m_Targets++ : MaxSightTargets - 1;   // full: the furthest replaces the last
-            switch (k)
-            {
-                case 0: m_T0 = rear; m_TI0 = index; m_TV0 = version; break;
-                case 1: m_T1 = rear; m_TI1 = index; m_TV1 = version; break;
-                case 2: m_T2 = rear; m_TI2 = index; m_TV2 = version; break;
-                default: m_T3 = rear; m_TI3 = index; m_TV3 = version; break;
-            }
-        }
-
-        /// <summary>
-        /// JR-T-022: the distance a vehicle moving at <paramref name="speed"/> still covers at the least when it brakes now at its
-        /// own stock braking rate: the game's braking distance (VehicleUtils.GetBrakingDistance = v^2 / 2b + v * timeStep)
-        /// less two steps of travel (the reaction step it includes, and the discrete step's own slack), never negative.
-        /// </summary>
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        public static float GuaranteedTravel(float brakingDistance, float speed, float timeStep)
-        {
-            float g = brakingDistance - 2f * (speed > 0f ? speed : 0f) * (timeStep > 0f ? timeStep : 0f);
-            return g > 0f ? g : 0f;
-        }
-
         public static RoomScan Begin(float vehicleLength, float margin)
         {
             RoomScan r = default;
@@ -797,12 +813,13 @@ namespace JunctionRules.Core
             r.m_MinRoom = float.MaxValue;
             r.m_MinPred = float.MaxValue;
             r.SightLeft = float.MaxValue;
-            r.m_ViewEnd = float.MaxValue;
+            r.MinSpeed = LookPastMinSpeed;
+            r.SightMetres = LookPastSightMetres;
             return r;
         }
 
         /// <summary>JR-T-022: the look-past acts (setting on, a box room test).</summary>
-        public readonly bool LookPastOn => LookPast && FreeNow && !m_LookPastOff;
+        public readonly bool LookPastOn => LookPast && FreeNow;
 
         /// <summary>The next vehicle ahead on the path (in path order).</summary>
         public void Add(float rear, float length, float credit) => Add(rear, length, credit, 0, 0);
@@ -816,7 +833,7 @@ namespace JunctionRules.Core
         {
             // JR-T-022: with the look-past on, a vehicle given without its speed (a light's stop line, an unnamed obstacle) is
             // a standing one: judged free now, as before.
-            if (LookPastOn) { AddLook(rear, length, credit, index, version, 0f, 0f, false, true); return; }
+            if (LookPastOn) { AddLook(rear, length, credit, index, version, 0f, false, true, default); return; }
             if (Blocked) return;
             float c = credit > 0f ? credit : 0f;
             float room = rear + (FreeNow ? 0f : c) - m_Occupied;
@@ -831,31 +848,35 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
-        /// JR-T-022: as <see cref="Add(float, float, float, int, int)"/> with the vehicle's forward speed (m/s) and the distance
-        /// it is guaranteed to cover (<see cref="GuaranteedTravel"/>). With <see cref="LookPast"/> off exactly that call.
-        /// An ordinary (not large) vehicle: it never blocks the view.
+        /// JR-T-022: as <see cref="Add(float, float, float, int, int)"/> with the vehicle's forward speed (m/s). With
+        /// <see cref="LookPast"/> off exactly that call. Not a blocking vehicle (unless every vehicle blocks), no footprint.
         /// </summary>
-        public void Add(float rear, float length, float credit, int index, int version, float speed, float travel)
-            => Add(rear, length, credit, index, version, speed, travel, false);
+        public void Add(float rear, float length, float credit, int index, int version, float speed)
+            => Add(rear, length, credit, index, version, speed, false, default);
+
+        /// <summary>JR-T-022b: as above; <paramref name="large"/> = the game's SizeClass Large (<see cref="BlocksView"/>).</summary>
+        public void Add(float rear, float length, float credit, int index, int version, float speed, bool large)
+            => Add(rear, length, credit, index, version, speed, large, default);
 
         /// <summary>
-        /// JR-T-022b: as above; <paramref name="large"/> = the vehicle blocks the view (<see cref="BlocksView"/>): it is seen
-        /// and judged itself (position + guaranteed travel), and every vehicle after it in path order is hidden (free-now only).
+        /// JR-T-040: as above with the vehicle's footprint (<see cref="VehicleBox"/>): with the eye known it is read only when
+        /// the straight line to its rear is clear (<see cref="AddLook"/>), and blocks the view itself when it is a blocking vehicle.
         /// </summary>
-        public void Add(float rear, float length, float credit, int index, int version, float speed, float travel, bool large)
+        public void Add(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box)
         {
             if (!LookPastOn) { Add(rear, length, credit, index, version); return; }
-            AddLook(rear, length, credit, index, version, speed, travel, large, false);
+            AddLook(rear, length, credit, index, version, speed, large, false, box);
         }
 
         /// <summary>
-        /// JR-T-022 / 022b look-past core. <paramref name="fixedObstacle"/> = a call without a speed (a red / amber light's stop
-        /// line): never hidden, standing.
+        /// JR-T-022 / 022b / 040 look-past core. <paramref name="fixedObstacle"/> = a call without a speed (a red / amber light's
+        /// stop line): never hidden, standing.
         /// </summary>
-        private void AddLook(float rear, float length, float credit, int index, int version, float speed, float travel, bool large, bool fixedObstacle)
+        private void AddLook(float rear, float length, float credit, int index, int version, float speed, bool large, bool fixedObstacle, in VehicleBox box)
         {
             if (Blocked) return;
             float len = length > 0f ? length : 0f;
+            bool blocks = !fixedObstacle && Blocks(large);
             // JR-T-022c: a further element of the vehicle just judged (an artic's tractor after its trailer): one object,
             // already judged by its leading element; it only stretches the object's length (no spacing inside a vehicle).
             // Coupled only (it starts within Spacing of the object's front): the joined object never occupies more than the
@@ -869,15 +890,37 @@ namespace JunctionRules.Core
                     if (m_PackN > 0) SetPackBlock(m_PackN - 1, (m_GroupFront - m_GroupRear) + Spacing);   // JR-T-029: one packed body
                 }
                 ElementsJoined++;
-                if (large) Hide(index, version);
-                // JR-T-022d: the view ends at the whole vehicle's front (an artic's tractor after its trailer)
-                if (m_Hidden && SameVehicle(index, version, m_HiderIndex, m_HiderVersion)) m_ViewEnd = m_GroupFront;
+                if (blocks) { if (m_Geo) KeepBlocker(box, index, version); else Hide(index, version); }
                 return;
             }
-            // JR-T-022d (owner ruling 1): behind a large vehicle the driver sees nothing: not read at all (neither for nor
-            // against); JR-T-022c: never hidden by itself. A light's stop line (fixed) is always seen.
-            if (!fixedObstacle && HiddenFor(index, version)) { HiddenSeen++; return; }
-            // JR-T-029 (owner rule 1): the driver sees at most LookPastSightMetres: a vehicle or stop line beyond it is not read
+            if (!fixedObstacle)
+            {
+                if (m_Geo)
+                {
+                    // JR-T-029 (owner rule 1): beyond the sight nothing is read (and nothing further blocks)
+                    if (rear > SightLeft) { BeyondSightSkipped++; m_GroupOpen = false; return; }
+                    // JR-T-040 (owner rule B): the straight line from the eye to it crosses a blocking vehicle kept so far
+                    bool byVehicle = VehicleHides(box, index, version, out int oi, out int ov);
+                    if (blocks) KeepBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
+                    if (byVehicle)
+                    {
+                        HiddenSeen++; HiddenByVehicle++;
+                        if (OccluderIndex == 0 && OccluderVersion == 0) { OccluderIndex = oi; OccluderVersion = ov; }
+                        m_GroupOpen = false;
+                        return;
+                    }
+                    // JR-T-040 (owner ruling 4): hidden by a building = not read either (the caller's straight-line test)
+                    if (box.Valid && box.BuildingHidden) { HiddenSeen++; HiddenByBuilding++; m_GroupOpen = false; return; }
+                }
+                else if (HiddenFor(index, version))
+                {
+                    // path order (no eye): behind a blocking vehicle nothing is read; JR-T-022c: never hidden by itself
+                    HiddenSeen++; HiddenByVehicle++;
+                    if (OccluderIndex == 0 && OccluderVersion == 0) { OccluderIndex = m_HiderIndex; OccluderVersion = m_HiderVersion; }
+                    return;
+                }
+            }
+            // JR-T-029 (owner rule 1): the driver sees at most SightMetres: a vehicle or stop line beyond it is not read
             if (rear > SightLeft) { BeyondSightSkipped++; m_GroupOpen = false; return; }
             m_GroupOpen = !fixedObstacle;
             m_GroupIndex = index; m_GroupVersion = version;
@@ -885,152 +928,83 @@ namespace JunctionRules.Core
             float c = credit > 0f ? credit : 0f;
             float now = rear - m_Occupied;
             float nowFree = now;
-            // JR-T-027 (owner rule 20 Nov 2026, 1.2.0): an ordinary vehicle moving away carries on: it stops only at the back of
-            // a visible standing queue / standing vehicle or a red stop line, which the scan reads itself (Add of a standing
-            // vehicle or a light, in path order: their room counts every vehicle before them, queued at their back). So it is
-            // no stopping point of its own (no prediction short of the next visible standing obstacle). A vehicle that blocks
-            // the view keeps the 1.1.0 judgement: X sees nothing beyond it, so it counts only on the travel the vehicle cannot
-            // avoid (its guaranteed travel less LookPastLargeMargin). Standing / crawling vehicles and lights: where they are.
-            bool carriesOn = !fixedObstacle && !large && speed >= LookPastMinSpeed;
-            // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / slow, a red stop line, a large vehicle):
-            // the vehicles before it pack nose to tail at its back, never in a no-stop zone (zebra, other box, junction)
+            // JR-T-027 (1.2.0) / JR-T-040 (owner ruling 22 Nov 2026: any size alike): a vehicle moving away carries on: it stops
+            // only at the back of a visible standing queue / standing vehicle or a red stop line, which the scan reads itself.
+            // Standing / crawling vehicles and lights: where they are.
+            bool carriesOn = !fixedObstacle && speed >= MinSpeed;
+            // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / slow, a red stop line): the vehicles
+            // before it pack nose to tail at its back, never in a no-stop zone (zebra, other box, junction)
             byte push = 0;
             if (!carriesOn && m_ZoneS.Count > 0)
             {
                 float packed = PackedRoom(rear, out push);
                 if (packed < now) now = packed; else push = 0;
             }
-            float tr = travel > 0f ? travel : 0f;
-            if (large && !fixedObstacle) tr = tr > LookPastLargeMargin ? tr - LookPastLargeMargin : 0f;   // JR-T-022d: careful with a vehicle that blocks the view
-            bool credited = speed >= LookPastMinSpeed && !fixedObstacle;
-            float pred = carriesOn ? float.MaxValue : credited ? now + tr : now;
+            float pred = carriesOn ? float.MaxValue : now;
             if (now < m_MinRoom) { m_MinRoom = now; m_MinIndex = index; m_MinVersion = version; }
             if (pred < m_MinPred) { m_MinPred = pred; m_MinPredIndex = index; m_MinPredVersion = version; }
             if (!(now >= Needed))
             {
-                // JR-T-027: behind a vehicle that carries on, X counts on it moving its whole length clear of X's room (the
-                // road up to its predicted front: Needed + everything before it + its own length + spacing). JR-T-029 (owner
-                // rule 2): that road need not be seen: nothing standing or slow within sight = the way is unblocked (the
-                // 1.2.0 room_beyond_sight hold is gone). The end is kept only for the view a large vehicle ends (FinishLookPast).
-                float needEnd = carriesOn ? Needed + m_Occupied + len + Spacing : Needed + m_Occupied;
-                if (pred >= Needed)
-                {
-                    LookPastUsed = true;
-                    if (needEnd > m_LookNeedEnd) m_LookNeedEnd = needEnd;
-                    NoteTarget(rear, index, version);   // JR-T-022d: credited: it must be seen (buildings)
-                }
+                // JR-T-027: behind a vehicle that carries on, X counts on it moving clear of X's room; JR-T-029 / JR-T-040
+                // (rulings 2 / 3): the road up to its predicted front need not be seen.
+                if (pred >= Needed) LookPastUsed = true;
                 else
                 {
                     Blocked = true; BlockerIndex = index; BlockerVersion = version;
                     if (now + c >= Needed) HeldForMovingQueue = true;
                     // JR-T-029 (why slowed): held only because the packed queue skipped a no-stop zone: say which kind
-                    if (push != 0 && (credited ? nowFree + tr : nowFree) >= Needed) Refusal = (byte)((byte)LookPastRefusal.QueuePushedByZebra + push - 1);
+                    if (push != 0 && nowFree >= Needed) Refusal = (byte)((byte)LookPastRefusal.QueuePushedByZebra + push - 1);
                 }
             }
             m_Occupied += len + Spacing;
             PushPack(len + Spacing);   // JR-T-029: packed behind a blocker further on
             Obstacles++;
-            if (large && !fixedObstacle && !m_Hidden)
-            {
-                // JR-T-022d: the view ends at this vehicle's front (stretched when its other elements join)
-                Hide(index, version);
-                m_ViewEnd = rear + len;
-            }
+            // no eye: path order, everything after a blocking vehicle is not read (stretched to its other elements)
+            if (blocks && !m_Geo) Hide(index, version);
         }
 
         /// <summary>
         /// JR-T-022: as <see cref="AddQueued(float)"/>, with the vehicle's forward speed (m/s): with <see cref="LookPast"/> on, a
-        /// vehicle the car follows through the box that is slower than <see cref="LookPastMinSpeed"/> refuses the look-past
+        /// vehicle the car follows through the box that is slower than <see cref="MinSpeed"/> refuses the look-past
         /// (the queue is not clearly moving). With it off exactly AddQueued(length).
         /// </summary>
-        public void AddQueued(float length, float speed, int index, int version) => AddQueued(length, speed, index, version, false);
+        public void AddQueued(float length, float speed, int index, int version) => AddQueued(length, speed, index, version, false, default);
+
+        /// <summary>JR-T-022b: as above; <paramref name="large"/> = the game's SizeClass Large.</summary>
+        public void AddQueued(float length, float speed, int index, int version, bool large) => AddQueued(length, speed, index, version, large, default);
 
         /// <summary>
-        /// JR-T-022b / 022f: as above; <paramref name="large"/> = a vehicle that blocks the view queued ahead of the car (before /
-        /// inside the box). JR-T-022f (owner call B, 19 Nov 2026: "humans behind a lorry usually still judge the space"; the
-        /// look-past must never be worse than off): it switches the look-past OFF for this decision: from here on every call
-        /// takes the 1.0.1 path and the verdict is today's free-now verdict (no hold of its own). Large vehicles PAST the box
-        /// keep ruling 1 (<see cref="AddLook"/>).
+        /// JR-T-040 (owner rule B, replaces JR-T-022f): a vehicle queued ahead of the car (before / inside the box) is always read
+        /// (the queue the car follows) and, when it blocks the view, it blocks with its footprint (<paramref name="box"/>): the
+        /// vehicles past the box behind it in a straight line are not read. No eye: every later vehicle in path order is hidden.
         /// </summary>
-        public void AddQueued(float length, float speed, int index, int version, bool large)
+        public void AddQueued(float length, float speed, int index, int version, bool large, in VehicleBox box)
         {
-            if (LookPastOn && large && !Blocked) LookPastOffNow();
-            if (LookPastOn && !Blocked && !m_LookSlow && !(speed >= LookPastMinSpeed))
+            if (LookPastOn && !Blocked)
             {
-                m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version;
+                if (Blocks(large)) { if (m_Geo) KeepBlocker(box, index, version); else Hide(index, version); }
+                if (!m_LookSlow && !(speed >= MinSpeed)) { m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version; }
+                m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
             }
-            if (LookPastOn) m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
             AddQueued(length);
-        }
-
-        /// <summary>
-        /// JR-T-022f: the look-past is off for the rest of this decision (1.0.1 free-now rule). Room the look-past already
-        /// relied on (a vehicle read before, credited on its travel) is not room free now: held, naming that vehicle, as the
-        /// free-now rule would have held at it.
-        /// </summary>
-        private void LookPastOffNow()
-        {
-            m_LookPastOff = true;
-            QueuedLargeFreeNow = true;
-            if (LookPastUsed)
-            {
-                Blocked = true;
-                Refusal = (byte)LookPastRefusal.LargeQueuedAhead;
-                if (m_Targets > 0) { BlockerIndex = m_TI0; BlockerVersion = m_TV0; }
-                else { BlockerIndex = m_MinIndex; BlockerVersion = m_MinVersion; }
-                LookPastUsed = false;
-            }
         }
 
         /// <summary>
         /// JR-T-022: the look-past verdict, after the whole stretch is read: room the free-now rule would refuse is accepted
         /// only when no vehicle the car follows through the box is slow; else the car is held as before, naming that vehicle.
+        /// JR-T-040 (rulings 3 / 4): no view-end or room-end test, no building hold (hidden = not read, at read time).
         /// </summary>
         public void FinishLookPast()
         {
             if (!LookPastOn || Blocked || !LookPastUsed) return;
             if (m_LookSlow) { Blocked = true; Refusal = (byte)LookPastRefusal.SlowAhead; BlockerIndex = m_SlowIndex; BlockerVersion = m_SlowVersion; }
-            // JR-T-022d: the room relied on ends beyond the large vehicle that ends the view: not seen, not clear
-            else if (m_LookNeedEnd > m_ViewEnd) { Blocked = true; Refusal = (byte)LookPastRefusal.ViewEndsAtLarge; BlockerIndex = m_HiderIndex; BlockerVersion = m_HiderVersion; }
-            // JR-T-029 (owner rule 2): the room relied on may end beyond the radius / the path read (1.2.0 held: room_beyond_sight)
         }
-
-        /// <summary>
-        /// JR-T-022d (owner ruling 2, 19 Nov 2026: "building = blocked"; "the building is a box and higher than the car"; "just
-        /// calculate the straight-line geometry"): after <see cref="FinishLookPast"/>, only when the look-past is about to give
-        /// the room: every target it relies on must be seen in a straight line from the driver: each vehicle it credited (its
-        /// rear) and the end of the room relied on. <paramref name="sight"/> answers for a path distance (metres past the window
-        /// start); false = a building (or anything the caller tests) is in the way: the look-past credit is withdrawn and the
-        /// car is held as by the free-now rule, naming the vehicle not seen (the end of the room: the one with least room).
-        /// </summary>
-        public void FinishSight<T>(ref T sight) where T : struct, ISightTest
-        {
-            if (!LookPastOn || Blocked || !LookPastUsed) return;
-            for (int k = 0; k < m_Targets; k++)
-            {
-                float d; int i, v;
-                switch (k)
-                {
-                    case 0: d = m_T0; i = m_TI0; v = m_TV0; break;
-                    case 1: d = m_T1; i = m_TI1; v = m_TV1; break;
-                    case 2: d = m_T2; i = m_TI2; v = m_TV2; break;
-                    default: d = m_T3; i = m_TI3; v = m_TV3; break;
-                }
-                if (!sight.Seen(d)) { BuildingCut = true; Refusal = (byte)LookPastRefusal.Building; Blocked = true; BlockerIndex = i; BlockerVersion = v; return; }
-            }
-            // JR-T-029 (owner rule 2): the end of the room relied on need not be seen (1.2.0 tested it here too)
-        }
-
-        /// <summary>JR-T-022d (tests): the credited vehicles kept as sight targets.</summary>
-        public readonly int SightTargets => m_Targets;
-
-        /// <summary>JR-T-022d (tests): where the room the look-past relies on ends (metres past the window start).</summary>
-        public readonly float LookNeedEnd => m_LookNeedEnd;
 
         /// <summary>
         /// JR-T-022: a cut of the sight <paramref name="at"/> metres past the window start (along the path): where the path
         /// leaves the sight radius (JR-T-022b) or the end of the path read; the next junction on the path only when the
-        /// driver's position is not known (JR-T-022d: otherwise buildings are tested on the straight line, FinishSight). The
+        /// driver's position is not known (JR-T-022d / JR-T-040: otherwise buildings are tested on the straight line to each
+        /// vehicle, <see cref="BuildingHides{T}"/>). The
         /// look-past does not count on room beyond it.
         /// </summary>
         public void LimitSight(float at)
@@ -1072,12 +1046,8 @@ namespace JunctionRules.Core
                 // JR-T-022: the vehicles read so far are judged again on their look-past room
                 if (Blocked) return;
                 if (m_MinPred < Needed) { Blocked = true; BlockerIndex = m_MinPredIndex; BlockerVersion = m_MinPredVersion; }
-                else if (m_MinRoom < Needed)
-                {
-                    // JR-T-029 (owner rule 2): no sight test on the room's end (nothing slow within sight = unblocked)
-                    LookPastUsed = true;
-                    if (Needed + m_Occupied > m_LookNeedEnd) m_LookNeedEnd = Needed + m_Occupied;
-                }
+                // JR-T-029 (owner rule 2): no sight test on the room's end (nothing slow within sight = unblocked)
+                else if (m_MinRoom < Needed) LookPastUsed = true;
                 return;
             }
             if (m_MinRoom < Needed && !Blocked) { Blocked = true; BlockerIndex = m_MinIndex; BlockerVersion = m_MinVersion; }
@@ -1141,13 +1111,86 @@ namespace JunctionRules.Core
     }
 
     /// <summary>
-    /// JR-T-022d: the driver sees the point of its path <paramref name="pathMetres"/> past the window start in a straight line
-    /// (no building footprint in the way). The job tests the game's buildings (Stage2/JRSight.cs), the tests a list of boxes.
-    /// Burst: used only as a generic struct constraint.
+    /// JR-T-022d / JR-T-040: the straight 2D line from (ax, az) (the driver's eye) to (bx, bz) crosses no building footprint
+    /// (a footprint holding the eye does not count). The job tests the game's buildings (Stage2/JRSight.cs), the tests a list
+    /// of boxes. Burst: used only as a generic struct constraint.
     /// </summary>
     public interface ISightTest
     {
-        bool Seen(float pathMetres);
+        bool LineClear(float ax, float az, float bx, float bz);
+    }
+
+    /// <summary>
+    /// JR-T-040: a vehicle's footprint in the horizontal plane: its object bounds (the prefab's ObjectGeometryData, x / z)
+    /// placed at (X, Z) with its local +z axis along (Fx, Fz) (the Transform), as SightLine.SegmentHitsBox takes a building's.
+    /// Valid = known (a default box never blocks and is never tested). BuildingHidden = the caller found a building on the line
+    /// from the eye to its rear (<see cref="RoomScan.BuildingHides{T}"/>).
+    /// </summary>
+    public struct VehicleBox
+    {
+        public float X, Z, Fx, Fz, MinX, MaxX, MinZ, MaxZ;
+        public bool Valid;
+        public bool BuildingHidden;
+
+        public static VehicleBox At(float x, float z, float fx, float fz, float minX, float maxX, float minZ, float maxZ)
+        {
+            VehicleBox b = default;
+            b.X = x; b.Z = z; b.Fx = fx; b.Fz = fz; b.MinX = minX; b.MaxX = maxX; b.MinZ = minZ; b.MaxZ = maxZ; b.Valid = true;
+            return b;
+        }
+
+        /// <summary>The middle of its rear edge (the point the sight line goes to: the part nearest the driver following it).</summary>
+        public readonly void Rear(out float x, out float z)
+        {
+            float fx = Fx, fz = Fz, n = fx * fx + fz * fz;
+            if (n > 1e-12f) { n = 1f / (float)System.Math.Sqrt(n); fx *= n; fz *= n; }
+            else { fx = 0f; fz = 1f; }
+            float cx = 0.5f * (MinX + MaxX);
+            // local +x (right) of a yaw rotation in the game's left-handed frame: (fz, -fx), as SightLine.SegmentHitsBox
+            x = X + fx * MinZ + fz * cx;
+            z = Z + fz * MinZ - fx * cx;
+        }
+    }
+
+    /// <summary>JR-T-040: up to <see cref="RoomScan.MaxBlockers"/> blocking footprints with their names (fixed fields, no allocation).</summary>
+    public struct BlockerSet
+    {
+        private VehicleBox m_B0, m_B1, m_B2, m_B3, m_B4, m_B5, m_B6, m_B7;
+        private int m_I0, m_I1, m_I2, m_I3, m_I4, m_I5, m_I6, m_I7;
+        private int m_V0, m_V1, m_V2, m_V3, m_V4, m_V5, m_V6, m_V7;
+        public int Count;
+
+        public void Add(in VehicleBox b, int index, int version)
+        {
+            switch (Count)
+            {
+                case 0: m_B0 = b; m_I0 = index; m_V0 = version; break;
+                case 1: m_B1 = b; m_I1 = index; m_V1 = version; break;
+                case 2: m_B2 = b; m_I2 = index; m_V2 = version; break;
+                case 3: m_B3 = b; m_I3 = index; m_V3 = version; break;
+                case 4: m_B4 = b; m_I4 = index; m_V4 = version; break;
+                case 5: m_B5 = b; m_I5 = index; m_V5 = version; break;
+                case 6: m_B6 = b; m_I6 = index; m_V6 = version; break;
+                case 7: m_B7 = b; m_I7 = index; m_V7 = version; break;
+                default: return;
+            }
+            Count++;
+        }
+
+        public readonly void Get(int k, out VehicleBox b, out int index, out int version)
+        {
+            switch (k)
+            {
+                case 0: b = m_B0; index = m_I0; version = m_V0; return;
+                case 1: b = m_B1; index = m_I1; version = m_V1; return;
+                case 2: b = m_B2; index = m_I2; version = m_V2; return;
+                case 3: b = m_B3; index = m_I3; version = m_V3; return;
+                case 4: b = m_B4; index = m_I4; version = m_V4; return;
+                case 5: b = m_B5; index = m_I5; version = m_V5; return;
+                case 6: b = m_B6; index = m_I6; version = m_V6; return;
+                default: b = m_B7; index = m_I7; version = m_V7; return;
+            }
+        }
     }
 
     /// <summary>0.4.2: order keys of a list read in an order of its own (float.MaxValue = skip the entry).</summary>

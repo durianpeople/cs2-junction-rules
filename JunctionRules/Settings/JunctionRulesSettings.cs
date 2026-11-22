@@ -117,6 +117,18 @@ namespace JunctionRules.Settings
         public float ZebraRoomMargin { get; set; }
 
         /// <summary>
+        /// JR-T-040 (1.6.0, A4): how many seconds ahead a car projects the other cars when it judges a gap (the game's own 2 s
+        /// look-ahead in the Whole junction projection, Core ArrivalProjection, and the reach of a vehicle an exit gives way
+        /// to, Core ExitGiveWay). Default 2 s = 1.5.0. Next simulation step.
+        /// </summary>
+        [SettingsUISlider(min = LookTuning.LookAheadMin, max = LookTuning.LookAheadMax, step = LookTuning.LookAheadStep, unit = "floatSingleFraction")]
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public float GiveWayLookAheadSeconds { get; set; }
+
+        /// <summary>JR-T-040: the four look-ahead settings as the job's tuning int (Core LookTuning; defaults = 0).</summary>
+        public int LookTuningValue() => LookTuning.Pack(BoxLookAheadMetres, BoxMovingSpeedKmh, GiveWayLookAheadSeconds, BoxViewBlockers == BoxViewBlockers.AllVehicles);
+
+        /// <summary>
         /// 0.4.4 (JR-T-012, owner rule 16 Nov 2026): "Cars coming out of ANY building must give way, and when that building
         /// exit is a yellow box, must ALSO obey the yellow box rules." A vehicle leaving a building (drive, car park or
         /// depot gate) waits at the exit until the road lanes it crosses or merges into are clear (the Whole junction gap
@@ -211,6 +223,32 @@ namespace JunctionRules.Settings
         [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(BoxSubSettingsDisabled))]
         [SettingsUISection(kSection, kBoxesGroup)]
         public bool BoxLookPast { get; set; }
+
+        /// <summary>JR-T-040: the look-past's own settings are greyed out while the box rule or the look-past is off.</summary>
+        public bool LookPastSubSettingsDisabled() => !BoxObey || !BoxLookPast;
+
+        /// <summary>
+        /// JR-T-040 (1.6.0, A1): how far around it a car about to enter a box sees (m; Core LookTuning; default 100 = the
+        /// 1.3.0-1.5.0 sight). Next simulation step.
+        /// </summary>
+        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(LookPastSubSettingsDisabled))]
+        [SettingsUISlider(min = LookTuning.SightMin, max = LookTuning.SightMax, step = LookTuning.SightStep, unit = "integer")]
+        [SettingsUISection(kSection, kBoxesGroup)]
+        public int BoxLookAheadMetres { get; set; }
+
+        /// <summary>
+        /// JR-T-040 (1.6.0, A2): from what speed (km/h) a vehicle ahead counts as clearly moving (default 18 km/h = exactly the
+        /// 5 m/s of 1.2.0-1.5.0). Next simulation step.
+        /// </summary>
+        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(LookPastSubSettingsDisabled))]
+        [SettingsUISlider(min = LookTuning.SpeedKmhMin, max = LookTuning.SpeedKmhMax, step = LookTuning.SpeedKmhStep, unit = "integer")]
+        [SettingsUISection(kSection, kBoxesGroup)]
+        public int BoxMovingSpeedKmh { get; set; }
+
+        /// <summary>JR-T-040 (1.6.0, A3): who blocks the view of a car about to enter a box (default large vehicles only). Next simulation step.</summary>
+        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(LookPastSubSettingsDisabled))]
+        [SettingsUISection(kSection, kBoxesGroup)]
+        public BoxViewBlockers BoxViewBlockers { get; set; }
 
         /// <summary>
         /// 0.4.7 (JR-T-013d, gap G6, owner rule 17 Nov 2026): no car parks inside a yellow box, whether or not the road has
@@ -371,6 +409,10 @@ namespace JunctionRules.Settings
             BoxObey = true;
             HideMarkingsUnderBoxes = false;
             BoxLookPast = true;   // JR-T-022
+            BoxLookAheadMetres = (int)RoomScan.LookPastSightMetres;   // JR-T-040 (A1)
+            BoxMovingSpeedKmh = LookTuning.DefaultSpeedKmh;           // JR-T-040 (A2)
+            BoxViewBlockers = BoxViewBlockers.LargeVehicles;          // JR-T-040 (A3)
+            GiveWayLookAheadSeconds = ArrivalProjection.StockLookAhead;   // JR-T-040 (A4)
             YellowBoxPaintTest = false;
             PaintMode = BoxPaintMode.Hatch;
             PaintLayers = PaintSettingsMigration.Default;
@@ -459,6 +501,8 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZebraRoomMargin)), "Room margin past a zebra or yellow box (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZebraRoomMargin)),
                     "Extra space, on top of the vehicle's own length, that must be free past a zebra (setting Cars never stop on a zebra) or past a yellow box (setting Cars obey yellow boxes) before a car drives onto it. A moving queue counts the distance the car ahead needs to stop (the game's own measure), so a queue that keeps moving lets cars in. Default 1 m. Larger: fewer tails left on a zebra, more waiting. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.GiveWayLookAheadSeconds)), "Give-way look-ahead time (s)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.GiveWayLookAheadSeconds)), "How many seconds ahead a car pictures where the other cars will be when it judges a gap: with the Whole junction gap rule (on top of the time it needs to get there) and when a vehicle leaves a building and gives way to traffic on the road. Default 2 s, the game's own look-ahead. Longer: cars wait for bigger gaps (safer, slower); shorter: they take smaller gaps; 0 s: only where the other cars are now and the time to get there. Changes take effect at the next simulation step." },
 
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ExitGiveWay)), "Vehicles leaving buildings give way" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ExitGiveWay)),
@@ -489,7 +533,15 @@ namespace JunctionRules.Settings
                     "On (default): at a junction or building car exit you gave a yellow box, a car does not drive into the box unless there is room for its whole length (trailers included) plus the room margin on its exit beyond the box. A queue that keeps moving counts as room (the same measure as Cars never stop on a zebra); a queue that stands does not. Cars already in the box drive on. Once a car may enter (its exit is not blocked), it drives as at any other junction: with the Whole junction gap rule it drives up to just before its first crossing with live traffic (lanes held by a red light do not count) and waits there, inside the box if that is where the crossing is; if its exit fills up while it waits there, it stays at that spot until there is room again. Exit blocked: it waits at the stop line (unless the same-exit-lane exception lets it in). At an exit box, cars on the main road do not stop inside the band in front of that exit, and cars leaving the building there wait until there is room past the band on their lane; cars turning in are not held. A building with several boxed exits: each exit's band counts on its own. Only the boxes you placed count. Off: the boxes are paint only. Changes take effect at the next simulation step." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxLookPast)), "Look past the car in front at a box" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxLookPast)),
-                    "On (default): a car about to drive into a yellow box looks at the whole stretch ahead, not only at the car right in front: every vehicle before, in and past the box, how fast they move and the free road beyond them. It expects each vehicle ahead, in and past the box, to keep going and to stop only behind a queue or vehicle it can see standing (crawling slower than about 18 km/h counts as standing), or at a red light, packed nose to tail and never standing in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction; when that leaves room for its whole length (trailers included) plus the room margin past the box, it drives on instead of pausing at the line for the car in front to clear the box first. It judges only what a driver could see: within 100 m around it (nothing stopped or slow within sight: it goes), in a straight line not blocked by a building, and nothing behind a lorry or bus (that vehicle itself counts with its own speed, with a little room to spare; with a lorry or bus ahead of it in or before the box it judges as with this setting off: it goes when the room past the box is free now); ordinary cars do not block the view. When that is not clear (a standing queue or a red light that leaves no room), it waits at the line as before; it still never stops inside the box for traffic. People on the box's exit zebra: when they are all walking across and the road past the box has room for the car's whole length now and the car fits between the entry zebra and the exit zebra, the car may drive in and wait just before the zebra (never on it); when someone stands on the zebra in the car's way, or there is no room, it waits at the line. Off: a car enters only when the room past the box is free now, and people on the exit zebra are handled as in 1.0.1." },
+                    "On (default): a car about to drive into a yellow box looks at the whole stretch ahead, not only at the car right in front: every vehicle before, in and past the box, how fast they move and the free road beyond them. It expects each vehicle ahead, in and past the box, to keep going and to stop only behind a queue or vehicle it can see standing (crawling slower than the clearly moving speed, default 18 km/h, counts as standing), or at a red light, packed nose to tail and never standing in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction; when that leaves room for its whole length (trailers included) plus the room margin past the box, it drives on instead of pausing at the line for the car in front to clear the box first. It judges only what a driver could see: within the look-ahead distance around it (default 100 m; nothing stopped or slow within sight: it goes), in a straight line from the driver: a vehicle hidden behind a building or behind a vehicle that blocks the view (default: lorries and buses; see What blocks the view) is not counted at all. Every vehicle it sees, lorries and buses too, counts the same way, by its own speed. On a bend it can see past a lorry to the vehicles beyond it. When that is not clear (a standing queue or a red light that leaves no room), it waits at the line as before; it still never stops inside the box for traffic. People on the box's exit zebra: when they are all walking across and the road past the box has room for the car's whole length now and the car fits between the entry zebra and the exit zebra, the car may drive in and wait just before the zebra (never on it); when someone stands on the zebra in the car's way, or there is no room, it waits at the line. Off: a car enters only when the room past the box is free now, and people on the exit zebra are handled as in 1.0.1." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "Look-ahead distance at a box (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "How far around it a car about to drive into a yellow box looks (with Look past the car in front at a box). Vehicles and red lights further away are not counted; when nothing within this distance is stopped or slow, the car goes. Default 100 m. Shorter: cars trust the road past the box more readily; longer: they also wait for queues further ahead. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh)), "Clearly moving speed at a box (km/h)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh)), "From what speed a vehicle ahead counts as clearly moving away (with Look past the car in front at a box). A vehicle at this speed or faster is expected to keep going; a slower one counts as standing, and the vehicles before it are packed behind it. A vehicle the car follows through the box that is slower than this keeps the car at the line. Default 18 km/h (5 m/s). Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "What blocks the view at a box" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "Which vehicles hide what lies behind them from a car about to drive into a yellow box (with Look past the car in front at a box). A vehicle is seen only when the straight line from the driver to it passes no building and no vehicle that blocks the view; a hidden vehicle is not counted at all. Large vehicles only (default): lorries, buses and articulated vehicles block the view, cars and vans do not. All vehicles: every vehicle blocks the view, so on a straight road the car mostly sees only the vehicle in front. A red light ahead is always seen. Changes take effect at the next simulation step." },
+                { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.LargeVehicles), "Large vehicles only" },
+                { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.AllVehicles), "All vehicles" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)), "No parking in yellow boxes" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)),
                     "On (default): no car parks inside a yellow box you placed (junction or building exit box), even where the road has kerbside parking. Every parking space that overlaps a box is closed the way the game closes spaces in front of a driveway: new cars do not choose it and a car arriving there looks for another space. Cars already parked in the box drive off normally when they leave. Removing a box, or turning this off, opens the spaces again. Nothing extra is saved with the city: a save loaded without the mod has all its parking. Off: cars may park in boxes as before." },

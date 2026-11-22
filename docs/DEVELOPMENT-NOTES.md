@@ -200,26 +200,31 @@ PROBE-STAGE3-PAINT.md section 10.
   short still gives room when it moves away at 5 m/s (about 18 km/h; 3 m/s in 1.1.0) or more (1.2.0, JR-T-027, owner rule 20 Nov: an ordinary moving vehicle
   is expected to carry on and stops only behind the back of a visible standing vehicle / queue or at a red stop line,
   which the scan reads where they are; the road up to its predicted front must lie inside the sight; 1.1.0 credited only
-  its guaranteed travel, which is now kept for large vehicles alone); any vehicle the car follows through the box below
+  its guaranteed travel, kept for large vehicles until 1.5.0); any vehicle the car follows through the box below
   5 m/s refuses. Sight rule: a 100 m straight-line radius around the driver (50 m until 1.2.0; on a turn it reaches into the road turned
   into); vehicles beyond it are not read; nothing stopped or slow within sight (and no red line) = the car goes (1.3.0,
   JR-T-029: the 1.2.0 rule "the room relied on must end inside the sight" is gone). With a stopped / slow vehicle or red
   line seen, the vehicles between are packed nose to tail behind it, never in another yellow box, on a zebra (the soft
   zebra excepted) or in another junction interior (`RoomScan.NoStopZone` / `PackedRoom` / `PackedReach`; refusals
-  queue_pushed_back_by_zebra / box / junction). Ordinary cars and vans never block the view. A
-  large vehicle (the game's `CarData.m_SizeClass` Large: lorries, buses, artics) ends the view: it is seen and credited
-  itself, with its guaranteed travel less 5 m (`RoomScan.LookPastLargeMargin`: room for a car standing unseen ahead of
-  it), the vehicles beyond it are not read at all (owner ruling 19 Nov: neither for nor against), and the room relied on
-  must end by its front. A large vehicle queued ahead in or before the box (owner call 19 Nov, JR-T-022f) switches the
-  look-past off for that decision: the car judges as with the setting off (room free now past the box), no hold of its
-  own, so the setting never refuses what off allows.
-  Buildings block the view (owner ruling 19 Nov): before the look-past gives the room, the straight 2D line from the
-  driver to each vehicle it credited (until 1.2.0 also to the end of the room relied on) is tested against the footprints of the
-  buildings near that line (stock static object search tree, cells and items pruned by the line itself; no stored
-  data). Footprint = the prefab's bounds placed by the building's Transform: the lot box for ordinary buildings, the mesh
-  bounds for standing ones; a footprint that contains the driver does not block (a car leaving its own building or in a
-  car park lot stands inside its lot box). A crossed footprint withdraws the look-past credit. This replaced the interim
-  "next junction ends the sight" cut (kept only when the driver's position is unknown). An artic is one vehicle
+  queue_pushed_back_by_zebra / box / junction).
+  1.6.0 (JR-T-040, owner rulings 22 Nov 2026): every vehicle seen is judged alike, any size (moving at >= the clearly
+  moving speed = carries on; the 1.1.0-1.5.0 guaranteed-travel credit for large vehicles, `RoomScan.LookPastLargeMargin`
+  and `GuaranteedTravel` are gone). Sight is straight-line 2D geometry from the eye (`JRWholeJunction.Eye`): a vehicle is
+  read only when the line from the eye to the middle of its rear edge crosses no kept blocking vehicle's footprint
+  (`RoomScan.VehicleHides`, at most `RoomScan.MaxBlockers` = 8 kept, first come in path order) and no building
+  (`BuildingSight.LineClear`, the stock static search tree, one query per vehicle still readable). A hidden vehicle is not
+  read AT ALL (no credit, no block, no room taken; owner ruling 4); the 1.2.0-1.5.0 building hold (refusal `building`),
+  the JR-T-022d view end at a large vehicle (`view_ends_at_large`) and JR-T-022f (`large_queued_ahead`) are retired (ids
+  2 / 4 / 5 kept, never reused). The room's end needs no sight test (ruling 3). Who blocks the view: setting "What blocks
+  the view at a box" (large = the game's `CarData.m_SizeClass` Large, default; or all vehicles); a vehicle queued ahead in
+  or before the box blocks with its footprint; a red stop line is always seen; an artic's elements never hide each other.
+  Without the eye (driver position unknown) the path order stands in: everything after a blocking vehicle is hidden,
+  and the next junction still cuts the sight. Settings A1-A4 travel to the job as one int (`Core/LookTuning.cs`,
+  `TuningHandoff` -> `JRStage2Bridge.AppliedTuning` -> S2-23 `m_JRTuning`); tuning 0 = the defaults = the 1.5.0 values.
+  The why-slowed readout's `hidden` block counts what was hidden by vehicles / buildings and names the first occluder.
+  Offline (sim, no eye, 2 in 7 vehicles large): the box set's standing-in-box rises a lot (1.5.0 200 -> 17436); see the
+  JR-T-040 digest and `ViewBlockerNumbersTests`.
+  An artic is one vehicle
   (trailer and tractor share a controller): credited by its leading element, its elements never hide each other (1.1.0
   review fix). Lights are always seen. The decision runs again every step while the car can still stop at the line, so the safety stop stays; rare misjudgements that end with a car in the box (since 1.2.0 also a queue past it that closes after the car could no
   longer stop; measured offline, rises clearly) are accepted by design. Mode bit 31 (`Stage2Mode.BoxLookPast`, stripped from
@@ -237,6 +242,16 @@ PROBE-STAGE3-PAINT.md section 10.
   JR-T-024b: "standing" counts only a person on the car's way over the zebra or beside it (the overlap's range on the
   pedestrian lane + 1.5 m: Core `ExitZebraWait.OnCarsWay`); walking people anywhere; cyclists are not people (as the
   game's own pedestrian check); the zebra-wait counter needs the car's own blocker to be a person on that zebra.
+- **Look-ahead distance at a box** (1.6.0, JR-T-040 A1; 25-250 m, step 5, default 100 = `RoomScan.LookPastSightMetres`),
+  **Clearly moving speed at a box** (A2; 5-50 km/h, default 18 = 5 m/s = `RoomScan.LookPastMinSpeed`), **What blocks the
+  view at a box** (A3; large vehicles only (default) / all vehicles), all three disabled with the look-past off; **Give-way
+  look-ahead time** (A4, Car driving; 0-6 s, step 0.5, default 2 = `ArrivalProjection.StockLookAhead`): the Whole junction
+  projection (`ArrivalProjection.ExtendLookAhead`: the stock y + v * 2 / len scaled by (t + delta) / 2, the stock divisor
+  kept, no division by zero; at 2 s the 1.5.0 expression) and the building-exit give-way reach (`ExitGiveWay.VehicleBlocks`:
+  braking + v * (t + delta)). The game's own 2 s in the iterator is never touched (IL hash gate unchanged). Packed into one
+  int (`LookTuning.Pack`, defaults = 0), published each step by `CarDrivingSwitchSystem` (`TuningHandoff`, a log line on
+  change), taken by the copy on the main thread (`JRStage2Bridge.AppliedTuning`, S2-23 -> job field `m_JRTuning`, S2-20)
+  and passed to `JRWholeJunction.Create` (S2-21). Applies at the next simulation step.
 - **Yellow box paint test** (stage 3 probe): off (default) or on; **what to draw** (Box / Plain fill / Outline only);
   **paint onto** (Roads (default) / Roads + Other / Everything but vehicles); buttons Refresh test list, Add junction at
   camera centre, Log paint cost now; Paint test status. See PROBE-STAGE3-PAINT.md.
