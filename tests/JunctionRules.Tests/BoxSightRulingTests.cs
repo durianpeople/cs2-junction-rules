@@ -22,11 +22,11 @@ namespace JunctionRules.Tests
             public float[] Boxes;
             public int Queries;
 
-            public bool LineClear(float ax, float az, float bx, float bz)
+            public bool LineClear(float ax, float az, float bx, float bz, float inset)
             {
                 Queries++;
                 for (int b = 0; Boxes != null && b + 7 < Boxes.Length; b += 8)
-                    if (SightLine.SightBlocked(ax, az, bx, bz, Boxes[b], Boxes[b + 1], Boxes[b + 2], Boxes[b + 3], Boxes[b + 4], Boxes[b + 5], Boxes[b + 6], Boxes[b + 7]))
+                    if (SightView.BuildingShadow(ax, az, bx, bz, Boxes[b], Boxes[b + 1], Boxes[b + 2], Boxes[b + 3], Boxes[b + 4], Boxes[b + 5], Boxes[b + 6], Boxes[b + 7], inset))
                         return false;
                 return true;
             }
@@ -294,7 +294,7 @@ namespace JunctionRules.Tests
                 && js.Contains("g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z") && js.Contains("public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && SightOnLine(bounds, A, B, Box);")
                 && js.Contains("if (Hit || !SightOnLine(bounds, A, B, Box) || !Buildings->HasComponent(item)) return;")
                 && js.Contains("&& SightLine.SegmentHitsAabb(a.x, a.y, b.x, b.y, c.min.x - pad, c.max.x + pad, c.min.z - pad, c.max.z + pad);")
-                && js.Contains("public bool LineClear(float ax, float az, float bx, float bz)") && !js.Contains("if (!m_BoxLookPast) return;")
+                && js.Contains("public bool LineClear(float ax, float az, float bx, float bz, float inset)") && !js.Contains("if (!m_BoxLookPast) return;")
                 && !js.Contains("FinishSight") && !js.Contains("NoteSpan"),
                 "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; one line test per vehicle read");
             Check(wj.Contains("if (hasEye) scan.SetEye(eye.x, eye.y);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")

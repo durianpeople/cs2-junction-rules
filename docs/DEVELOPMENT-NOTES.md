@@ -271,6 +271,9 @@ PROBE-STAGE3-PAINT.md section 10.
   slowed (`sightBudgetHits`). The caps' own footprints go through `SightView.PointLook` (`IFootprints`). Main ruling F4:
   one 10 m near band in the module (`GiveWaySight.NearMetres` / `Reads`): a give-way target whose front is within 10 m
   of the conflict is always read (S2-10, feeding, exits / entries alike; callers only measure the front gap).
+  Owner ruling 23 Nov: setting "Building shadow inset" (default 2 m, 0-5 step 0.5, LookTuning bits 21-24): every
+  building footprint used for sight is inset on every side in `SightView.BuildingShadow` (lots and mesh bounds, box
+  and give-way, both views from `SightView.Begin(tuning)`); no larger than twice the inset = no shadow; 0 = full lot.
   JR-T-024 (owner ruling 19 Nov 2026), same setting: a car about to cross a junction box whose exit zebra has people on
   it may drive in and wait just before that zebra (the game's own stop, never on it) when everyone there is walking and
   the road past the box has room free now for its whole length plus margin and it fits between the entry zebra (or the

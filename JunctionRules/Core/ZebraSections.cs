@@ -625,10 +625,10 @@ namespace JunctionRules.Core
         {
             if (!HasEye || !box.Valid) return false;
             box.Rear(out float rx, out float rz);
-            if (buildings.LineClear(Sight.EyeX, Sight.EyeZ, rx, rz)) return false;
+            if (buildings.LineClear(Sight.EyeX, Sight.EyeZ, rx, rz, Sight.BuildingInset)) return false;
             if (Sight.RearOnly) return true;
             box.Front(out float fx, out float fz);
-            return !buildings.LineClear(Sight.EyeX, Sight.EyeZ, fx, fz);
+            return !buildings.LineClear(Sight.EyeX, Sight.EyeZ, fx, fz, Sight.BuildingInset);
         }
 
         /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
@@ -1299,11 +1299,12 @@ namespace JunctionRules.Core
     /// <summary>
     /// JR-T-022d / JR-T-040: the straight 2D line from (ax, az) (the driver's eye) to (bx, bz) crosses no building footprint
     /// (a footprint holding the eye does not count). The job tests the game's buildings (Stage2/JRSight.cs), the tests a list
-    /// of boxes. Burst: used only as a generic struct constraint.
+    /// of boxes. JR-T-049: each footprint inset by <paramref name="inset"/> m on every side by the module's one rule
+    /// (Core SightView.BuildingShadow). Burst: used only as a generic struct constraint.
     /// </summary>
     public interface ISightTest
     {
-        bool LineClear(float ax, float az, float bx, float bz);
+        bool LineClear(float ax, float az, float bx, float bz, float inset);
     }
 
     /// <summary>

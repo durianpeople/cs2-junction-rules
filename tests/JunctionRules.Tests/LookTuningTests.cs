@@ -18,7 +18,7 @@ namespace JunctionRules.Tests
             Check(LookTuning.SpeedFromKmh(18) == 5f, "18 km/h is exactly 5 m/s in float arithmetic");
             Check(!LookTuning.AllVehiclesBlock(0), "tuning 0: large vehicles only block the view");
             Check(LookTuning.LookAhead(0) == ArrivalProjection.StockLookAhead && ArrivalProjection.StockLookAhead == 2f, "tuning 0: give-way look-ahead 2 s");
-            Check(LookTuning.Describe(0) == "driver's sight 100 m, clearly moving from 18 km/h, view blocked by large vehicles only, give-way look-ahead 2.0 s",
+            Check(LookTuning.Describe(0) == "driver's sight 100 m, clearly moving from 18 km/h, view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
                 $"tuning 0 described for the log ({LookTuning.Describe(0)})");
 
             // ---- round trips over the slider ranges
@@ -38,7 +38,7 @@ namespace JunctionRules.Tests
             int low = LookTuning.Pack(float.NaN, -3, -1f, true);
             Check(LookTuning.SightMetres(low) == 25f && LookTuning.MinSpeedKmh(low) == 5 && LookTuning.LookAhead(low) == 0f && LookTuning.AllVehiclesBlock(low), "tuning: NaN / negative values clamp to the low ends");
             Check(LookTuning.Pack(102f, 18, 2.2f, false) == 0, "tuning: values snap to the slider steps (102 m -> 100, 2.2 s -> 2)");
-            Check(LookTuning.Describe(LookTuning.Pack(50f, 30, 0f, true)) == "driver's sight 50 m, clearly moving from 30 km/h, view blocked by all vehicles, give-way look-ahead 0.0 s", "tuning described (non-default)");
+            Check(LookTuning.Describe(LookTuning.Pack(50f, 30, 0f, true)) == "driver's sight 50 m, clearly moving from 30 km/h, view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
 
             // ---- A1: the sight radius
             Check(RoomScan.SightPast(10f) == RoomScan.SightPast(10f, 100f), "A1: SightPast default = 100 m");
@@ -113,7 +113,7 @@ namespace JunctionRules.Tests
             Check(set.Contains("GetEnumValueLocaleID(BoxViewBlockers.LargeVehicles)") && set.Contains("GetEnumValueLocaleID(BoxViewBlockers.AllVehicles)"), "settings: en-US names for both view-blocker choices");
             Check(sw.Contains("TuningHandoff.Publish(") && br.Contains("AppliedTuning") && br.Contains("TuningHandoff.Requested"), "wiring: the switch system publishes the tuning, the bridge applies it per step");
             Check(nav.Contains("public int m_JRTuning;") && nav.Contains("m_JRTuning = ") && nav.Contains("AppliedTuning") && nav.Contains("m_JRTuning)"), "wiring: the copy's job carries m_JRTuning into the junction rules");
-            Check(wj.Contains("LookTuning.SightMetres(m_Tuning)") && wj.Contains("LookTuning.MinSpeed(m_Tuning)") && wj.Contains("LookTuning.AllVehiclesBlock(m_Tuning)") && wj.Contains("LookTuning.LookAhead(m_Tuning)"),
+            Check(wj.Contains("scan.Sight = SightView.Begin(m_Tuning);") && wj.Contains("LookTuning.MinSpeed(m_Tuning)") && wj.Contains("LookTuning.LookAhead(m_Tuning)"),
                 "wiring: the junction rules use A1, A2, A3 (box scan) and A4 (gap projection)");
             Check(eg.Contains("LookTuning.LookAhead(m_Tuning)"), "wiring: the exit give-way uses A4");
             Check(!zs.Contains("LookPastLargeMargin") && !zs.Contains("GuaranteedTravel") && !zs.Contains("ViewEndsAt") && !zs.Contains("FinishSight"),

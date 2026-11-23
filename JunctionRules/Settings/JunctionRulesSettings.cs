@@ -133,6 +133,15 @@ namespace JunctionRules.Settings
         public BoxViewBlockers BoxViewBlockers { get; set; }
 
         /// <summary>
+        /// JR-T-049 (owner ruling 23 Nov 2026): "Building shadow inset" (m, default 2, 0-5 step 0.5): every building footprint
+        /// used for sight (box look-past and every give-way) is inset by this on every side (Core SightView.BuildingShadow);
+        /// 0 = the full lot. Next simulation step.
+        /// </summary>
+        [SettingsUISlider(min = LookTuning.InsetMin, max = LookTuning.InsetMax, step = LookTuning.InsetStep, unit = "floatSingleFraction")]
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public float BuildingShadowInset { get; set; }
+
+        /// <summary>
         /// JR-T-040 (1.6.0, A4): how many seconds ahead a car projects the other cars when it judges a gap (the game's own 2 s
         /// look-ahead in the Whole junction projection, Core ArrivalProjection, and the reach of a vehicle an exit gives way
         /// to, Core ExitGiveWay). Default 2 s = 1.5.0. Next simulation step.
@@ -142,7 +151,7 @@ namespace JunctionRules.Settings
         public float GiveWayLookAheadSeconds { get; set; }
 
         /// <summary>JR-T-040: the four look-ahead settings as the job's tuning int (Core LookTuning; defaults = 0).</summary>
-        public int LookTuningValue() => LookTuning.Pack(BoxLookAheadMetres, BoxMovingSpeedKmh, GiveWayLookAheadSeconds, BoxViewBlockers == BoxViewBlockers.AllVehicles);
+        public int LookTuningValue() => LookTuning.Pack(BoxLookAheadMetres, BoxMovingSpeedKmh, GiveWayLookAheadSeconds, BoxViewBlockers == BoxViewBlockers.AllVehicles, BuildingShadowInset);
 
         /// <summary>
         /// 0.4.4 (JR-T-012, owner rule 16 Nov 2026): "Cars coming out of ANY building must give way, and when that building
@@ -414,6 +423,7 @@ namespace JunctionRules.Settings
             BoxLookAheadMetres = (int)RoomScan.LookPastSightMetres;   // JR-T-040 (A1)
             BoxMovingSpeedKmh = LookTuning.DefaultSpeedKmh;           // JR-T-040 (A2)
             BoxViewBlockers = BoxViewBlockers.LargeVehicles;          // JR-T-040 (A3)
+            BuildingShadowInset = LookTuning.DefaultInset;            // JR-T-049
             GiveWayLookAheadSeconds = ArrivalProjection.StockLookAhead;   // JR-T-040 (A4)
             YellowBoxPaintTest = false;
             PaintMode = BoxPaintMode.Hatch;
@@ -542,6 +552,8 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh)), "From what speed a vehicle ahead counts as clearly moving away (with Look past the car in front at a box). A vehicle at this speed or faster is expected to keep going; a slower one counts as standing, and the vehicles before it are packed behind it. A vehicle the car follows through the box that is slower than this keeps the car at the line. Default 18 km/h (5 m/s). Changes take effect at the next simulation step." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "What blocks the view" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "Which vehicles hide what lies behind them from a driver, wherever they drive (when giving way and before a yellow box). A vehicle is seen when the straight line from the front of the driver's vehicle to its front or its rear passes no building and no vehicle that blocks the view; a hidden vehicle is not counted. Large vehicles only (default): lorries, buses and articulated vehicles block the view, cars and vans do not. All vehicles: every vehicle blocks the view. A red light ahead is always seen. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BuildingShadowInset)), "Building shadow inset (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BuildingShadowInset)), "How much of a building's plot does not block a driver's view (when giving way and before a yellow box): the area a building hides is its plot made smaller by this distance on every side, so front gardens, forecourts and yards near the road are seen across. A plot no wider or deeper than twice this distance hides nothing. Default 2 m; 0 m: the whole plot blocks the view. Changes take effect at the next simulation step." },
                 { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.LargeVehicles), "Large vehicles only" },
                 { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.AllVehicles), "All vehicles" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)), "No parking in yellow boxes" },

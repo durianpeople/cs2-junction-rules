@@ -10,6 +10,7 @@ namespace JunctionRules.Core
     /// Bits 8-15: "clearly moving" speed in km/h (0 = 18 km/h = <see cref="RoomScan.LookPastMinSpeed"/>, exactly 5 m/s).
     /// Bits 16-19: give-way look-ahead time in half seconds + 1 (0 = <see cref="ArrivalProjection.StockLookAhead"/>, 2 s).
     /// Bit 20: who blocks the view: 0 = large vehicles only (default), 1 = all vehicles.
+    /// Bits 21-24 (JR-T-049, owner ruling 23 Nov 2026): building shadow inset in half metres + 1 (0 = <see cref="DefaultInset"/>, 2 m).
     /// Pure arithmetic: Burst-safe.
     /// </summary>
     public static class LookTuning
@@ -19,16 +20,23 @@ namespace JunctionRules.Core
         /// <summary>18 km/h = 5 m/s exactly (<see cref="SpeedFromKmh"/>: 18 * 5 / 18 = 5 in float arithmetic).</summary>
         public const int DefaultSpeedKmh = 18;
         public const float LookAheadMin = 0f, LookAheadMax = 6f, LookAheadStep = 0.5f;
+        /// <summary>JR-T-049: "Building shadow inset" (m): 0 = the full lot; default 2 m.</summary>
+        public const float InsetMin = 0f, InsetMax = 5f, InsetStep = 0.5f, DefaultInset = 2f;
 
         private const int SightMask = 0xFF, SpeedShift = 8, SpeedMask = 0xFF << SpeedShift;
         private const int AheadShift = 16, AheadMask = 0xF << AheadShift;
         public const int AllVehiclesBit = 1 << 20;
+        private const int InsetShift = 21, InsetMask = 0xF << InsetShift;
 
         /// <summary>km/h to m/s as kmh * 5 / 18 (exact for the 18 km/h default: 90 / 18 = 5).</summary>
         public static float SpeedFromKmh(int kmh) => kmh * 5f / 18f;
 
-        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        /// <summary>As below with the default building shadow inset (2 m).</summary>
         public static int Pack(float sightMetres, int speedKmh, float lookAheadSeconds, bool allVehiclesBlock)
+            => Pack(sightMetres, speedKmh, lookAheadSeconds, allVehiclesBlock, DefaultInset);
+
+        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        public static int Pack(float sightMetres, int speedKmh, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres)
         {
             int t = 0;
             float s = Clamp(sightMetres, SightMin, SightMax);
@@ -40,6 +48,9 @@ namespace JunctionRules.Core
             int hs = (int)System.Math.Round(a * 2f);
             if (hs * 0.5f != ArrivalProjection.StockLookAhead) t |= ((hs + 1) << AheadShift) & AheadMask;
             if (allVehiclesBlock) t |= AllVehiclesBit;
+            float bi = Clamp(buildingInsetMetres, InsetMin, InsetMax);
+            int hm = (int)System.Math.Round(bi * 2f);
+            if (hm * 0.5f != DefaultInset) t |= ((hm + 1) << InsetShift) & InsetMask;
             return t;
         }
 
@@ -67,6 +78,13 @@ namespace JunctionRules.Core
         /// <summary>A3: every vehicle blocks the view (false = large vehicles only).</summary>
         public static bool AllVehiclesBlock(int tuning) => (tuning & AllVehiclesBit) != 0;
 
+        /// <summary>JR-T-049: the building shadow inset (m, every side of a building footprint used for sight).</summary>
+        public static float BuildingInset(int tuning)
+        {
+            int hm = (tuning & InsetMask) >> InsetShift;
+            return hm == 0 ? DefaultInset : (hm - 1) * 0.5f;
+        }
+
         /// <summary>A4: the give-way look-ahead time (s).</summary>
         public static float LookAhead(int tuning)
         {
@@ -79,7 +97,8 @@ namespace JunctionRules.Core
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             return "driver's sight " + SightMetres(tuning).ToString("0", ci) + " m, clearly moving from " + MinSpeedKmh(tuning).ToString(ci)
                 + " km/h, view blocked by " + (AllVehiclesBlock(tuning) ? "all vehicles" : "large vehicles only")
-                + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s";
+                + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s"
+                + ", building shadow inset " + BuildingInset(tuning).ToString("0.0", ci) + " m";
         }
 
         private static float Clamp(float v, float lo, float hi) => !(v >= lo) ? lo : v > hi ? hi : v;

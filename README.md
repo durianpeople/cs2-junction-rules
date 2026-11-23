@@ -29,6 +29,8 @@ entering a building) or looks past a yellow box, an approaching vehicle counts o
 the driver's sight distance (100 m by default) of the front of its vehicle, on a straight line to the other vehicle's
 front or rear that passes no building and no vehicle that blocks the view (lorries, buses and articulated vehicles by
 default, wherever they drive). A vehicle on the conflict or within 10 m of it always counts, seen or not.
+A building hides only its plot made smaller by the building shadow inset (2 m by default) on every side, so front
+gardens and forecourts near the road are seen across; a plot no wider or deeper than twice the inset hides nothing.
 
 **Turning across oncoming traffic gives way.** Straight-ahead traffic has priority over vehicles turning across it
 (right turns in left-hand traffic, left turns in right-hand traffic).

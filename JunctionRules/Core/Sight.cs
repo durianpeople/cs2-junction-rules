@@ -15,7 +15,8 @@ namespace JunctionRules.Core
     /// - What blocks a line (ruling 4, "gap"): every vehicle of the blocking class (setting A3: SizeClass Large, or every vehicle)
     ///   anywhere around the eye, on the car's route or not (the caller's <see cref="IMovingSight"/>: the game's moving-object
     ///   search tree in the job), the footprints the caller keeps (<see cref="AddBlocker"/>, nearest first) and buildings (the
-    ///   caller's <see cref="ISightTest"/>: the game's static search tree, lot boxes). The eye's own vehicle and the target's own
+    ///   caller's <see cref="ISightTest"/>: the game's static search tree, lot boxes, each inset by the setting "Building shadow
+    ///   inset" by <see cref="BuildingShadow"/>, JR-T-049). The eye's own vehicle and the target's own
     ///   elements (an articulated vehicle, named by one controller) never block; a footprint that holds the eye never blocks
     ///   (<see cref="SightLine.SightBlocked"/>).
     /// - Signal-blind (ruling 6): the module knows nothing about lights; callers keep the existing signal facts.
@@ -58,6 +59,12 @@ namespace JunctionRules.Core
         /// <summary>Setting A3: every vehicle blocks the view (false = SizeClass Large only).</summary>
         public bool AllBlock;
 
+        /// <summary>
+        /// JR-T-049 (owner ruling 23 Nov 2026, setting "Building shadow inset"): every building footprint used for sight is
+        /// inset by this many metres on every side (<see cref="BuildingShadow"/>); 0 = the full lot. Box and give-way alike.
+        /// </summary>
+        public float BuildingInset;
+
         private bool m_Eye;
         private float m_EyeX, m_EyeZ;
         private int m_SelfIndex, m_SelfVersion;
@@ -88,6 +95,35 @@ namespace JunctionRules.Core
             v.Radius = radius;
             v.AllBlock = allBlock;
             return v;
+        }
+
+        /// <summary>
+        /// JR-T-049: a view with the job's tuning (Core LookTuning: A1 radius, A3 blocking class, the building shadow inset);
+        /// the one constructor of the box view and the give-way view.
+        /// </summary>
+        public static SightView Begin(int tuning)
+        {
+            SightView v = Begin(LookTuning.SightMetres(tuning), LookTuning.AllVehiclesBlock(tuning));
+            v.BuildingInset = LookTuning.BuildingInset(tuning);
+            return v;
+        }
+
+        /// <summary>
+        /// JR-T-049 (owner ruling 23 Nov 2026): THE building rule for sight. A building footprint (bounds minX..maxX / minZ..maxZ
+        /// placed at (cx, cz) facing (fx, fz): the lot box for growables, the mesh bounds for standing buildings) is inset by
+        /// <paramref name="inset"/> m on every side; a footprint no larger than twice the inset (either side) casts no shadow
+        /// (never inset below a zero-size box). Then the line (ax, az) -> (bx, bz) is blocked when it crosses the inset box and the
+        /// eye (ax, az) is not inside it (<see cref="SightLine.SightBlocked"/>). Inset 0 = the footprint as given (1.6.0-gap).
+        /// </summary>
+        public static bool BuildingShadow(float ax, float az, float bx, float bz, float cx, float cz, float fx, float fz,
+            float minX, float maxX, float minZ, float maxZ, float inset)
+        {
+            if (inset > 0f)
+            {
+                if (!(maxX - minX > 2f * inset) || !(maxZ - minZ > 2f * inset)) return false;
+                minX += inset; maxX -= inset; minZ += inset; maxZ -= inset;
+            }
+            return SightLine.SightBlocked(ax, az, bx, bz, cx, cz, fx, fz, minX, maxX, minZ, maxZ);
         }
 
         /// <summary>The eye (x / z, the deciding vehicle's front tip). From now on targets are judged by sight.</summary>
@@ -258,7 +294,7 @@ namespace JunctionRules.Core
                 if (cutHides) return HiddenUnread;
             }
             BuildingTests++;
-            if (!buildings.LineClear(m_EyeX, m_EyeZ, tx, tz)) return HiddenByBuilding;
+            if (!buildings.LineClear(m_EyeX, m_EyeZ, tx, tz, BuildingInset)) return HiddenByBuilding;
             return Seen;
         }
 
@@ -346,7 +382,7 @@ namespace JunctionRules.Core
     public struct FlagBuildings : ISightTest
     {
         public bool AllHidden;
-        public bool LineClear(float ax, float az, float bx, float bz) => !AllHidden;
+        public bool LineClear(float ax, float az, float bx, float bz, float inset) => !AllHidden;
     }
 
     /// <summary>

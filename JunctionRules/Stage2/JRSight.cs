@@ -104,14 +104,14 @@ namespace JunctionRules.Stage2
 
             public bool HasBuildings => Tree != null && Transforms != null && Buildings != null && PrefabRefs != null && Geometries != null;
 
-            public bool LineClear(float ax, float az, float bx, float bz)
+            public bool LineClear(float ax, float az, float bx, float bz, float inset)
             {
                 if (!HasBuildings) return true;
                 Queries++;
                 float2 a = new float2(ax, az), b = new float2(bx, bz);
                 var it = new BuildingOnLine
                 {
-                    A = a, B = b,
+                    A = a, B = b, Inset = inset,
                     Box = new Bounds2(math.min(a, b), math.max(a, b)),
                     Transforms = Transforms, Buildings = Buildings, PrefabRefs = PrefabRefs, Geometries = Geometries,
                 };
@@ -126,6 +126,8 @@ namespace JunctionRules.Stage2
             public float2 A, B;
             public Bounds2 Box;
             public bool Hit;
+            /// <summary>JR-T-049: the building shadow inset (m, every side; Core SightView.BuildingShadow).</summary>
+            public float Inset;
             public ComponentLookup<Transform>* Transforms;
             public ComponentLookup<Game.Buildings.Building>* Buildings;
             public ComponentLookup<PrefabRef>* PrefabRefs;
@@ -142,8 +144,8 @@ namespace JunctionRules.Stage2
                 if (!Transforms->TryGetComponent(item, out Transform tr) || !PrefabRefs->TryGetComponent(item, out PrefabRef pr)
                     || !Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
                 float3 f = math.mul(tr.m_Rotation, new float3(0f, 0f, 1f));
-                if (SightLine.SightBlocked(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,
-                    g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z)) Hit = true;
+                if (SightView.BuildingShadow(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,
+                    g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z, Inset)) Hit = true;   // JR-T-049: the module's inset rule
             }
         }
 
@@ -310,7 +312,7 @@ namespace JunctionRules.Stage2
             if (!m_GwSightMade)
             {
                 m_GwSightMade = true;
-                m_GwSight = SightView.Begin(LookTuning.SightMetres(m_Tuning), LookTuning.AllVehiclesBlock(m_Tuning));
+                m_GwSight = SightView.Begin(m_Tuning);   // JR-T-049: radius, class and building shadow inset from the tuning
                 m_GwSight.SetSelf(self.Index, self.Version);
                 if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);
             }

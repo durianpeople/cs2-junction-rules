@@ -950,7 +950,7 @@ namespace JunctionRules.Stage2
             // building query, no hidden-vehicle hold.
             scan.LookPast = freeNow && m_BoxLookPast && lookPast;
             // JR-T-040: the settings (defaults = the 1.5.0 constants)
-            scan.Sight = SightView.Begin(LookTuning.SightMetres(m_Tuning), LookTuning.AllVehiclesBlock(m_Tuning));   // JR-T-045: the one sight module
+            scan.Sight = SightView.Begin(m_Tuning);   // JR-T-045: the one sight module; JR-T-049: with the building shadow inset
             scan.Sight.SetSelf(self.Index, self.Version);
             scan.MinSpeed = LookTuning.MinSpeed(m_Tuning);
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's

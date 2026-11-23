@@ -193,6 +193,7 @@ namespace JunctionRules.Tests
             ("GiveWaySightTests", GiveWaySightTests),
             ("SightNumbersTests", SightNumbersTests),
             ("JrT049Tests", JrT049Tests),
+            ("JrT049InsetTests", JrT049InsetTests),
             ("ExitZebraTodayTests", ExitZebraTodayTests),
             ("ExitZebraRuleTests", ExitZebraRuleTests),
             ("ExitZebraScenarioTests", ExitZebraScenarioTests),
