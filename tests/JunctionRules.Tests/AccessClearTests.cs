@@ -1195,6 +1195,8 @@ namespace JunctionRules.Tests
                 "JR-T-052 + JR-T-052b: the waiting car's blocker is read through the shared Walkers (a person or an animal on foot)");
             Check(sys.Contains("AccessClear.FeederCarCounts(gap, speed, braking, clear, true, HeldByCrossing(car, accessLane), out bool waiting)") && sys.Contains("if (!Takes(car, accessLane)) continue;")
                 && sys.Contains("m_Found.Length >= AccessClear.MaxFeeders"), "JR-T-052: feeder search bounded (MaxFeeders), path must take the access lane");
+            Check(sys.Contains("if (!m_Cars.HasComponent(item)) return;") && sys.IndexOf("if (!m_Cars.HasComponent(item)) return;") < sys.IndexOf("m_Found.Add(item);"),
+                "review F1: the feeder search keeps only cars (people and animals are in the moving tree too and must not use up MaxFeeders)");
             Check(!sys.Contains("GetStaticSearchTree") && sys.Split("m_MovingTree.Iterate(").Length - 1 == 1, "JR-T-052: one local moving-tree query, no other search");
             Check(sys.Contains("Add(AccessClearCounts.WaitingCarUpdates, 1);") && sys.Contains("Add(AccessClearCounts.WaitingCarHolds, 1);") && sys.Contains("Add(AccessClearCounts.FeederSearches, 1);"),
                 "JR-T-052: waiting-car and feeder-search counters");

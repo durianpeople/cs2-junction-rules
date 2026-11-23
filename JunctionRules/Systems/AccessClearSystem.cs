@@ -834,6 +834,8 @@ namespace JunctionRules.Systems
             private struct FeederIterator : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>, IUnsafeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
             {
                 public Bounds2 m_Box;
+                /// <summary>Review F1: the moving tree holds people and animals too (Creatures/ReferencesSystem); only cars may use up MaxFeeders.</summary>
+                [ReadOnly] public ComponentLookup<CarCurrentLane> m_Cars;
                 public FixedList512Bytes<Entity> m_Found;
 
                 public bool Intersect(QuadTreeBoundsXZ bounds) => MathUtils.Intersect(m_Box, bounds.m_Bounds.xz);
@@ -841,6 +843,7 @@ namespace JunctionRules.Systems
                 public void Iterate(QuadTreeBoundsXZ bounds, Entity item)
                 {
                     if (m_Found.Length >= AccessClear.MaxFeeders || !MathUtils.Intersect(m_Box, bounds.m_Bounds.xz)) return;
+                    if (!m_Cars.HasComponent(item)) return;
                     m_Found.Add(item);
                 }
             }
@@ -856,7 +859,7 @@ namespace JunctionRules.Systems
             {
                 Add(AccessClearCounts.FeederSearches, 1);
                 float3 point = MathUtils.Position(ac.m_Bezier, otherStart);
-                var it = new FeederIterator { m_Box = new Bounds2(point.xz - AccessClear.FeederSearch, point.xz + AccessClear.FeederSearch) };
+                var it = new FeederIterator { m_Box = new Bounds2(point.xz - AccessClear.FeederSearch, point.xz + AccessClear.FeederSearch), m_Cars = m_CarLaneObjData };
                 m_MovingTree.Iterate(ref it);
                 for (int k = 0; k < it.m_Found.Length; k++)
                 {
