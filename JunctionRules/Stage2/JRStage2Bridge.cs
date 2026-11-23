@@ -149,6 +149,12 @@ namespace JunctionRules.Stage2
                     return " [person" + pos + speed + ", on lane " + JunctionWatch.EntityText(JunctionWatch.Key(hl.m_Lane.Index, hl.m_Lane.Version)) + " at "
                            + hl.m_CurvePosition.x.ToString("0.00", ci) + (waits ? ", WAITING for a walk signal" : "") + "]";
                 }
+                if (em.HasComponent<Game.Creatures.AnimalCurrentLane>(e))   // JR-T-052b: an animal on a pedestrian lane, a walker like a person
+                {
+                    var al = em.GetComponentData<Game.Creatures.AnimalCurrentLane>(e);
+                    return " [animal" + pos + speed + ", on lane " + JunctionWatch.EntityText(JunctionWatch.Key(al.m_Lane.Index, al.m_Lane.Version)) + " at "
+                           + al.m_CurvePosition.x.ToString("0.00", ci) + "]";
+                }
                 return " [" + (em.HasComponent<Game.Vehicles.Car>(e) ? "vehicle" : "object") + pos + speed + "]";
             }
             catch (System.Exception) { return ""; }

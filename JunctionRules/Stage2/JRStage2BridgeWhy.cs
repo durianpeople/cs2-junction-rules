@@ -88,6 +88,7 @@ namespace JunctionRules.Stage2
                 var e = new Entity { Index = JunctionWatch.KeyIndex(s.Blocker), Version = JunctionWatch.KeyVersion(s.Blocker) };
                 if (!em.Exists(e)) { s.BlockerKind = WhyKind.Gone; return; }
                 if (em.HasComponent<Game.Vehicles.Bicycle>(e)) s.BlockerKind = WhyKind.Cyclist;
+                else if (em.HasComponent<Game.Creatures.Animal>(e)) s.BlockerKind = WhyKind.Animal;   // JR-T-052b: held for like a person, named "animal"
                 else if (em.HasComponent<Game.Creatures.Creature>(e)) s.BlockerKind = WhyKind.Person;
                 else if (em.HasComponent<Game.Vehicles.Vehicle>(e)) s.BlockerKind = WhyKind.Vehicle;
                 else s.BlockerKind = WhyKind.Other;
