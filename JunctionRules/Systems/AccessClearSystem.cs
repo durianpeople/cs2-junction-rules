@@ -44,11 +44,15 @@ namespace JunctionRules.Systems
         private const uint kLogEvery = 36000u;
 
         private static NativeArray<long> s_Counts;
+        /// <summary>Guards s_Counts between the readers (main thread log, API thread Summary) and create/dispose (review F9).</summary>
+        private static readonly object s_CountsLock = new object();
         private static bool s_RuleOn;
 
         private SimulationSystem m_SimulationSystem;
         private EntityQuery m_HumanQuery;
         private NativeParallelHashMap<Entity, AccessClear.State> m_States;
+        /// <summary>A job with the rule on may have written m_States since the last clear (managed flag; review F7: no IsEmpty read on the main thread).</summary>
+        private bool m_StatesUsed;
         private readonly long[] m_LogStart = new long[AccessClearCounts.Count];
         private readonly long[] m_LogNow = new long[AccessClearCounts.Count];
         private bool m_LogHasStart;
@@ -57,10 +61,14 @@ namespace JunctionRules.Systems
         /// <summary>Running totals since load (main thread, never waits). False = the system is not running.</summary>
         public static unsafe bool Read(long[] totals)
         {
-            if (!s_Counts.IsCreated || totals == null || totals.Length < AccessClearCounts.Count) return false;
-            long* p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(s_Counts);
-            for (int i = 0; i < AccessClearCounts.Count; i++) totals[i] = System.Threading.Interlocked.Read(ref p[i]);
-            return true;
+            if (totals == null || totals.Length < AccessClearCounts.Count) return false;
+            lock (s_CountsLock)
+            {
+                if (!s_Counts.IsCreated) return false;
+                long* p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(s_Counts);
+                for (int i = 0; i < AccessClearCounts.Count; i++) totals[i] = System.Threading.Interlocked.Read(ref p[i]);
+                return true;
+            }
         }
 
         /// <summary>One line with the totals since load (the why API notes); null when the system is not running.</summary>
@@ -81,7 +89,10 @@ namespace JunctionRules.Systems
                 ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_States = new NativeParallelHashMap<Entity, AccessClear.State>(256, Allocator.Persistent);
-            if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(AccessClearCounts.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            lock (s_CountsLock)
+            {
+                if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(AccessClearCounts.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            }
         }
 
         [Preserve]
@@ -89,8 +100,12 @@ namespace JunctionRules.Systems
         {
             Dependency.Complete();
             if (m_States.IsCreated) m_States.Dispose();
-            if (s_Counts.IsCreated) s_Counts.Dispose();
-            s_Counts = default;
+            lock (s_CountsLock)
+            {
+                // the jobs are complete (above); a reader on the API thread holds the lock while it reads, so it never sees a freed buffer
+                if (s_Counts.IsCreated) s_Counts.Dispose();
+                s_Counts = default;
+            }
             base.OnDestroy();
         }
 
@@ -101,11 +116,13 @@ namespace JunctionRules.Systems
             s_RuleOn = on;
             uint frame = m_SimulationSystem.frameIndex;
             LogInterval(frame);
-            if (!on && !m_States.IsEmpty)
+            if (!on && m_StatesUsed)
             {
                 Dependency.Complete();
                 m_States.Clear();
+                m_StatesUsed = false;
             }
+            if (on) m_StatesUsed = true;
             var slice = new UpdateFrame(frame % 16);
             m_HumanQuery.ResetFilter();
             m_HumanQuery.SetSharedComponentFilter(slice);
@@ -131,6 +148,7 @@ namespace JunctionRules.Systems
                 m_HumanEntityData = GetComponentLookup<Human>(true),
                 m_GeometryData = GetComponentLookup<ObjectGeometryData>(true),
                 m_CarData = GetComponentLookup<Car>(true),
+                m_VehicleData = GetComponentLookup<Vehicle>(true),
                 m_PrefabCarData = GetComponentLookup<CarData>(true),
                 m_ControllerData = GetComponentLookup<Controller>(true),
                 m_MovingData = GetComponentLookup<Moving>(true),
@@ -169,49 +187,23 @@ namespace JunctionRules.Systems
             if (AccessClearCounts.Any(d)) Mod.log.Info(AccessClearCounts.Format(d, s_RuleOn) + " in the last " + (kLogEvery / 60u) + " s");
         }
 
-        /// <summary>The access overlaps of one pavement lane: spans (curve deltas) and up to two car lanes each (way in + way out).</summary>
+        /// <summary>The access overlaps of one pavement lane, merged into spans (curve deltas). The car lanes of a span are read
+        /// again from the overlap buffer (every lane over the span, review F8), so none are kept here.</summary>
         private struct Accesses
         {
             public AccessClear.Spans Spans;
-            public Entity A0, B0, A1, B1, A2, B2, A3, B3;
-            public float SA0, SB0, SA1, SB1, SA2, SB2, SA3, SB3;
-
-            public void Lanes(int i, out Entity a, out float sa, out Entity b, out float sb)
-            {
-                switch (i)
-                {
-                    case 0: a = A0; sa = SA0; b = B0; sb = SB0; break;
-                    case 1: a = A1; sa = SA1; b = B1; sb = SB1; break;
-                    case 2: a = A2; sa = SA2; b = B2; sb = SB2; break;
-                    default: a = A3; sa = SA3; b = B3; sb = SB3; break;
-                }
-            }
-
-            private void Set(int i, bool second, Entity lane, float start)
-            {
-                switch (i)
-                {
-                    case 0: if (second) { B0 = lane; SB0 = start; } else { A0 = lane; SA0 = start; } break;
-                    case 1: if (second) { B1 = lane; SB1 = start; } else { A1 = lane; SA1 = start; } break;
-                    case 2: if (second) { B2 = lane; SB2 = start; } else { A2 = lane; SA2 = start; } break;
-                    default: if (second) { B3 = lane; SB3 = start; } else { A3 = lane; SA3 = start; } break;
-                }
-            }
 
             /// <summary>Adds one access overlap; an overlap that meets an existing span widens it (the same access, other direction).</summary>
-            public void Add(float lo, float hi, Entity lane, float otherStart)
+            public void Add(float lo, float hi)
             {
                 for (int i = 0; i < Spans.Count; i++)
                 {
                     float l = Spans.Lo(i), h = Spans.Hi(i);
                     if (lo > h || hi < l) continue;
                     Widen(i, math.min(lo, l), math.max(hi, h));
-                    Lanes(i, out Entity a, out _, out Entity b, out _);
-                    if (b == Entity.Null && a != lane) Set(i, true, lane, otherStart);
                     return;
                 }
-                int n = Spans.Count;
-                if (Spans.Add(lo, hi)) Set(n, false, lane, otherStart);
+                Spans.Add(lo, hi);
             }
 
             private void Widen(int i, float lo, float hi)
@@ -249,6 +241,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<Human> m_HumanEntityData;
             [ReadOnly] public ComponentLookup<ObjectGeometryData> m_GeometryData;
             [ReadOnly] public ComponentLookup<Car> m_CarData;
+            [ReadOnly] public ComponentLookup<Vehicle> m_VehicleData;
             [ReadOnly] public ComponentLookup<CarData> m_PrefabCarData;
             [ReadOnly] public ComponentLookup<Controller> m_ControllerData;
             [ReadOnly] public ComponentLookup<Moving> m_MovingData;
@@ -289,7 +282,7 @@ namespace JunctionRules.Systems
                     if (!ReadAccesses(ov, out Accesses acc)) continue;
                     if (!m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) || !(curve.m_Length > 0.01f)) continue;
                     Add(AccessClearCounts.PeopleOnAccessLanes, 1);
-                    if (Person(entities[i], ref lane, navs, blockers, i, transforms[i], prefabs[i], acc, curve)) lanes[i] = lane;
+                    if (Person(entities[i], ref lane, navs, blockers, i, transforms[i], prefabs[i], acc, ov, curve)) lanes[i] = lane;
                 }
             }
 
@@ -300,22 +293,40 @@ namespace JunctionRules.Systems
                 acc = default;
                 for (int j = 0; j < ov.Length; j++)
                 {
-                    LaneOverlap o = ov[j];
-                    bool roadOrTrack = (o.m_Flags & (OverlapFlags.Road | OverlapFlags.Track)) != 0;
-                    bool merge = (o.m_Flags & (OverlapFlags.MergeStart | OverlapFlags.MergeEnd | OverlapFlags.MergeMiddleStart | OverlapFlags.MergeMiddleEnd)) != 0;
-                    if (!roadOrTrack || merge) continue;
-                    bool isCar = m_CarLaneData.TryGetComponent(o.m_Other, out Game.Net.CarLane cl);
-                    if (!AccessClear.AccessOverlap(roadOrTrack, merge, isCar, (uint)cl.m_Flags)) continue;
-                    float lo = math.min((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f), hi = math.max((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
-                    float os = math.min((float)o.m_OtherStart, o.m_OtherEnd) * (1f / 255f);
-                    acc.Add(lo, hi, o.m_Other, os);
+                    if (!IsAccess(ov[j], out float lo, out float hi, out _)) continue;
+                    acc.Add(lo, hi);
                 }
                 return acc.Spans.Count > 0;
             }
 
+            /// <summary>One overlap is a building access (road crossing of a SideConnection car lane): its range on this lane and the overlap start on the car lane (curve deltas).</summary>
+            private bool IsAccess(LaneOverlap o, out float lo, out float hi, out float otherStart)
+            {
+                lo = hi = otherStart = 0f;
+                bool roadOrTrack = (o.m_Flags & (OverlapFlags.Road | OverlapFlags.Track)) != 0;
+                bool merge = (o.m_Flags & (OverlapFlags.MergeStart | OverlapFlags.MergeEnd | OverlapFlags.MergeMiddleStart | OverlapFlags.MergeMiddleEnd)) != 0;
+                if (!roadOrTrack || merge) return false;
+                bool isCar = m_CarLaneData.TryGetComponent(o.m_Other, out Game.Net.CarLane cl);
+                if (!AccessClear.AccessOverlap(roadOrTrack, merge, isCar, (uint)cl.m_Flags)) return false;
+                lo = math.min((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
+                hi = math.max((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
+                otherStart = math.min((float)o.m_OtherStart, o.m_OtherEnd) * (1f / 255f);
+                return true;
+            }
+
+            /// <summary>Overlap k of the buffer is an access over span idx (curve deltas): the car lane and where the overlap starts on it.</summary>
+            private bool SpanLane(DynamicBuffer<LaneOverlap> ov, int k, in AccessClear.Spans spans, int idx, out Entity lane, out float otherStart)
+            {
+                lane = Entity.Null;
+                if (!IsAccess(ov[k], out float lo, out float hi, out otherStart)) return false;
+                if (lo > spans.Hi(idx) || hi < spans.Lo(idx)) return false;
+                lane = ov[k].m_Other;
+                return true;
+            }
+
             /// <summary>Counters, spot move, hold. Returns whether the lane was changed.</summary>
             private bool Person(Entity person, ref HumanCurrentLane lane, NativeArray<HumanNavigation> navs, NativeArray<Blocker> blockers, int i,
-                Game.Objects.Transform transform, PrefabRef prefab, Accesses acc, Curve curve)
+                Game.Objects.Transform transform, PrefabRef prefab, Accesses acc, DynamicBuffer<LaneOverlap> ov, Curve curve)
             {
                 float len = curve.m_Length;
                 MathUtils.Distance(curve.m_Bezier.xz, transform.m_Position.xz, out float tp);
@@ -326,7 +337,7 @@ namespace JunctionRules.Systems
                 if (onIdx >= 0 && speed < AccessClear.StandingSpeed)
                 {
                     Add(AccessClearCounts.PeopleStanding, 1);
-                    CountCarsHeld(person, acc, onIdx);
+                    CountCarsHeld(person, ov, acc.Spans, onIdx);
                 }
                 if (!m_RuleOn) return false;
 
@@ -376,20 +387,38 @@ namespace JunctionRules.Systems
                 int j = m.NextAhead(p, forward, AccessClear.EdgeTolerance);
                 if (j < 0) return changed;
                 float lo = m.Lo(j), hi = m.Hi(j);
-                if (!AccessClear.BeforeAccess(p, lo, hi, forward) || !AccessClear.TargetPast(x * len, lo, hi, forward)) return changed;
+                if (!AccessClear.BeforeAccess(p, lo, hi, forward)) return changed;
+                uint key = AccessClear.EdgeKey(lane.m_Lane.Index, lane.m_Lane.Version, j, forward);
+                Blocker b = blockers[i];
+                // F6: held by a standing vehicle (the game's crossing clamp): the people pass (PeoplePassSystem, registered and
+                // so run before this system) owns the person; B2 hands them over for the episode and never re-holds them
+                if (StandingVehicle(b))
+                {
+                    bool hasD = m_States.TryGetValue(person, out AccessClear.State ds);
+                    if (!hasD) ds = default;
+                    AccessClear.Defer(ref ds, key, m_Frame);
+                    m_States[person] = ds;
+                    return changed;
+                }
+                if (!AccessClear.TargetPast(x * len, lo, hi, forward))
+                {
+                    // F2: the game's own clamp holds them at the edge (not judged): keep their episode at this edge alive
+                    if (speed < AccessClear.StandingSpeed && m_States.TryGetValue(person, out AccessClear.State ts) && AccessClear.Touch(ref ts, key, m_Frame))
+                        m_States[person] = ts;
+                    return changed;
+                }
 
                 m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
                 m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
                 float radius = math.max(geometry.m_Bounds.max.z, (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f);
                 float clear = AccessClear.ClearTime(p, lo, hi, forward, hd.m_WalkSpeed);
                 m_HitCar = Entity.Null;
-                bool busy = Busy(acc, j, clear);
-                Blocker b = blockers[i];
+                bool busy = Busy(ov, acc.Spans, j, clear);
                 bool aheadStanding = AheadStanding(b, curve, out float ahead);
                 bool roomShort = AccessClear.RoomShort(forward, lo, hi, final, y * len, aheadStanding, ahead, radius);
 
                 bool has = m_States.TryGetValue(person, out AccessClear.State st);
-                bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), busy, roomShort, m_Frame, out AccessClear.Event ev);
+                bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, out AccessClear.Event ev);
                 m_States[person] = st;
                 if (ev == AccessClear.Event.HoldStart) Add(st.Kind == AccessClear.KindGiveWay ? AccessClearCounts.GiveWayHolds : AccessClearCounts.RoomHolds, 1);
                 if (ev == AccessClear.Event.MaxWait) Add(AccessClearCounts.MaxWaitReleases, 1);
@@ -425,6 +454,13 @@ namespace JunctionRules.Systems
                 return true;
             }
 
+            /// <summary>The game's crossing clamp this update: the blocker is a standing vehicle (PeoplePass.Standing; the people pass's hold).</summary>
+            private bool StandingVehicle(Blocker b)
+            {
+                if (b.m_Type != BlockerType.Crossing || b.m_Blocker == Entity.Null || !m_VehicleData.HasComponent(b.m_Blocker)) return false;
+                return PeoplePass.Standing(m_MovingData.TryGetComponent(b.m_Blocker, out Moving mv), math.lengthsq(mv.m_Velocity));
+            }
+
             /// <summary>The game's queue blocker this update: a standing person (Continuing) and its position along this lane (m).</summary>
             private bool AheadStanding(Blocker b, Curve curve, out float ahead)
             {
@@ -439,11 +475,17 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>Car-updates held by this person on the access: a car on its lanes, standing, whose blocker is the person.</summary>
-            private void CountCarsHeld(Entity person, Accesses acc, int idx)
+            private void CountCarsHeld(Entity person, DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx)
             {
-                acc.Lanes(idx, out Entity a, out _, out Entity bl, out _);
-                CountCarsHeldOn(person, a);
-                if (bl != Entity.Null) CountCarsHeldOn(person, bl);
+                for (int k = 0; k < ov.Length; k++)
+                    if (SpanLane(ov, k, spans, idx, out Entity lane, out _) && !SeenBefore(ov, k, lane)) CountCarsHeldOn(person, lane);
+            }
+
+            /// <summary>The same car lane already came earlier in the buffer (each lane read once).</summary>
+            private static bool SeenBefore(DynamicBuffer<LaneOverlap> ov, int k, Entity lane)
+            {
+                for (int q = 0; q < k; q++) if (ov[q].m_Other == lane) return true;
+                return false;
             }
 
             private void CountCarsHeldOn(Entity person, Entity carLane)
@@ -459,12 +501,14 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>Any car that could reach the access before the person is across + 1 s (Core AccessClear.CarBlocks).</summary>
-            private bool Busy(Accesses acc, int idx, float clear)
+            private bool Busy(DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx, float clear)
             {
                 m_CarsRead = 0;
-                acc.Lanes(idx, out Entity a, out float sa, out Entity b, out float sb);
-                if (LaneBusy(a, sa, clear)) return true;
-                if (b != Entity.Null && LaneBusy(b, sb, clear)) return true;
+                for (int k = 0; k < ov.Length; k++)
+                {
+                    if (!SpanLane(ov, k, spans, idx, out Entity lane, out float start) || SeenBefore(ov, k, lane)) continue;
+                    if (LaneBusy(lane, start, clear)) return true;
+                }
                 if (m_CarsRead > AccessClear.MaxCars)
                 {
                     Add(AccessClearCounts.CapHits, 1);

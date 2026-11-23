@@ -212,17 +212,30 @@ namespace JunctionRules.Core
         public const byte KindGiveWay = 1;
         public const byte KindRoom = 2;
 
-        /// <summary>Kept per person (frames are simulation frames).</summary>
+        /// <summary>
+        /// Kept per person (frames are simulation frames). One hold episode = one person before one access edge
+        /// (<see cref="Key"/>): its start times survive hold-kind changes, cleared holds and stale gaps (the game's own clamp
+        /// holding the person at the edge, so B2 does not judge them), so the total wait is bounded per person, not per hold
+        /// (review JR-T-047 F2).
+        /// </summary>
         public struct State
         {
+            /// <summary>The access edge the episode belongs to (the caller's key, never 0); another key starts a new episode.</summary>
+            public uint Key;
+            /// <summary>First hold of the episode (any kind): the overall cap <see cref="RoomMaxWaitSeconds"/> counts from here.</summary>
             public uint Start;
+            /// <summary>First give-way judgement of the episode: <see cref="MaxWaitSeconds"/> counts from here.</summary>
+            public uint GiveWayStart;
             public uint Last;
             public uint CommitUntil;
             public byte Kind;
             public byte Clear;
+            /// <summary>Max wait ran out, or the person was handed to the game's clamp + people pass (<see cref="Defer"/>): no B2 hold for the rest of the episode.</summary>
             public byte Released;
             public byte Committed;
-            /// <summary>The queue flip was used (kept across a stale reset: once per person while the state lives).</summary>
+            public byte Episode;
+            public byte GiveWayStarted;
+            /// <summary>The queue flip was used (kept across a stale reset and a new episode: once per person while the state lives).</summary>
             public byte Flipped;
         }
 
@@ -230,7 +243,7 @@ namespace JunctionRules.Core
         public enum Event
         {
             None = 0,
-            /// <summary>A hold started (one per episode).</summary>
+            /// <summary>A hold episode started (one per person and access edge).</summary>
             HoldStart = 1,
             /// <summary>The max wait ran out: the game's behaviour until the person has passed.</summary>
             MaxWait = 2,
@@ -238,50 +251,70 @@ namespace JunctionRules.Core
             Cleared = 3,
         }
 
-        /// <summary>A state not judged for this many frames starts over (the person passed, left, or the game clamps them).</summary>
+        /// <summary>A state not judged for this many frames is stale: hold streak and commit start over (the episode start does not, at the same key).</summary>
         public const uint StaleFrames = 64u;
 
+        /// <summary>A new episode for another access edge (or a fresh state); the queue flip mark is kept.</summary>
+        private static void NewEpisode(ref State s, uint key)
+        {
+            byte flipped = s.Flipped;
+            s = default;
+            s.Flipped = flipped;
+            s.Key = key;
+        }
+
+        /// <summary>Waited past a cap: overall <see cref="RoomMaxWaitSeconds"/> since the first hold, or <see cref="MaxWaitSeconds"/> since the first give-way while busy.</summary>
+        private static bool Expired(in State s, bool busy, uint frame)
+        {
+            if (unchecked(frame - s.Start) >= RoomMaxWaitSeconds * FramesPerSecond - 0.5f) return true;
+            return busy && s.GiveWayStarted != 0 && unchecked(frame - s.GiveWayStart) >= MaxWaitSeconds * FramesPerSecond - 0.5f;
+        }
+
         /// <summary>
-        /// One judgement of a person before an access: busy = a car does not leave the gap, roomShort = no room past it.
-        /// fresh = the kept state was judged within <see cref="StaleFrames"/>. Returns whether to hold now.
+        /// One judgement of a person before an access edge (key != 0, the same for the same lane, access and walking direction):
+        /// busy = a car does not leave the gap, roomShort = no room past it. fresh = the kept state was judged within
+        /// <see cref="StaleFrames"/>. Returns whether to hold now. The total time from the first hold to the last is at most
+        /// <see cref="RoomMaxWaitSeconds"/>, of it at most <see cref="MaxWaitSeconds"/> from the first give-way, per person and
+        /// access edge, whatever the kind changes or gaps in between.
         /// </summary>
-        public static bool Step(ref State s, bool fresh, bool busy, bool roomShort, uint frame, out Event ev)
+        public static bool Step(ref State s, bool fresh, uint key, bool busy, bool roomShort, uint frame, out Event ev)
         {
             ev = Event.None;
-            if (!fresh)
+            if (s.Key != key) NewEpisode(ref s, key);
+            else if (!fresh)
             {
-                byte flipped = s.Flipped;
-                s = default;
-                s.Flipped = flipped;
+                // same access edge, not judged for a while (the game's clamp held them at the edge): the episode goes on,
+                // only the hold streak and the commit start over
+                s.Kind = KindNone;
+                s.Clear = 0;
+                s.Committed = 0;
             }
             s.Last = frame;
             if (s.Released != 0) return false;
             bool want = busy || roomShort;
-            if (s.Kind == KindNone)
-            {
-                if (s.Committed != 0 && unchecked((int)(s.CommitUntil - frame)) > 0) return false;
-                s.Committed = 0;
-                if (!want) return false;
-                s.Kind = busy ? KindGiveWay : KindRoom;
-                s.Start = frame;
-                s.Clear = 0;
-                ev = Event.HoldStart;
-                return true;
-            }
             if (want)
             {
-                s.Kind = busy ? KindGiveWay : KindRoom;
-                uint waited = unchecked(frame - s.Start);
-                float limit = (busy ? MaxWaitSeconds : RoomMaxWaitSeconds) * FramesPerSecond;
-                if (waited >= limit - 0.5f)
+                if (s.Kind == KindNone && s.Committed != 0 && unchecked((int)(s.CommitUntil - frame)) > 0) return false;
+                s.Committed = 0;
+                bool first = s.Episode == 0;
+                if (first) { s.Episode = 1; s.Start = frame; }
+                if (busy && s.GiveWayStarted == 0) { s.GiveWayStarted = 1; s.GiveWayStart = frame; }
+                if (Expired(s, busy, frame))
                 {
                     s.Released = 1;
                     s.Kind = KindNone;
                     ev = Event.MaxWait;
                     return false;
                 }
+                s.Kind = busy ? KindGiveWay : KindRoom;
                 s.Clear = 0;
+                if (first) ev = Event.HoldStart;
                 return true;
+            }
+            if (s.Kind == KindNone)
+            {
+                if (s.Committed != 0 && unchecked((int)(s.CommitUntil - frame)) <= 0) s.Committed = 0;
+                return false;
             }
             if (++s.Clear >= ClearUpdates)
             {
@@ -293,6 +326,43 @@ namespace JunctionRules.Core
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// The person stands at the edge of this access while the game's own clamp holds them (target at the edge, not judged):
+        /// keeps a live episode of the same key fresh, so the sweep and the stale gap never restart its wait. Returns whether
+        /// the state changed (the caller writes it back).
+        /// </summary>
+        public static bool Touch(ref State s, uint key, uint frame)
+        {
+            if (s.Key != key || (s.Episode == 0 && s.Released == 0)) return false;
+            s.Last = frame;
+            return true;
+        }
+
+        /// <summary>
+        /// The person is held at this access by a standing vehicle (the game's crossing clamp; the people pass, PeoplePassSystem,
+        /// lets them through after its wait). B2 hands the person over for the rest of the episode (Released), so it never
+        /// re-holds a person the people pass has released (review JR-T-047 F6).
+        /// </summary>
+        public static void Defer(ref State s, uint key, uint frame)
+        {
+            if (s.Key != key) NewEpisode(ref s, key);
+            s.Released = 1;
+            s.Kind = KindNone;
+            s.Last = frame;
+        }
+
+        /// <summary>The episode key of one access edge: lane entity (index, version), the span index and the walking direction; never 0.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint EdgeKey(int laneIndex, int laneVersion, int span, bool forward)
+        {
+            unchecked
+            {
+                uint h = (uint)laneIndex * 0x9E3779B1u ^ (uint)laneVersion * 0x85EBCA77u ^ (uint)(span * 2 + (forward ? 1 : 0)) * 0xC2B2AE3Du;
+                h ^= h >> 15;
+                return h == 0u ? 1u : h;
+            }
         }
 
         /// <summary>Whether a kept state is fresh at <paramref name="frame"/>.</summary>
