@@ -283,32 +283,63 @@ namespace JunctionRules.Core
         /// point outwards on both sides, <paramref name="gap"/> apart; a place that would fall on or near an access jumps just
         /// past it (the queue skips the drive: a gap the width of the access + margins). Nearer the stop first; a tie goes to
         /// the person's side. A side ends at the lane end (never into the road, never off the pavement): then only the other
-        /// side. Returns false when no place within <see cref="MaxPlaces"/> is free on either side (the caller counts it).
+        /// side. A person standing INSIDE an access (fix 3, re-review F2) takes the free place nearest to THEM on the side of
+        /// the nearer edge (the shortest way off), unless that side has no free place (then the rule above). Returns false
+        /// when no place within <see cref="MaxPlaces"/> is free on either side (the caller counts it).
         /// </summary>
         public static bool WaitingPlace<T>(float stop, float person, in Spans spans, float laneLength, float margin, float gap, ref T taken, out float place)
             where T : struct, IPlaceTaken
         {
-            place = stop;
+            int inside = spans.IndexOn(person);
+            if (inside >= 0)
+            {
+                float lo = spans.Lo(inside), hi = spans.Hi(inside);
+                int side = person - lo <= hi - person ? -1 : 1;
+                if (SearchPlace(person, person, spans, laneLength, margin, gap, side, ref taken, out place)) return true;
+            }
+            return SearchPlace(stop, person, spans, laneLength, margin, gap, 0, ref taken, out place);
+        }
+
+        /// <summary>
+        /// The waiting place of a waiter held at the near edge of access [lo, hi] for longer than <see cref="WaiterEdgeSeconds"/>
+        /// (fix 3, re-review F5): the first free place on the person's OWN side of it (before the near edge in the walking
+        /// direction), nearest that edge; never on or across the access. False = no free place on that side (keep waiting).
+        /// </summary>
+        public static bool OwnSidePlace<T>(float lo, float hi, bool forward, float person, in Spans spans, float laneLength, float margin, float gap, ref T taken, out float place)
+            where T : struct, IPlaceTaken
+        {
+            float edge = forward ? lo : hi;
+            return SearchPlace(edge, person, spans, laneLength, margin, gap, forward ? -1 : 1, ref taken, out place);
+        }
+
+        /// <summary>
+        /// Places from <paramref name="origin"/> outwards (side 0 = both, -1 = down only, +1 = up only), <paramref name="gap"/>
+        /// apart, chained accesses jumped; the first free one, nearer the origin first, a tie to the person's side.
+        /// </summary>
+        private static bool SearchPlace<T>(float origin, float person, in Spans spans, float laneLength, float margin, float gap, int side, ref T taken, out float place)
+            where T : struct, IPlaceTaken
+        {
+            place = origin;
             float g = gap > 0.05f ? gap : 0.05f;
             float m = margin > 0f ? margin : 0f;
             float d, u;
-            if (IsPlace(stop, spans, laneLength, m))
+            if (IsPlace(origin, spans, laneLength, m))
             {
-                if (!taken.Taken(stop)) { place = stop; return true; }
-                d = OffDown(stop - g, spans, m);
-                u = OffUp(stop + g, spans, m);
+                if (!taken.Taken(origin)) { place = origin; return true; }
+                d = OffDown(origin - g, spans, m);
+                u = OffUp(origin + g, spans, m);
             }
             else
             {
-                d = OffDown(stop, spans, m);
-                u = OffUp(stop, spans, m);
+                d = OffDown(origin, spans, m);
+                u = OffUp(origin, spans, m);
             }
-            bool personLow = person <= stop;
+            bool personLow = person <= origin;
             for (int n = 0; n < MaxPlaces; n++)
             {
-                bool dOk = d >= 0f && d <= laneLength, uOk = u <= laneLength && u >= 0f;
+                bool dOk = side <= 0 && d >= 0f && d <= laneLength, uOk = side >= 0 && u <= laneLength && u >= 0f;
                 if (!dOk && !uOk) return false;
-                float dd = stop - d, du = u - stop;
+                float dd = origin - d, du = u - origin;
                 bool down = dOk && (!uOk || dd < du - PlaceEps || (dd <= du + PlaceEps && personLow));
                 float c;
                 if (down) { c = d; d = OffDown(d - g, spans, m); }
@@ -317,6 +348,46 @@ namespace JunctionRules.Core
             }
             return false;
         }
+
+        /// <summary>A waiter held at an access edge this long (s, from the first hold of the episode) gives up crossing and waits on their own side (fix 3, re-review F5).</summary>
+        public const float WaiterEdgeSeconds = 20f;
+
+        /// <summary>A waiter's hold episode at this edge has run <see cref="WaiterEdgeSeconds"/>: give them a place on their own side.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WaiterGivesUp(in State s, uint frame) =>
+            s.Episode != 0 && unchecked(frame - s.Start) >= WaiterEdgeSeconds * FramesPerSecond - 0.5f;
+
+        /// <summary>Most group followers a leader reserves room for (a family; more are not reserved).</summary>
+        public const int MaxGroup = 8;
+
+        /// <summary>
+        /// The queue reach of a group leader's place (fix 3, re-review F1): group followers (GroupMember) are never placed by B2,
+        /// they follow their leader's spot (HumanNavigationSystem group job: a follower's path ends at the leader's lane and
+        /// target), so the leader's place reserves room for them: half a place gap more on each side per follower (one place
+        /// per follower, split over both sides).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GroupReach(float reach, int followers, float gap)
+        {
+            int n = followers < 0 ? 0 : followers > MaxGroup ? MaxGroup : followers;
+            return (reach > 0f ? reach : 0f) + n * 0.5f * (gap > 0f ? gap : 0f);
+        }
+
+        /// <summary>
+        /// Counts a waiter with no free waiting place once per person (fix 3, re-review F6): true the first time. Keeps the
+        /// state alive for the sweep (<see cref="State.Seen"/>).
+        /// </summary>
+        public static bool FirstNoPlace(ref State s, uint frame)
+        {
+            s.Seen = frame;
+            if (s.NoPlaceCounted != 0) return false;
+            s.NoPlaceCounted = 1;
+            return true;
+        }
+
+        /// <summary>A kept state not judged (<see cref="State.Last"/>) nor seen (<see cref="State.Seen"/>) for more than <paramref name="frames"/>: the sweep drops it.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Stale(in State s, uint frame, uint frames) => unchecked(frame - s.Last) > frames && unchecked(frame - s.Seen) > frames;
 
         // ---- per-person hold state ----
 
@@ -347,6 +418,10 @@ namespace JunctionRules.Core
             public byte Committed;
             public byte Episode;
             public byte GiveWayStarted;
+            /// <summary>The "no waiting place" counter has counted this person (once per person, F6); kept across episodes.</summary>
+            public byte NoPlaceCounted;
+            /// <summary>Last frame the person was seen without a waiting place (keeps the state alive for the sweep).</summary>
+            public uint Seen;
         }
 
         /// <summary>What happened in one judgement (for the counters).</summary>
@@ -367,8 +442,12 @@ namespace JunctionRules.Core
         /// <summary>A new episode for another access edge (or a fresh state).</summary>
         private static void NewEpisode(ref State s, uint key)
         {
+            byte np = s.NoPlaceCounted;
+            uint seen = s.Seen;
             s = default;
             s.Key = key;
+            s.NoPlaceCounted = np;
+            s.Seen = seen;
         }
 
         /// <summary>Waited past a cap: overall <see cref="RoomMaxWaitSeconds"/> since the first hold, or <see cref="MaxWaitSeconds"/> since the first give-way while busy.</summary>
@@ -562,9 +641,13 @@ namespace JunctionRules.Core
         public const int OverlapReads = 9;
         /// <summary>Car cap hits (more than MaxCars read: the person waits).</summary>
         public const int CapHits = 10;
-        /// <summary>Person-updates of a waiting person with no free waiting place on either side of the lane (<see cref="AccessClear.WaitingPlace"/> false).</summary>
+        /// <summary>Waiting persons with no free waiting place on either side of the lane (<see cref="AccessClear.WaitingPlace"/> false), once per person (F6).</summary>
         public const int NoPlace = 11;
-        public const int Count = 12;
+        /// <summary>Place-check cap hits (person-updates): the other-waiter list was full or the lane had more people than read, so a place may look free (F3).</summary>
+        public const int PlaceCapHits = 12;
+        /// <summary>Waiters held at an access edge for <see cref="AccessClear.WaiterEdgeSeconds"/> who got a place on their own side instead (F5).</summary>
+        public const int OwnSidePlaces = 13;
+        public const int Count = 14;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -583,7 +666,9 @@ namespace JunctionRules.Core
                 + ", spots moved " + d[SpotsMoved].ToString(ci) + " (stop waiters " + d[StopSpotsMoved].ToString(ci) + ")"
                 + ", no waiting place " + d[NoPlace].ToString(ci)
                 + ", scanned " + d[PeopleOnAccessLanes].ToString(ci) + "/" + d[OverlapReads].ToString(ci)
+                + (d[OwnSidePlaces] > 0 ? ", own-side places " + d[OwnSidePlaces].ToString(ci) : "")
                 + (d[CapHits] > 0 ? ", car cap hits " + d[CapHits].ToString(ci) : "")
+                + (d[PlaceCapHits] > 0 ? ", place cap hits " + d[PlaceCapHits].ToString(ci) : "")
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 
@@ -592,7 +677,7 @@ namespace JunctionRules.Core
         {
             if (d == null || d.Length < Count) return false;
             for (int i = 0; i < PeopleOnAccessLanes; i++) if (d[i] != 0) return true;
-            return d[NoPlace] != 0;
+            return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0;
         }
     }
 }
