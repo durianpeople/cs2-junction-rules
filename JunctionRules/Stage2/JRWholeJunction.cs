@@ -2048,8 +2048,9 @@ namespace JunctionRules.Stage2
                     }
                     float offset = ArrivalProjection.VirtualOffset(remaining, bd, speed, m_OvDelta, otherLength);
                     if (offset < 0f || !ArrivalProjection.FeedingCarBlocks(offset, num10, otherPriority, num6)) continue;
-                    // JR-T-045 (ruling 6): a feeding car is always a projection: read only when the driver sees it (Core SightView)
-                    if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e)) continue;
+                    // JR-T-045 (ruling 6): a feeding car is always a projection: read only when the driver sees it (Core SightView);
+                    // JR-T-049 (F4): within the module's near band (10 m from its front to the conflict) always read
+                    if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e, GiveWaySight.FeedingGap(remaining, geometries.TryGetComponent(pr.m_Prefab, out ObjectGeometryData gwGeometry) ? gwGeometry.m_Bounds.max.z : 0f, num10, otherLength))) continue;
                     if (Counting) m_FeedingLaneHit = true;
                     return MathUtils.Clamp(Apply(StretchState.ForPrediction(m_OvPhase), float.MaxValue, car, safeTimeStep, speedRange), speedRange);
                 }
@@ -2188,6 +2189,7 @@ namespace JunctionRules.Stage2
             if (m_FeedFollowerSkips != 0) Add(counters, Stage2Counters.FeedingFollowerSkips, m_FeedFollowerSkips);
             if (m_FeedMemoSkips != 0) Add(counters, Stage2Counters.FeedingMemoSkips, m_FeedMemoSkips);
             if (m_FeedCapHits != 0) Add(counters, Stage2Counters.FeedingCapHits, m_FeedCapHits);
+            if (SightBudgetHits != 0) Add(counters, Stage2Counters.SightBudgetHits, SightBudgetHits);   // JR-T-049 (review F1)
             if (m_TurnOverrides != 0) Add(counters, Stage2Counters.TurnOverrides, m_TurnOverrides);
             if (m_TurnDiscounts != 0) Add(counters, Stage2Counters.TurnReservationDiscounts, m_TurnDiscounts);
             if (m_RefusedTimer || m_RefusedStanding || m_RefusedCyclist)

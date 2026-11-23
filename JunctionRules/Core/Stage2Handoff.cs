@@ -288,7 +288,9 @@ namespace JunctionRules.Core
         public const int AccessPeopleStanding = FeedingScans + 79;
         /// <summary>JR-T-033 (B1): car-steps in which a car stood held (below the creep) by a person on the pavement at a building access.</summary>
         public const int AccessCarsHeld = FeedingScans + 80;
-        public const int Count = FeedingScans + 81;
+        /// <summary>JR-T-049 (review F1): sight lines (box points and targets, give-way targets) whose moving-vehicle walk ran out of the car-update's budget.</summary>
+        public const int SightBudgetHits = FeedingScans + 81;
+        public const int Count = FeedingScans + 82;
 
         /// <summary>Speed (m/s) under which a car counts as standing.</summary>
         public const float StandingSpeed = 0.5f;
@@ -480,6 +482,8 @@ namespace JunctionRules.Core
                    // 0.4.11 (G22): the owner's same-exit-lane exception.
                    (boxMask >= 2 ? "; entered a box under the same-exit-lane exception " + deltas[BoxSameExitEntries].ToString(ci)
                        + " (standing in a box under it " + deltas[BoxSameExitStanding].ToString(ci) + "; admitted with a tail on a zebra " + deltas[BoxSameExitZebraTail].ToString(ci) + ")" : "") +
+                   // JR-T-049 (review F1): the sight module's moving-vehicle walk ran out of its per-car budget (box points held, targets read)
+                   (lookPastMask >= 2 || deltas[SightBudgetHits] > 0 ? "; sight lines cut short by the moving-vehicle budget " + deltas[SightBudgetHits].ToString(ci) : "") +
                    "; " + points;
         }
     }

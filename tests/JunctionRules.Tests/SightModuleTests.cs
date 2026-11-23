@@ -18,16 +18,21 @@ namespace JunctionRules.Tests
             public int[] Index;
             public bool[] Large;
             public int Queries, Visited;
+            /// <summary>JR-T-049: the job's budget as in JRSight.MovingSight: most blocking-class items tested (0 = no limit), and the cuts.</summary>
+            public int Budget, Tested, Cuts;
 
             public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
-                out int occluderIndex, out int occluderVersion)
+                out int occluderIndex, out int occluderVersion, out bool cut)
             {
-                occluderIndex = 0; occluderVersion = 0;
+                occluderIndex = 0; occluderVersion = 0; cut = false;
                 Queries++;
+                if (Budget > 0 && Tested >= Budget) { Cuts++; cut = true; return false; }
                 for (int k = 0; Boxes != null && k < Boxes.Length; k++)
                 {
                     Visited++;
                     if (!allBlock && !Large[k]) continue;
+                    if (Budget > 0 && Tested >= Budget) { Cuts++; cut = true; return false; }
+                    Tested++;
                     if (SightView.SameVehicle(Index[k], 1, selfIndex, selfVersion) || SightView.SameVehicle(Index[k], 1, targetIndex, targetVersion)) continue;
                     VehicleBox b = Boxes[k];
                     if (SightLine.SightBlocked(ax, az, bx, bz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
@@ -192,10 +197,10 @@ namespace JunctionRules.Tests
         private static bool ExitWaits(ref SightView v, ref ListMoving m, VehicleBox target, int index, float gap, bool occupies, float speed, float delta)
         {
             float braking = speed * speed / 10f;
-            if (GiveWaySight.ExitAsks(occupies, gap, ExitGiveWay.PresentMetres))
+            if (GiveWaySight.ExitAsks(occupies))
             {
                 var nb = new BoxLines();
-                if (!v.Sees(ref nb, ref m, target, index, 1)) return false;
+                if (!GiveWaySight.Reads(ref v, ref nb, ref m, target, index, 1, gap)) return false;
             }
             return ExitGiveWay.VehicleBlocks(gap, occupies, speed, braking, delta);
         }
@@ -255,14 +260,14 @@ namespace JunctionRules.Tests
             string wj = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRWholeJunction.cs"));
             string it = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Vanilla", "JRCarLaneSpeedIterator.cs"));
             string js = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRSight.cs"));
-            int egFilter = eg.IndexOf("if (GiveWaySight.ExitAsks(front > cStart && rear < cEnd, gap, ExitGiveWay.PresentMetres) && !GiveWaySees(reads.m_Self, e, e)) continue;", StringComparison.Ordinal);
+            int egFilter = eg.IndexOf("if (GiveWaySight.ExitAsks(front > cStart && rear < cEnd) && !GiveWaySees(reads.m_Self, e, e, gap)) continue;", StringComparison.Ordinal);
             int egBudget = eg.IndexOf("if (++budget.m_Vehicles > ExitGiveWay.MaxVehiclesPerScan)", StringComparison.Ordinal);
             Check(egFilter > 0 && egBudget > egFilter, "exits: one sight question per target not physically present, before the budget count (item 10)");
             int fSignal = wj.IndexOf("if (FeedingSignal.Skips(true, signal, signalFlags, otherPriority", StringComparison.Ordinal);
-            int fFilter = wj.IndexOf("if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e)) continue;", StringComparison.Ordinal);
+            int fFilter = wj.IndexOf("if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e, GiveWaySight.FeedingGap(remaining, ", StringComparison.Ordinal);
             Check(fSignal > 0 && fFilter > fSignal, "feeding lanes: the sight question after the priority and signal facts");
             Check(it.Contains("if (jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected,")
-                && it.Contains("&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity)) continue;"),
+                && it.Contains("&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)))) continue;"),
                 "conflicting lanes (S2-10): only a car counted by its projection is asked; trains and crossing lanes never");
             Check(js.Contains("if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);") && js.Contains("if (!m_GwSight.HasEye) return true;")
                 && !js.Contains("LaneSignal") && !js.Contains("m_Signal"),
@@ -275,7 +280,8 @@ namespace JunctionRules.Tests
                 "settings (item 13): A1 \"Driver's sight distance\" and A3 \"What blocks the view\" in the Driving group, always enabled (property names kept)");
             Check(GiveWaySight.ConflictAsks(true, true, false, false) && !GiveWaySight.ConflictAsks(false, true, false, false)
                 && !GiveWaySight.ConflictAsks(true, true, true, false) && !GiveWaySight.ConflictAsks(true, true, false, true)
-                && !GiveWaySight.ExitAsks(true, 50f, 10f) && !GiveWaySight.ExitAsks(false, 10f, 10f) && GiveWaySight.ExitAsks(false, 10.01f, 10f),
+                && !GiveWaySight.ExitAsks(true) && GiveWaySight.ExitAsks(false)
+                && GiveWaySight.Near(10f) && GiveWaySight.Near(-3f) && GiveWaySight.Near(float.NaN) && !GiveWaySight.Near(10.01f) && GiveWaySight.NearMetres == ExitGiveWay.PresentMetres,
                 "item 8: physical presence never asked (raw position counts, occupies, within 10 m); trains / crossing lanes never asked");
         }
 

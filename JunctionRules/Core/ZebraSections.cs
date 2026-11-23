@@ -717,9 +717,10 @@ namespace JunctionRules.Core
         /// JR-T-042: the next point of the car's path past the window start (<paramref name="s"/> path metres, in path order, at
         /// <paramref name="x"/> / <paramref name="z"/>), fed by the caller while <see cref="CapsPending"/>. For every capped vehicle
         /// whose front lies before it: hidden from the eye = the vehicle's view ends at the last point seen (its front when none)
-        /// and it is judged standing there; seen = the view reaches on. Beyond the sight nothing. JR-T-045: hidden = the capped
-        /// vehicles' own footprints (held with each cap, outside the kept cap), else the sight module's point test (kept
-        /// footprints, every blocking vehicle around: <paramref name="moving"/>, then one building line test: <paramref name="buildings"/>).
+        /// and it is judged standing there; seen = the view reaches on. Beyond the sight nothing. JR-T-045 / JR-T-049: hidden = the
+        /// sight module's point test: the capped vehicles' own footprints (held with each cap, outside the kept cap, passed as
+        /// its extra footprints), kept footprints, every blocking vehicle around (<paramref name="moving"/>; a walk cut short by
+        /// the budget = hidden), then one building line test (<paramref name="buildings"/>).
         /// </summary>
         public void PathPoint<TB, TM>(ref TB buildings, ref TM moving, float s, float x, float z) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
@@ -728,19 +729,11 @@ namespace JunctionRules.Core
             for (int k = 0; k < m_Caps.Count && !any; k++) { CapRecord c = m_Caps.Get(k); any = !c.Resolved && s > c.Front; }
             if (!any) return;
             CapPoints++;
-            bool hidden = false;
-            float ex = Sight.EyeX, ez = Sight.EyeZ;
-            for (int k = 0; k < m_Caps.Count && !hidden; k++)
-            {
-                CapRecord c = m_Caps.Get(k);
-                hidden = OwnHides(c.Own, ex, ez, x, z) || OwnHides(c.Own2, ex, ez, x, z);
-            }
-            if (!hidden)
-            {
-                int before = Sight.BuildingTests;
-                hidden = Sight.PointLook(ref buildings, ref moving, x, z, default) != SightView.Seen;
-                CapBuildingTests += Sight.BuildingTests - before;
-            }
+            // JR-T-049 (review F3): the capped vehicles' own footprints go to the module as its extra footprints (no occlusion
+            // code here); review F1: a point whose moving walk ran out of budget is hidden (the credit ends there)
+            int before = Sight.BuildingTests;
+            bool hidden = Sight.PointLook(ref buildings, ref moving, x, z, ref m_Caps) != SightView.Seen;
+            CapBuildingTests += Sight.BuildingTests - before;
             for (int k = 0; k < m_Caps.Count && !Blocked; k++)
             {
                 CapRecord c = m_Caps.Get(k);
@@ -756,9 +749,6 @@ namespace JunctionRules.Core
             NoMovingSight none = default;
             PathPoint(ref buildings, ref none, s, x, z);
         }
-
-        private static bool OwnHides(in VehicleBox b, float ex, float ez, float x, float z)
-            => b.Valid && SightLine.SightBlocked(ex, ez, x, z, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ);
 
         /// <summary>JR-T-042 (tests / probe): capped vehicles whose view end was found (judged) so far.</summary>
         public readonly int CapsJudged
@@ -1429,9 +1419,20 @@ namespace JunctionRules.Core
         public VehicleBox Own, Own2;
     }
 
-    /// <summary>JR-T-042: up to <see cref="RoomScan.MaxCaps"/> capped vehicles (fixed fields, no allocation).</summary>
-    public struct CapSet
+    /// <summary>
+    /// JR-T-042: up to <see cref="RoomScan.MaxCaps"/> capped vehicles (fixed fields, no allocation). JR-T-049 (review F3): also
+    /// the extra footprints of the sight module's point test (each cap's Own then Own2; Core SightView.PointLook).
+    /// </summary>
+    public struct CapSet : IFootprints
     {
+        public readonly int FootprintCount => 2 * Count;
+
+        public readonly VehicleBox Footprint(int k)
+        {
+            CapRecord c = Get(k >> 1);
+            return (k & 1) == 0 ? c.Own : c.Own2;
+        }
+
         private CapRecord m_C0, m_C1, m_C2, m_C3, m_C4, m_C5, m_C6, m_C7;
         public int Count;
 

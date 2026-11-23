@@ -29,23 +29,37 @@ namespace JunctionRules.Stage2
     ///   tree (m_MovingObjectSearchTree, read-only, the reader dependency stock already registers) along the sight line: cars
     ///   (PrefabRef -> CarData) of the blocking class (A3: SizeClass Large, or every car), named by their controller (an artic's
     ///   elements are one vehicle; the eye's own and the target's own never block), footprint = bounds at the Transform. Trams
-    ///   and trains have no CarData: no shadow (as 1.6.0). Bounded: at most <see cref="MovingItemBudget"/> tree items visited per
-    ///   car-update; over budget = the line counts as clear (the car then waits as before: the cautious side).
+    ///   and trains have no CarData: no shadow (as 1.6.0). Bounded: at most <see cref="MovingItemBudget"/> vehicles of the blocking
+    ///   class tested per car-update (JR-T-049: items the class filter drops do not count) and at most
+    ///   <see cref="MovingVisitCeiling"/> tree items visited in all (the cost bound). A walk cut short without a hit is reported
+    ///   to the module, which errs to the cautious side (JR-T-049, review F1): a target's line reads clear (the car waits as
+    ///   before), a box cap point reads hidden (no carry-on credit past it). The cuts are counted (m_SightBudgetHits: the timing
+    ///   log's Stage2Counters.SightBudgetHits and the why-slowed "sightBudgetHits").
     /// Pointers to the job's fields (valid while its Execute runs; the job struct does not move), struct iterators, no
     /// allocations: Burst-safe. Set by block S2-26 for every car the copy drives (SetSight).
     /// </summary>
     public partial struct JRWholeJunction
     {
-        /// <summary>JR-T-045: most moving-tree items visited per car-update (cells pruned along the line first; profile in the digest).</summary>
+        /// <summary>
+        /// JR-T-045: most moving-tree items tested per car-update (cells pruned along the line first; profile in the digest).
+        /// JR-T-049 (review F1): only vehicles of the blocking class (A3) count.
+        /// </summary>
         public const int MovingItemBudget = 2048;
+        /// <summary>JR-T-049: most moving-tree items visited per car-update of any class (the cost bound once the class filter no longer counts).</summary>
+        public const int MovingVisitCeiling = 8 * MovingItemBudget;
 
         private unsafe NativeQuadTree<Entity, QuadTreeBoundsXZ>* m_SightMovingTree;
         private unsafe ComponentLookup<PrefabRef>* m_SightPrefabRefs;
         private unsafe ComponentLookup<ObjectGeometryData>* m_SightGeometries;
         private unsafe ComponentLookup<CarData>* m_SightCars;
         private unsafe ComponentLookup<Controller>* m_SightControllers;
-        /// <summary>JR-T-045: moving-tree items visited this car-update (the budget), and the times the budget ran out.</summary>
-        private int m_SightItems, m_SightBudgetHits;
+        /// <summary>
+        /// JR-T-045 / JR-T-049: blocking-class items tested this car-update (the budget), every item visited (the ceiling), and
+        /// the lines whose walk was cut short without a hit (review F1: surfaced in the timing log and why slowed).
+        /// </summary>
+        private int m_SightItems, m_SightVisits, m_SightBudgetHits;
+        /// <summary>JR-T-049 (review F1): lines of this car-update whose moving-vehicle walk ran out of budget (timing log, why slowed).</summary>
+        public int SightBudgetHits => m_SightBudgetHits;
 
         /// <summary>
         /// JR-T-022d / JR-T-045 (block S2-26, every car the copy drives): the navigation job's static and moving object search
@@ -154,26 +168,31 @@ namespace JunctionRules.Stage2
             public ComponentLookup<ObjectGeometryData>* Geometries;
             public ComponentLookup<CarData>* Cars;
             public ComponentLookup<Controller>* Controllers;
-            /// <summary>The car-update's item counter and budget hits (pointers to the JR struct's fields).</summary>
-            public int* Items, BudgetHits;
+            /// <summary>The car-update's counters (pointers to the JR struct's fields): class items tested, items visited, cut lines.</summary>
+            public int* Items, Visits, BudgetHits;
 
-            public bool Valid => Tree != null && Transforms != null && PrefabRefs != null && Geometries != null && Cars != null && Controllers != null && Items != null;
+            public bool Valid => Tree != null && Transforms != null && PrefabRefs != null && Geometries != null && Cars != null && Controllers != null
+                && Items != null && Visits != null && BudgetHits != null;
+
+            /// <summary>JR-T-049: the car-update's budget is spent (class items or the visit ceiling).</summary>
+            public bool Spent => *Items >= MovingItemBudget || *Visits >= MovingVisitCeiling;
 
             public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
-                out int occluderIndex, out int occluderVersion)
+                out int occluderIndex, out int occluderVersion, out bool cut)
             {
-                occluderIndex = 0; occluderVersion = 0;
+                occluderIndex = 0; occluderVersion = 0; cut = false;
                 if (!Valid) return false;
-                if (*Items >= MovingItemBudget) { (*BudgetHits)++; return false; }
+                if (Spent) { (*BudgetHits)++; cut = true; return false; }
                 float2 a = new float2(ax, az), b = new float2(bx, bz);
                 var it = new MovingOnLine
                 {
                     A = a, B = b, Box = new Bounds2(math.min(a, b), math.max(a, b)),
                     SelfIndex = selfIndex, SelfVersion = selfVersion, TargetIndex = targetIndex, TargetVersion = targetVersion, AllBlock = allBlock,
-                    Transforms = Transforms, PrefabRefs = PrefabRefs, Geometries = Geometries, Cars = Cars, Controllers = Controllers, Items = Items,
+                    Transforms = Transforms, PrefabRefs = PrefabRefs, Geometries = Geometries, Cars = Cars, Controllers = Controllers, Items = Items, Visits = Visits,
                 };
                 Tree->Iterate(ref it);
-                if (*Items >= MovingItemBudget && !it.Hit) (*BudgetHits)++;
+                // JR-T-049 (review F1): the walk stopped by the budget without a hit = not known to be clear (the module decides the side)
+                if (!it.Hit && Spent) { (*BudgetHits)++; cut = true; }
                 occluderIndex = it.OccIndex; occluderVersion = it.OccVersion;
                 return it.Hit;
             }
@@ -191,16 +210,19 @@ namespace JunctionRules.Stage2
             public ComponentLookup<ObjectGeometryData>* Geometries;
             public ComponentLookup<CarData>* Cars;
             public ComponentLookup<Controller>* Controllers;
-            public int* Items;
+            public int* Items, Visits;
 
-            public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && *Items < MovingItemBudget && SightOnLine(bounds, A, B, Box);
+            private bool Spent => *Items >= MovingItemBudget || *Visits >= MovingVisitCeiling;
+
+            public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && !Spent && SightOnLine(bounds, A, B, Box);
 
             public void Iterate(QuadTreeBoundsXZ bounds, Entity item)
             {
-                if (Hit || *Items >= MovingItemBudget || !SightOnLine(bounds, A, B, Box)) return;
-                (*Items)++;
+                if (Hit || Spent || !SightOnLine(bounds, A, B, Box)) return;
+                (*Visits)++;
                 if (!PrefabRefs->TryGetComponent(item, out PrefabRef pr) || !Cars->TryGetComponent(pr.m_Prefab, out CarData cd)) return;   // people, trams, trains: no shadow
                 if (!AllBlock && !RoomScan.BlocksView((int)cd.m_SizeClass)) return;
+                (*Items)++;   // JR-T-049 (review F1): only a vehicle of the blocking class counts against the budget
                 Entity who = Controllers->TryGetComponent(item, out Controller c) && c.m_Controller != Entity.Null ? c.m_Controller : item;
                 if (SightView.SameVehicle(who.Index, who.Version, SelfIndex, SelfVersion) || SightView.SameVehicle(who.Index, who.Version, TargetIndex, TargetVersion)) return;
                 if (!Transforms->TryGetComponent(item, out Transform tr) || !Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
@@ -235,6 +257,7 @@ namespace JunctionRules.Stage2
             world.Moving.Cars = m_SightCars;
             world.Moving.Controllers = m_SightControllers;
             world.Moving.Items = (int*)UnsafeUtility.AddressOf(ref m_SightItems);
+            world.Moving.Visits = (int*)UnsafeUtility.AddressOf(ref m_SightVisits);
             world.Moving.BudgetHits = (int*)UnsafeUtility.AddressOf(ref m_SightBudgetHits);
         }
 
@@ -278,10 +301,12 @@ namespace JunctionRules.Stage2
         /// object <paramref name="element"/>, named by its controller <paramref name="target"/>)? Asked only for a target that
         /// counts because of where it is PROJECTED to be (never for one physically at / in the conflict). True = read it (stock).
         /// The module is signal-blind; callers ask after their existing signal skips. No eye / no sight lookups: true.
+        /// JR-T-049 (main ruling F4): <paramref name="frontGap"/> = metres from the target's front to the conflict; within the
+        /// module's near band (Core GiveWaySight.NearMetres, 10 m) it is always read, never asked (Core GiveWaySight.Reads).
         /// </summary>
-        public unsafe bool GiveWaySees(Entity self, Entity element, Entity target)
+        public unsafe bool GiveWaySees(Entity self, Entity element, Entity target, float frontGap)
         {
-            if (!m_SightLookups) return true;
+            if (!m_SightLookups || GiveWaySight.Near(frontGap)) return true;
             if (!m_GwSightMade)
             {
                 m_GwSightMade = true;
@@ -294,14 +319,22 @@ namespace JunctionRules.Stage2
             if (!box.Valid) return true;
             SightWorld world = default;
             LookSight(ref world);
-            bool seen = m_GwSight.Sees(ref world.Buildings, ref world.Moving, box, target.Index, target.Version);
-            return seen;
+            return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, frontGap);
+        }
+
+        /// <summary>JR-T-049 (F4): a vehicle's front bound (ObjectGeometryData max z; 0 = not known) for the give-way front gap.</summary>
+        public unsafe float FrontBound(Entity element)
+        {
+            if (!m_SightLookups || !m_SightPrefabRefs->TryGetComponent(element, out PrefabRef pr) || !m_SightGeometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return 0f;
+            return g.m_Bounds.max.z;
         }
 
         /// <summary>JR-T-045: the why-slowed give-way note for the tracked car (totals of this car-update; idempotent).</summary>
         public void WhyGiveWay(ref WhyTrack t)
         {
-            if (!m_WhyOn || !m_GwSightMade) return;
+            if (!m_WhyOn) return;
+            t.SightBudgetHits = m_SightBudgetHits;   // JR-T-049 (review F1): box and give-way lines cut short by the budget
+            if (!m_GwSightMade) return;
             t.NoteGiveWay(m_GwSight.HiddenVehicleCount, m_GwSight.HiddenBuildingCount, m_GwSight.BeyondCount, WhyGiveWayOccluder);
         }
     }

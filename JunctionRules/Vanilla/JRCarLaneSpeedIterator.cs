@@ -1564,7 +1564,7 @@ public struct JRCarLaneSpeedIterator
 				curvePosition.y = m_JR.AfterProjection(jrInScope, jrY, curvePosition.y, flag2 ? (jrY < @float.w) : (jrY > @float.z), flag2, flag2 ? (@float.w - num3) : (@float.z + num3));
 				bool jrProjected = curvePosition.y != jrY && (flag2 ? (jrY >= @float.w - num3) : (jrY <= @float.z + num3));
 				if (jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected, flag2 ? (curvePosition.y < @float.w - num3) : (curvePosition.y > @float.z + num3), m_TrainData.HasComponent(laneObject.m_LaneObject), m_PedestrianLaneData.HasComponent(m_Lane))
-					&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity)) continue;   // JR-T-045: a projected car the driver does not see is not waited for
+					&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)))) continue;   // JR-T-045: a projected car the driver does not see is not waited for; JR-T-049 (F4): within 10 m of the conflict always read
 				// JR-STAGE2 END
 				if (flag2)
 				{

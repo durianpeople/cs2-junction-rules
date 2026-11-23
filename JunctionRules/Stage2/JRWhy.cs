@@ -50,7 +50,7 @@ namespace JunctionRules.Stage2
             PtrStore s = default;
             s.p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(slot);
             WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType, t.HiddenVehicles, t.HiddenBuildings, t.Occluder,
-                t.GiveWayHiddenVehicles, t.GiveWayHiddenBuildings, t.GiveWayBeyond, t.GiveWayOccluder);   // JR-T-045
+                t.GiveWayHiddenVehicles, t.GiveWayHiddenBuildings, t.GiveWayBeyond, t.GiveWayOccluder, t.SightBudgetHits);   // JR-T-045; JR-T-049 budget cuts
         }
     }
 

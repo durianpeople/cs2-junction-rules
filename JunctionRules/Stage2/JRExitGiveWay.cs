@@ -1781,8 +1781,9 @@ namespace JunctionRules.Stage2
                 // Review F2: a vehicle standing before the conflict never blocks (VehicleBlocks), so it does not count either.
                 if (!ExitPaths.CountsAgainstBudget(rear, cEnd, gap, speed)) continue;
                 // JR-T-045 (rulings 6 / 10): a target not physically present that the driver does not see (beyond sight, behind a
-                // blocking vehicle or a building: Core SightView) is not waited for, and does not count against the budget
-                if (GiveWaySight.ExitAsks(front > cStart && rear < cEnd, gap, ExitGiveWay.PresentMetres) && !GiveWaySees(reads.m_Self, e, e)) continue;
+                // blocking vehicle or a building: Core SightView) is not waited for, and does not count against the budget;
+                // JR-T-049 (F4): the 10 m near band is the module's (GiveWaySees with the front gap)
+                if (GiveWaySight.ExitAsks(front > cStart && rear < cEnd) && !GiveWaySees(reads.m_Self, e, e, gap)) continue;
                 if (++budget.m_Vehicles > ExitGiveWay.MaxVehiclesPerScan)
                 {
                     budget.m_CapHit = budget.m_VehicleCap = true;

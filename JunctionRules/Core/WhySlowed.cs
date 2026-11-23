@@ -347,6 +347,9 @@ namespace JunctionRules.Core
         public int GiveWayHiddenVehicles, GiveWayHiddenBuildings, GiveWayBeyond;
         public long GiveWayOccluder;
 
+        /// <summary>JR-T-049 (review F1, information only): sight lines of this step whose moving-vehicle walk ran out of budget.</summary>
+        public int SightBudgetHits;
+
         /// <summary>JR-T-045: the give-way totals of this step so far (the car's one give-way view: set, never added; idempotent).</summary>
         public void NoteGiveWay(int byVehicle, int byBuilding, int beyond, long occluder)
         {
@@ -373,6 +376,7 @@ namespace JunctionRules.Core
             BeforeSteer = float.NaN;
             HiddenVehicles = 0; HiddenBuildings = 0; Occluder = 0;
             GiveWayHiddenVehicles = 0; GiveWayHiddenBuildings = 0; GiveWayBeyond = 0; GiveWayOccluder = 0;
+            SightBudgetHits = 0;
         }
 
         public void Bind(WhyRule rule, float limit, long blocker, long lane, float distance, float extra)
@@ -458,7 +462,9 @@ namespace JunctionRules.Core
         public const int Hidden = 12, Occluder = 13;
         /// <summary>JR-T-045: give-way targets not read (hidden by vehicle hi / by building lo), beyond sight, the first occluder (appended).</summary>
         public const int GiveWayHidden = 14, GiveWayBeyond = 15, GiveWayOccluder = 16;
-        public const int Length = 17;
+        /// <summary>JR-T-049 (review F1): sight lines cut short by the moving-vehicle budget (appended).</summary>
+        public const int SightBudgetHits = 17;
+        public const int Length = 18;
 
         /// <summary>NaN / out of range stored as this.</summary>
         public const int NaNFixed = int.MinValue;
@@ -499,6 +505,13 @@ namespace JunctionRules.Core
         public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
             int hiddenByVehicle, int hiddenByBuilding, long occluder, int gwHiddenByVehicle, int gwHiddenByBuilding, int gwBeyond, long gwOccluder)
             where S : struct, IWhySlotStore
+            => Write(ref store, frame, car, in r, speed, x, z, finalLimit, gameBlocker, gameType, hiddenByVehicle, hiddenByBuilding, occluder,
+                gwHiddenByVehicle, gwHiddenByBuilding, gwBeyond, gwOccluder, 0);
+
+        /// <summary>JR-T-049 (review F1): as above with the sight lines cut short by the moving-vehicle budget.</summary>
+        public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
+            int hiddenByVehicle, int hiddenByBuilding, long occluder, int gwHiddenByVehicle, int gwHiddenByBuilding, int gwBeyond, long gwOccluder, int sightBudgetHits)
+            where S : struct, IWhySlotStore
         {
             long seq = store.Read(Seq);
             if ((seq & 1) == 0) seq++;
@@ -518,6 +531,7 @@ namespace JunctionRules.Core
             store.Write(GiveWayHidden, Pack2(gwHiddenByVehicle, gwHiddenByBuilding));
             store.Write(GiveWayBeyond, gwBeyond);
             store.Write(GiveWayOccluder, gwOccluder);
+            store.Write(SightBudgetHits, sightBudgetHits);
             store.WriteSeq(seq + 1);   // even: done
         }
 
@@ -552,6 +566,7 @@ namespace JunctionRules.Core
             s.GiveWayHiddenByBuilding = Lo(gh);
             s.GiveWayBeyond = (int)store.Read(GiveWayBeyond);
             s.GiveWayOccluder = store.Read(GiveWayOccluder);
+            s.SightBudgetHits = (int)store.Read(SightBudgetHits);
             return store.Read(Seq) == a;
         }
     }
@@ -586,6 +601,8 @@ namespace JunctionRules.Core
         /// <summary>JR-T-045 (information): give-way targets the driver did not see (hidden by a vehicle / a building, beyond sight); the first vehicle occluder.</summary>
         public int GiveWayHiddenByVehicle, GiveWayHiddenByBuilding, GiveWayBeyond;
         public long GiveWayOccluder;
+        /// <summary>JR-T-049 (review F1, information): sight lines of the step whose moving-vehicle walk ran out of budget (box points: hidden; targets: read).</summary>
+        public int SightBudgetHits;
         /// <summary>Filled on the main thread (entity components): what the blocker is and where.</summary>
         public WhyKind BlockerKind;
         public float BlockerX, BlockerZ;
@@ -795,6 +812,8 @@ namespace JunctionRules.Core
             else j.BeginObject().Prop("byVehicle", (double)s.GiveWayHiddenByVehicle, 0).Prop("byBuilding", (double)s.GiveWayHiddenByBuilding, 0)
                 .Prop("beyondSight", (double)s.GiveWayBeyond, 0)
                 .Prop("occluder", s.GiveWayOccluder == 0 ? null : KeyText(s.GiveWayOccluder)).EndObject();
+            // JR-T-049 (review F1): sight lines cut short by the moving-vehicle budget (information; 0 = none)
+            j.Prop("sightBudgetHits", (double)s.SightBudgetHits, 0);
             j.EndObject();
         }
 
