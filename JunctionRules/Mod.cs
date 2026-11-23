@@ -112,6 +112,25 @@ namespace JunctionRules
                 }
             }
             // JR-T-014d (G11) END
+            // JR-T-047 (B2) BEGIN: people keep building accesses clear (person side, own system after the game's
+            // HumanNavigationSystem, no game code copied); its always-on counters run with the setting off too.
+            // Order (review F6): the game's UpdateSystem runs the systems registered after one reference system in
+            // registration order (AddSystemUpdate sorts the reference list by add index), so this runs after PeoplePassSystem
+            // and UnmarkedCrossingSystem; keep it registered last. B2 hands a person held by a standing vehicle to the people
+            // pass (AccessClear.Defer), so it never re-holds a person the people pass released.
+            log.Info("settings (B2): people keep building accesses clear " + (Settings.PeopleKeepAccessesClear ? "on" : "off"));
+            if (Gate.CopyAllowed)
+            {
+                try
+                {
+                    updateSystem.UpdateAfter<AccessClearSystem, HumanNavigationSystem>(SystemUpdatePhase.GameSimulation);
+                }
+                catch (Exception e)
+                {
+                    log.Error(e, "registering the access-clear system failed; people at building accesses behave as in 1.5.0");
+                }
+            }
+            // JR-T-047 (B2) END
             // The switch runs ahead of the game's car navigation in every step, with or without the copy. Registered
             // last, after CopyRegistered is final: UpdateBefore creates the switch (runs its OnCreate) right here. The
             // switch does not depend on that order (it gets the copy lazily in its first update, see

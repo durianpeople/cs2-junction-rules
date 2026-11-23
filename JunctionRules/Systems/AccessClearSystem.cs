@@ -1,0 +1,794 @@
+using Colossal.Mathematics;
+using Game;
+using Game.Common;
+using Game.Creatures;
+using Game.Net;
+using Game.Objects;
+using Game.Pathfind;
+using Game.Prefabs;
+using Game.Routes;
+using Game.Simulation;
+using Game.Tools;
+using Game.Vehicles;
+using JunctionRules.Core;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Entities;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine.Scripting;
+
+namespace JunctionRules.Systems
+{
+    /// <summary>
+    /// JR-T-047 (B2, owner 20/23 Nov 2026): people keep building accesses clear (Core/AccessClear.cs has the rule and the stock
+    /// analysis with cites). Runs right after the game's HumanNavigationSystem on the same UpdateFrame slice (frameIndex % 16),
+    /// like UnmarkedCrossingSystem and PeoplePassSystem, so it sees each person just after the game set their target. No game
+    /// code is copied. For a person on an unmarked pavement lane that a building access lane (CarLaneFlags.SideConnection)
+    /// crosses:
+    /// <list type="bullet">
+    /// <item>a waiter (path end, transit stop / taxi stand) never waits on an access: their place is the first free place nearest
+    ///   the stop point outside every access, both sides, same lane (Core AccessClear.WaitingPlace; the other waiters on the
+    ///   lane, read from its LaneObject buffer, take places); a waiter standing on one walks off the nearer way (fix 2/3);
+    ///   group followers follow their leader, whose place reserves room for them; a waiter kept at an edge 20 s waits on their own side (fix 3);</item>
+    /// <item>still before the access with the game's target past its near edge: held at the edge (target pulled back as the
+    ///   game's own clamp, speed capped to the braking speed) while a car could reach the access within the person's clear
+    ///   time + 1 s (give-way, max 20 s; no max for waiters), or while there is no room past it for a person walking through who
+    ///   would stop (room, 60 s guard).</item>
+    /// </list>
+    /// Always on, with the setting off too (counting only): people standing on an access overlap, car-updates held by such a
+    /// person, holds, max-wait releases, spots moved. Read by the why API notes and a periodic log line.
+    /// </summary>
+    public class AccessClearSystem : GameSystemBase
+    {
+        private const uint kSweepEvery = 4096u;
+        /// <summary>Frames between the log lines (when anything was counted): 10 simulation minutes at 60 frames/s.</summary>
+        private const uint kLogEvery = 36000u;
+
+        private static NativeArray<long> s_Counts;
+        /// <summary>Guards s_Counts between the readers (main thread log, API thread Summary) and create/dispose (review F9).</summary>
+        private static readonly object s_CountsLock = new object();
+        private static bool s_RuleOn;
+
+        private SimulationSystem m_SimulationSystem;
+        private EntityQuery m_HumanQuery;
+        private NativeParallelHashMap<Entity, AccessClear.State> m_States;
+        /// <summary>A job with the rule on may have written m_States since the last clear (managed flag; review F7: no IsEmpty read on the main thread).</summary>
+        private bool m_StatesUsed;
+        private readonly long[] m_LogStart = new long[AccessClearCounts.Count];
+        private readonly long[] m_LogNow = new long[AccessClearCounts.Count];
+        private bool m_LogHasStart;
+        private uint m_LogFrame;
+
+        /// <summary>Running totals since load (main thread, never waits). False = the system is not running.</summary>
+        public static unsafe bool Read(long[] totals)
+        {
+            if (totals == null || totals.Length < AccessClearCounts.Count) return false;
+            lock (s_CountsLock)
+            {
+                if (!s_Counts.IsCreated) return false;
+                long* p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(s_Counts);
+                for (int i = 0; i < AccessClearCounts.Count; i++) totals[i] = System.Threading.Interlocked.Read(ref p[i]);
+                return true;
+            }
+        }
+
+        /// <summary>One line with the totals since load (the why API notes); null when the system is not running.</summary>
+        public static string Summary()
+        {
+            var t = new long[AccessClearCounts.Count];
+            if (!Read(t)) return null;
+            return AccessClearCounts.Format(t, s_RuleOn) + " since load";
+        }
+
+        [Preserve]
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
+            m_HumanQuery = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
+                ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
+                ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
+                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_States = new NativeParallelHashMap<Entity, AccessClear.State>(256, Allocator.Persistent);
+            lock (s_CountsLock)
+            {
+                if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(AccessClearCounts.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            }
+        }
+
+        [Preserve]
+        protected override void OnDestroy()
+        {
+            Dependency.Complete();
+            if (m_States.IsCreated) m_States.Dispose();
+            lock (s_CountsLock)
+            {
+                // the jobs are complete (above); a reader on the API thread holds the lock while it reads, so it never sees a freed buffer
+                if (s_Counts.IsCreated) s_Counts.Dispose();
+                s_Counts = default;
+            }
+            base.OnDestroy();
+        }
+
+        [Preserve]
+        protected override void OnUpdate()
+        {
+            bool on = Mod.Settings != null ? Mod.Settings.PeopleKeepAccessesClear : AccessClear.DefaultOn;
+            s_RuleOn = on;
+            uint frame = m_SimulationSystem.frameIndex;
+            LogInterval(frame);
+            if (!on && m_StatesUsed)
+            {
+                Dependency.Complete();
+                m_States.Clear();
+                m_StatesUsed = false;
+            }
+            if (on) m_StatesUsed = true;
+            var slice = new UpdateFrame(frame % 16);
+            m_HumanQuery.ResetFilter();
+            m_HumanQuery.SetSharedComponentFilter(slice);
+            var job = new ClearJob
+            {
+                m_EntityType = GetEntityTypeHandle(),
+                m_CurrentLaneType = GetComponentTypeHandle<HumanCurrentLane>(false),
+                m_NavigationType = GetComponentTypeHandle<HumanNavigation>(false),
+                m_BlockerType = GetComponentTypeHandle<Blocker>(false),
+                m_TransformType = GetComponentTypeHandle<Game.Objects.Transform>(true),
+                m_PrefabRefType = GetComponentTypeHandle<PrefabRef>(true),
+                m_PathOwnerData = GetComponentLookup<PathOwner>(true),
+                m_PathElements = GetBufferLookup<PathElement>(true),
+                m_PedestrianLaneData = GetComponentLookup<Game.Net.PedestrianLane>(true),
+                m_CarLaneData = GetComponentLookup<Game.Net.CarLane>(true),
+                m_CurveData = GetComponentLookup<Curve>(true),
+                m_LaneData = GetComponentLookup<Lane>(true),
+                m_OwnerData = GetComponentLookup<Owner>(true),
+                m_NodeLaneData = GetComponentLookup<NodeLane>(true),
+                m_PrefabRefData = GetComponentLookup<PrefabRef>(true),
+                m_NetLaneData = GetComponentLookup<NetLaneData>(true),
+                m_HumanData = GetComponentLookup<HumanData>(true),
+                m_HumanEntityData = GetComponentLookup<Human>(true),
+                m_GeometryData = GetComponentLookup<ObjectGeometryData>(true),
+                m_CarData = GetComponentLookup<Car>(true),
+                m_VehicleData = GetComponentLookup<Vehicle>(true),
+                m_PrefabCarData = GetComponentLookup<CarData>(true),
+                m_ControllerData = GetComponentLookup<Controller>(true),
+                m_MovingData = GetComponentLookup<Moving>(true),
+                m_TransformData = GetComponentLookup<Game.Objects.Transform>(true),
+                m_BlockerData = GetComponentLookup<Blocker>(true),
+                m_HumanLaneData = GetComponentLookup<HumanCurrentLane>(true),
+                m_GroupMemberData = GetComponentLookup<GroupMember>(true),
+                m_GroupCreatures = GetBufferLookup<GroupCreature>(true),
+                m_WaypointData = GetComponentLookup<Waypoint>(true),
+                m_TaxiStandData = GetComponentLookup<TaxiStand>(true),
+                m_LaneOverlaps = GetBufferLookup<LaneOverlap>(true),
+                m_LaneObjects = GetBufferLookup<LaneObject>(true),
+                m_SubLanes = GetBufferLookup<Game.Net.SubLane>(true),
+                m_NavigationLanes = GetBufferLookup<CarNavigationLane>(true),
+                m_States = m_States,
+                m_Counts = s_Counts,
+                m_Frame = frame,
+                m_RuleOn = on,
+            };
+            JobHandle h = job.Schedule(m_HumanQuery, Dependency);
+            if (frame % kSweepEvery == 0) h = new SweepJob { m_States = m_States, m_Frame = frame }.Schedule(h);
+            Dependency = h;
+        }
+
+        /// <summary>Main thread: a log line with the counts of the last interval, only when something was counted.</summary>
+        private void LogInterval(uint frame)
+        {
+            if (!m_LogHasStart)
+            {
+                m_LogHasStart = Read(m_LogStart);
+                m_LogFrame = frame;
+                return;
+            }
+            if (unchecked(frame - m_LogFrame) < kLogEvery) return;
+            m_LogFrame = frame;
+            if (!Read(m_LogNow)) return;
+            var d = new long[AccessClearCounts.Count];
+            for (int i = 0; i < d.Length; i++) { d[i] = m_LogNow[i] - m_LogStart[i]; m_LogStart[i] = m_LogNow[i]; }
+            if (AccessClearCounts.Any(d)) Mod.log.Info(AccessClearCounts.Format(d, s_RuleOn) + " in the last " + (kLogEvery / 60u) + " s");
+        }
+
+        /// <summary>The access overlaps of one pavement lane, merged into spans (curve deltas). The car lanes of a span are read
+        /// again from the overlap buffer (every lane over the span, review F8), so none are kept here.</summary>
+        private struct Accesses
+        {
+            public AccessClear.Spans Spans;
+
+            /// <summary>Adds one access overlap; an overlap that meets an existing span widens it (the same access, other direction).</summary>
+            public void Add(float lo, float hi)
+            {
+                for (int i = 0; i < Spans.Count; i++)
+                {
+                    float l = Spans.Lo(i), h = Spans.Hi(i);
+                    if (lo > h || hi < l) continue;
+                    Widen(i, math.min(lo, l), math.max(hi, h));
+                    return;
+                }
+                Spans.Add(lo, hi);
+            }
+
+            private void Widen(int i, float lo, float hi)
+            {
+                switch (i)
+                {
+                    case 0: Spans.Lo0 = lo; Spans.Hi0 = hi; break;
+                    case 1: Spans.Lo1 = lo; Spans.Hi1 = hi; break;
+                    case 2: Spans.Lo2 = lo; Spans.Hi2 = hi; break;
+                    default: Spans.Lo3 = lo; Spans.Hi3 = hi; break;
+                }
+            }
+        }
+
+        [BurstCompile]
+        private struct ClearJob : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle m_EntityType;
+            public ComponentTypeHandle<HumanCurrentLane> m_CurrentLaneType;
+            public ComponentTypeHandle<HumanNavigation> m_NavigationType;
+            public ComponentTypeHandle<Blocker> m_BlockerType;
+            [ReadOnly] public ComponentTypeHandle<Game.Objects.Transform> m_TransformType;
+            [ReadOnly] public ComponentTypeHandle<PrefabRef> m_PrefabRefType;
+            [ReadOnly] public ComponentLookup<PathOwner> m_PathOwnerData;
+            [ReadOnly] public BufferLookup<PathElement> m_PathElements;
+            [ReadOnly] public ComponentLookup<Game.Net.PedestrianLane> m_PedestrianLaneData;
+            [ReadOnly] public ComponentLookup<Game.Net.CarLane> m_CarLaneData;
+            [ReadOnly] public ComponentLookup<Curve> m_CurveData;
+            [ReadOnly] public ComponentLookup<Lane> m_LaneData;
+            [ReadOnly] public ComponentLookup<Owner> m_OwnerData;
+            [ReadOnly] public ComponentLookup<NodeLane> m_NodeLaneData;
+            [ReadOnly] public ComponentLookup<PrefabRef> m_PrefabRefData;
+            [ReadOnly] public ComponentLookup<NetLaneData> m_NetLaneData;
+            [ReadOnly] public ComponentLookup<HumanData> m_HumanData;
+            [ReadOnly] public ComponentLookup<Human> m_HumanEntityData;
+            [ReadOnly] public ComponentLookup<ObjectGeometryData> m_GeometryData;
+            [ReadOnly] public ComponentLookup<Car> m_CarData;
+            [ReadOnly] public ComponentLookup<Vehicle> m_VehicleData;
+            [ReadOnly] public ComponentLookup<CarData> m_PrefabCarData;
+            [ReadOnly] public ComponentLookup<Controller> m_ControllerData;
+            [ReadOnly] public ComponentLookup<Moving> m_MovingData;
+            [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Game.Objects.Transform> m_TransformData;
+            [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Blocker> m_BlockerData;
+            [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<HumanCurrentLane> m_HumanLaneData;
+            [ReadOnly] public ComponentLookup<GroupMember> m_GroupMemberData;
+            [ReadOnly] public BufferLookup<GroupCreature> m_GroupCreatures;
+            [ReadOnly] public ComponentLookup<Waypoint> m_WaypointData;
+            [ReadOnly] public ComponentLookup<TaxiStand> m_TaxiStandData;
+            [ReadOnly] public BufferLookup<LaneOverlap> m_LaneOverlaps;
+            [ReadOnly] public BufferLookup<LaneObject> m_LaneObjects;
+            [ReadOnly] public BufferLookup<Game.Net.SubLane> m_SubLanes;
+            [ReadOnly] public BufferLookup<CarNavigationLane> m_NavigationLanes;
+            public NativeParallelHashMap<Entity, AccessClear.State> m_States;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Counts;
+            public uint m_Frame;
+            public bool m_RuleOn;
+
+            private int m_CarsRead;
+            private Entity m_HitCar;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<Entity> entities = chunk.GetNativeArray(m_EntityType);
+                NativeArray<HumanCurrentLane> lanes = chunk.GetNativeArray(ref m_CurrentLaneType);
+                NativeArray<HumanNavigation> navs = chunk.GetNativeArray(ref m_NavigationType);
+                NativeArray<Blocker> blockers = chunk.GetNativeArray(ref m_BlockerType);
+                NativeArray<Game.Objects.Transform> transforms = chunk.GetNativeArray(ref m_TransformType);
+                NativeArray<PrefabRef> prefabs = chunk.GetNativeArray(ref m_PrefabRefType);
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    HumanCurrentLane lane = lanes[i];
+                    if (lane.m_Lane == Entity.Null) continue;
+                    if ((lane.m_Flags & (CreatureLaneFlags.WaitSignal | CreatureLaneFlags.Connection | CreatureLaneFlags.TransformTarget
+                        | CreatureLaneFlags.Area)) != 0) continue;
+                    if (!m_PedestrianLaneData.TryGetComponent(lane.m_Lane, out Game.Net.PedestrianLane ped)) continue;
+                    if (!AccessClear.PavementLane((int)ped.m_Flags)) continue;
+                    if (!m_LaneOverlaps.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneOverlap> ov) || ov.Length == 0) continue;
+                    Add(AccessClearCounts.OverlapReads, 1);
+                    if (!ReadAccesses(ov, out Accesses acc)) continue;
+                    if (!m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) || !(curve.m_Length > 0.01f)) continue;
+                    Add(AccessClearCounts.PeopleOnAccessLanes, 1);
+                    if (Person(entities[i], ref lane, navs, blockers, i, transforms[i], prefabs[i], acc, ov, curve)) lanes[i] = lane;
+                }
+            }
+
+            private void Add(int slot, long v) => m_Counts[slot] = m_Counts[slot] + v;
+
+            private bool ReadAccesses(DynamicBuffer<LaneOverlap> ov, out Accesses acc)
+            {
+                acc = default;
+                for (int j = 0; j < ov.Length; j++)
+                {
+                    if (!IsAccess(ov[j], out float lo, out float hi, out _)) continue;
+                    acc.Add(lo, hi);
+                }
+                return acc.Spans.Count > 0;
+            }
+
+            /// <summary>One overlap is a building access (road crossing of a SideConnection car lane): its range on this lane and the overlap start on the car lane (curve deltas).</summary>
+            private bool IsAccess(LaneOverlap o, out float lo, out float hi, out float otherStart)
+            {
+                lo = hi = otherStart = 0f;
+                bool roadOrTrack = (o.m_Flags & (OverlapFlags.Road | OverlapFlags.Track)) != 0;
+                bool merge = (o.m_Flags & (OverlapFlags.MergeStart | OverlapFlags.MergeEnd | OverlapFlags.MergeMiddleStart | OverlapFlags.MergeMiddleEnd)) != 0;
+                if (!roadOrTrack || merge) return false;
+                bool isCar = m_CarLaneData.TryGetComponent(o.m_Other, out Game.Net.CarLane cl);
+                if (!AccessClear.AccessOverlap(roadOrTrack, merge, isCar, (uint)cl.m_Flags)) return false;
+                lo = math.min((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
+                hi = math.max((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
+                otherStart = math.min((float)o.m_OtherStart, o.m_OtherEnd) * (1f / 255f);
+                return true;
+            }
+
+            /// <summary>Overlap k of the buffer is an access over span idx (curve deltas): the car lane and where the overlap starts on it.</summary>
+            private bool SpanLane(DynamicBuffer<LaneOverlap> ov, int k, in AccessClear.Spans spans, int idx, out Entity lane, out float otherStart)
+            {
+                lane = Entity.Null;
+                if (!IsAccess(ov[k], out float lo, out float hi, out otherStart)) return false;
+                if (lo > spans.Hi(idx) || hi < spans.Lo(idx)) return false;
+                lane = ov[k].m_Other;
+                return true;
+            }
+
+            /// <summary>Counters, spot move, hold. Returns whether the lane was changed.</summary>
+            private bool Person(Entity person, ref HumanCurrentLane lane, NativeArray<HumanNavigation> navs, NativeArray<Blocker> blockers, int i,
+                Game.Objects.Transform transform, PrefabRef prefab, Accesses acc, DynamicBuffer<LaneOverlap> ov, Curve curve)
+            {
+                float len = curve.m_Length;
+                MathUtils.Distance(curve.m_Bezier.xz, transform.m_Position.xz, out float tp);
+                float p = tp * len;
+                AccessClear.Spans m = Metres(acc.Spans, len);
+                float speed = m_MovingData.TryGetComponent(person, out Moving mv) ? math.length(mv.m_Velocity) : 0f;
+                int onIdx = m.IndexOn(p);
+                if (onIdx >= 0 && speed < AccessClear.StandingSpeed)
+                {
+                    Add(AccessClearCounts.PeopleStanding, 1);
+                    CountCarsHeld(person, ov, acc.Spans, onIdx);
+                }
+                if (!m_RuleOn) return false;
+
+                bool changed = false;
+                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
+                m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
+                float radius = math.max(geometry.m_Bounds.max.z, (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f);
+                // 1. a waiting queue never occupies a car access (fix 2): a waiter's place = the first free place nearest the
+                //    stop point outside every access, both sides, same lane; a waiter on the access walks off the same way
+                //    fix 3 (F1): a group follower (GroupMember) is never placed: the game rebuilds its path to the leader's spot every
+                //    update, and the leader's place reserves room for the group; it is judged as a waiter when its leader waits
+                bool follower = Follower(person, out Entity leader);
+                bool stopWaiter = false;
+                float stopAt = -1f;
+                bool final = follower
+                    ? m_HumanLaneData.TryGetComponent(leader, out HumanCurrentLane ll) && FinalSpot(leader, ll.m_Lane, out _, out _)
+                    : FinalSpot(person, lane.m_Lane, out stopWaiter, out stopAt);
+                float x = lane.m_CurvePosition.x, y = lane.m_CurvePosition.y;
+                bool noPlace = false;
+                if (final && !follower && Place(person, ref lane, blockers[i], curve, m, p, speed, onIdx, stopAt, geometry, out noPlace))
+                {
+                    y = lane.m_CurvePosition.y;
+                    changed = true;
+                    Add(AccessClearCounts.SpotsMoved, 1);
+                    if (stopWaiter) Add(AccessClearCounts.StopSpotsMoved, 1);
+                }
+                else if (noPlace)
+                {
+                    // F6: once per person, not per update
+                    if (!m_States.TryGetValue(person, out AccessClear.State ns)) ns = default;
+                    if (AccessClear.FirstNoPlace(ref ns, m_Frame)) Add(AccessClearCounts.NoPlace, 1);
+                    m_States[person] = ns;
+                }
+
+                // 2. give way / room, only before the next access in the walking direction, target past its near edge
+                if (x == y || (lane.m_Flags & CreatureLaneFlags.EndReached) != 0) return changed;
+                bool forward = y > x;
+                int j = m.NextAhead(p, forward, AccessClear.EdgeTolerance);
+                if (j < 0) return changed;
+                float lo = m.Lo(j), hi = m.Hi(j);
+                if (!AccessClear.BeforeAccess(p, lo, hi, forward)) return changed;
+                uint key = AccessClear.EdgeKey(lane.m_Lane.Index, lane.m_Lane.Version, j, forward);
+                Blocker b = blockers[i];
+                // F6: held by a standing vehicle (the game's crossing clamp): the people pass (PeoplePassSystem, registered and
+                // so run before this system) owns the person; B2 hands them over for the episode and never re-holds them
+                if (StandingVehicle(b))
+                {
+                    bool hasD = m_States.TryGetValue(person, out AccessClear.State ds);
+                    if (!hasD) ds = default;
+                    AccessClear.Defer(ref ds, key, m_Frame);
+                    m_States[person] = ds;
+                    return changed;
+                }
+                if (!AccessClear.TargetPast(x * len, lo, hi, forward))
+                {
+                    // F2: the game's own clamp holds them at the edge (not judged): keep their episode at this edge alive
+                    if (speed < AccessClear.StandingSpeed && m_States.TryGetValue(person, out AccessClear.State ts) && AccessClear.Touch(ref ts, key, m_Frame))
+                    {
+                        m_States[person] = ts;
+                        // F5: a waiter kept at the edge too long waits on their own side instead
+                        if (final && !follower && AccessClear.WaiterGivesUp(ts, m_Frame) && OwnSide(person, ref lane, blockers[i], curve, m, p, speed, onIdx, geometry, lo, hi, forward))
+                            return true;
+                    }
+                    return changed;
+                }
+
+                float clear = AccessClear.ClearTime(p, lo, hi, forward, hd.m_WalkSpeed);
+                m_HitCar = Entity.Null;
+                bool busy = Busy(ov, acc.Spans, j, clear);
+                bool aheadStanding = AheadStanding(b, curve, out float ahead);
+                // a waiter's place is free and off every access by construction: no room hold, and no max wait (they wait anyway);
+                // people walking through keep the room hold and the 20 s / 60 s caps
+                bool roomShort = !final && AccessClear.RoomShort(forward, lo, hi, false, 0f, aheadStanding, ahead, radius);
+
+                bool has = m_States.TryGetValue(person, out AccessClear.State st);
+                bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, !final, out AccessClear.Event ev);
+                m_States[person] = st;
+                if (ev == AccessClear.Event.HoldStart) Add(st.Kind == AccessClear.KindGiveWay ? AccessClearCounts.GiveWayHolds : AccessClearCounts.RoomHolds, 1);
+                if (ev == AccessClear.Event.MaxWait) Add(AccessClearCounts.MaxWaitReleases, 1);
+                if (!hold) return changed;
+                // F5: a waiter held at the near edge for WaiterEdgeSeconds (to cross to a place past the access) gets a place on
+                // their own side instead: never onto the access; no hold now (their target is no longer past the edge)
+                if (final && !follower && AccessClear.WaiterGivesUp(st, m_Frame) && OwnSide(person, ref lane, blockers[i], curve, m, p, speed, onIdx, geometry, lo, hi, forward))
+                    return true;
+
+                Hold(ref lane, navs, blockers, i, transform, prefab, curve, (forward ? lo : hi) / len, forward, hd, geometry, radius,
+                    st.Kind == AccessClear.KindGiveWay && m_HitCar != Entity.Null ? m_HitCar : b.m_Blocker,
+                    st.Kind == AccessClear.KindGiveWay && m_HitCar != Entity.Null ? BlockerType.Crossing : BlockerType.Continuing);
+                Add(AccessClearCounts.HeldUpdates, 1);
+                return true;
+            }
+
+            private static AccessClear.Spans Metres(AccessClear.Spans s, float len)
+            {
+                var m = default(AccessClear.Spans);
+                for (int k = 0; k < s.Count; k++) m.Add(s.Lo(k) * len, s.Hi(k) * len);
+                return m;
+            }
+
+            /// <summary>
+            /// The person's current lane holds their final spot: the path has no further element, or the next one is not a lane
+            /// (a transit stop's waypoint or a taxi stand: stopWaiter; a building or other target). stopAt = the game's own spot on
+            /// this lane (curve delta): the end of the path element of the current lane (PathfindTargetSeeker 405-410: the stop's
+            /// access point), so a moved place is always measured from the stop, not from the last place given.
+            /// </summary>
+            private bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)
+            {
+                stopWaiter = false;
+                stopAt = -1f;
+                if (!m_PathOwnerData.TryGetComponent(person, out PathOwner po) || !m_PathElements.TryGetBuffer(person, out DynamicBuffer<PathElement> path)) return false;
+                if ((po.m_State & (PathFlags.Pending | PathFlags.Obsolete | PathFlags.Failed)) != 0) return false;
+                int idx = po.m_ElementIndex;
+                if (idx > 0 && idx - 1 < path.Length && path[idx - 1].m_Target == lane) stopAt = path[idx - 1].m_TargetDelta.y;
+                if (idx >= path.Length) return true;
+                Entity next = path[idx].m_Target;
+                if (m_CurveData.HasComponent(next)) return false;
+                stopWaiter = m_WaypointData.HasComponent(next) || m_TaxiStandData.HasComponent(next);
+                return true;
+            }
+
+            /// <summary>The other waiters on the lane, as the areas a place must not meet (m along the lane).</summary>
+            private struct Occupancy : AccessClear.IPlaceTaken
+            {
+                public FixedList512Bytes<float2> Areas;
+                public float Reach;
+                /// <summary>An area did not fit, or the lane had more people than read (F3: counted, a place may look free).</summary>
+                public bool Overflow;
+
+                public void Add(float centre, float radius)
+                {
+                    if (Areas.Length < Areas.Capacity) Areas.Add(new float2(centre, radius));
+                    else Overflow = true;
+                }
+
+                public bool Taken(float place)
+                {
+                    for (int k = 0; k < Areas.Length; k++) if (AccessClear.Meets(place, Reach, Areas[k].x, Areas[k].y)) return true;
+                    return false;
+                }
+            }
+
+            /// <summary>A group follower (GroupMember with a leader): the game moves it with its leader.</summary>
+            private bool Follower(Entity e, out Entity leader)
+            {
+                leader = Entity.Null;
+                if (!m_GroupMemberData.TryGetComponent(e, out GroupMember gm) || gm.m_Leader == Entity.Null || gm.m_Leader == e) return false;
+                leader = gm.m_Leader;
+                return true;
+            }
+
+            /// <summary>Walking followers of a group leader (GroupCreature buffer, on a lane), for the room its place reserves (F1).</summary>
+            private int Followers(Entity e)
+            {
+                if (!m_GroupCreatures.TryGetBuffer(e, out DynamicBuffer<GroupCreature> group)) return 0;
+                int n = 0;
+                for (int k = 0; k < group.Length && n < AccessClear.MaxGroup; k++)
+                    if (m_HumanLaneData.HasComponent(group[k].m_Creature)) n++;
+                return n;
+            }
+
+            /// <summary>
+            /// The places other waiters take on this lane (their place, if a place, unless this person is nearer to it; where one
+            /// stands at a place), each with room for its group (F1: followers are not read, their leader reserves room for them),
+            /// and this person's own reach (with room for their group). A waiter standing on an access behind a standing person (the
+            /// game's queue) has that side closed (the old queue flip, folded in; added first so it is never dropped, F3).
+            /// </summary>
+            private Occupancy Others(Entity person, Entity laneE, Blocker blocker, Curve curve, in AccessClear.Spans m, float p, float speed, int onIdx,
+                ObjectGeometryData geometry, out float gap)
+            {
+                float len = curve.m_Length;
+                float halfWidth = (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f;
+                float reach = AccessClear.QueueReach(halfWidth > 0f ? halfWidth : 0.25f);
+                gap = AccessClear.PlaceGap(reach);
+                var occ = new Occupancy { Reach = AccessClear.GroupReach(reach, Followers(person), gap) };
+                if (onIdx >= 0 && speed < AccessClear.StandingSpeed && AheadStanding(blocker, curve, out float qb))
+                {
+                    if (qb > p) occ.Add(qb + 1e4f, 1e4f + 0.01f); else occ.Add(qb - 1e4f, 1e4f + 0.01f);
+                }
+                if (m_LaneObjects.TryGetBuffer(laneE, out DynamicBuffer<LaneObject> objects))
+                {
+                    int read = 0;
+                    for (int k = 0; k < objects.Length; k++)
+                    {
+                        Entity o = objects[k].m_LaneObject;
+                        if (o == person || !m_HumanEntityData.HasComponent(o)) continue;
+                        if (read >= AccessClear.MaxCars) { occ.Overflow = true; break; }
+                        read++;
+                        // a follower whose leader is on this lane: covered by the leader's room
+                        if (Follower(o, out Entity ol) && m_HumanLaneData.TryGetComponent(ol, out HumanCurrentLane oll) && oll.m_Lane == laneE) continue;
+                        if (!FinalSpot(o, laneE, out _, out _)) continue;
+                        if (!m_TransformData.TryGetComponent(o, out Game.Objects.Transform ot)) continue;
+                        MathUtils.Distance(curve.m_Bezier.xz, ot.m_Position.xz, out float tq);
+                        float q = tq * len;
+                        float oReach = AccessClear.GroupReach(reach, Followers(o), gap);
+                        // their place: a claim holds against anyone not nearer to it (a standing waiter keeps their place)
+                        if (m_HumanLaneData.TryGetComponent(o, out HumanCurrentLane ol2) && ol2.m_Lane == laneE)
+                        {
+                            float t = ol2.m_CurvePosition.y * len;
+                            if (AccessClear.IsPlace(t, m, len, AccessClear.SpotMargin) && AccessClear.ClaimHolds(t, q, p)) occ.Add(t, oReach);
+                        }
+                        // where a waiter stands at a place (the game's queue area at their position: SetQueuePosition)
+                        bool oStanding = !m_MovingData.TryGetComponent(o, out Moving om) || math.lengthsq(om.m_Velocity) < AccessClear.StandingSpeed * AccessClear.StandingSpeed;
+                        if (oStanding && AccessClear.IsPlace(q, m, len, AccessClear.SpotMargin)) occ.Add(q, oReach);
+                    }
+                }
+                if (occ.Overflow) Add(AccessClearCounts.PlaceCapHits, 1);
+                return occ;
+            }
+
+            /// <summary>Sets the waiter's target to a place (m); EndReached / ActivityDone cleared so they walk there.</summary>
+            private static void SetPlace(ref HumanCurrentLane lane, float place, float len)
+            {
+                lane.m_Flags &= ~(CreatureLaneFlags.EndReached | CreatureLaneFlags.ActivityDone);
+                lane.m_CurvePosition.y = math.saturate(place / len);
+            }
+
+            /// <summary>
+            /// Gives a waiter a free waiting place (Core AccessClear.WaitingPlace) when their spot is not one: on or near an access,
+            /// off the lane, or taken by another waiter (their place, or where one stands). A waiter inside an access takes the
+            /// free place nearest to them on the nearer edge's side (F2); behind a standing person there, the other side. Returns
+            /// whether the spot changed; noPlace = no free place on either side.
+            /// </summary>
+            private bool Place(Entity person, ref HumanCurrentLane lane, Blocker blocker, Curve curve, in AccessClear.Spans m, float p, float speed, int onIdx,
+                float stopAt, ObjectGeometryData geometry, out bool noPlace)
+            {
+                noPlace = false;
+                float len = curve.m_Length;
+                float y = lane.m_CurvePosition.y * len;
+                Occupancy occ = Others(person, lane.m_Lane, blocker, curve, m, p, speed, onIdx, geometry, out float gap);
+                bool valid = AccessClear.IsPlace(y, m, len, AccessClear.SpotMargin);
+                if (valid && !occ.Taken(y)) return false;
+                float stop = stopAt >= 0f ? stopAt * len : y;
+                if (!AccessClear.WaitingPlace(stop, p, m, len, AccessClear.SpotMargin, gap, ref occ, out float place))
+                {
+                    noPlace = true;
+                    // no free place: at least off the access (the nearer side, as before), never into the road
+                    if (valid || !AccessClear.MoveSpot(y, p, m, len, AccessClear.SpotMargin, out place)) return false;
+                }
+                if (math.abs(place - y) < 0.05f) return false;
+                SetPlace(ref lane, place, len);
+                return true;
+            }
+
+            /// <summary>F5: a waiter kept at the near edge of [lo, hi] (m) too long: a free place on their own side (never on or across the access).</summary>
+            private bool OwnSide(Entity person, ref HumanCurrentLane lane, Blocker blocker, Curve curve, in AccessClear.Spans m, float p, float speed, int onIdx,
+                ObjectGeometryData geometry, float lo, float hi, bool forward)
+            {
+                float len = curve.m_Length;
+                Occupancy occ = Others(person, lane.m_Lane, blocker, curve, m, p, speed, onIdx, geometry, out float gap);
+                if (!AccessClear.OwnSidePlace(lo, hi, forward, p, m, len, AccessClear.SpotMargin, gap, ref occ, out float place)) return false;
+                SetPlace(ref lane, place, len);
+                Add(AccessClearCounts.OwnSidePlaces, 1);
+                return true;
+            }
+
+            /// <summary>The game's crossing clamp this update: the blocker is a standing vehicle (PeoplePass.Standing; the people pass's hold).</summary>
+            private bool StandingVehicle(Blocker b)
+            {
+                if (b.m_Type != BlockerType.Crossing || b.m_Blocker == Entity.Null || !m_VehicleData.HasComponent(b.m_Blocker)) return false;
+                return PeoplePass.Standing(m_MovingData.TryGetComponent(b.m_Blocker, out Moving mv), math.lengthsq(mv.m_Velocity));
+            }
+
+            /// <summary>The game's queue blocker this update: a standing person (Continuing) and its position along this lane (m).</summary>
+            private bool AheadStanding(Blocker b, Curve curve, out float ahead)
+            {
+                ahead = 0f;
+                if (b.m_Type != BlockerType.Continuing || b.m_Blocker == Entity.Null || !m_HumanEntityData.HasComponent(b.m_Blocker)) return false;
+                if (m_MovingData.TryGetComponent(b.m_Blocker, out Moving mv) && math.lengthsq(mv.m_Velocity) >= AccessClear.StandingSpeed * AccessClear.StandingSpeed) return false;
+                if (!m_TransformData.TryGetComponent(b.m_Blocker, out Game.Objects.Transform t)) return false;
+                float d = MathUtils.Distance(curve.m_Bezier.xz, t.m_Position.xz, out float tb);
+                if (d > 4f) return false;
+                ahead = tb * curve.m_Length;
+                return true;
+            }
+
+            /// <summary>Car-updates held by this person on the access: a car on its lanes, standing, whose blocker is the person.</summary>
+            private void CountCarsHeld(Entity person, DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx)
+            {
+                for (int k = 0; k < ov.Length; k++)
+                    if (SpanLane(ov, k, spans, idx, out Entity lane, out _) && !SeenBefore(ov, k, lane)) CountCarsHeldOn(person, lane);
+            }
+
+            /// <summary>The same car lane already came earlier in the buffer (each lane read once).</summary>
+            private static bool SeenBefore(DynamicBuffer<LaneOverlap> ov, int k, Entity lane)
+            {
+                for (int q = 0; q < k; q++) if (ov[q].m_Other == lane) return true;
+                return false;
+            }
+
+            private void CountCarsHeldOn(Entity person, Entity carLane)
+            {
+                if (carLane == Entity.Null || !m_LaneObjects.TryGetBuffer(carLane, out DynamicBuffer<LaneObject> objects)) return;
+                for (int k = 0; k < objects.Length && k < AccessClear.MaxCars; k++)
+                {
+                    Entity car = objects[k].m_LaneObject;
+                    if (!m_CarData.HasComponent(car) || !m_BlockerData.TryGetComponent(car, out Blocker cb) || cb.m_Blocker != person) continue;
+                    if (m_MovingData.TryGetComponent(car, out Moving cm) && math.lengthsq(cm.m_Velocity) >= UnmarkedCrossing.StandingSpeed * UnmarkedCrossing.StandingSpeed) continue;
+                    Add(AccessClearCounts.CarStepsHeld, 1);
+                }
+            }
+
+            /// <summary>Any car that could reach the access before the person is across + 1 s (Core AccessClear.CarBlocks).</summary>
+            private bool Busy(DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx, float clear)
+            {
+                m_CarsRead = 0;
+                for (int k = 0; k < ov.Length; k++)
+                {
+                    if (!SpanLane(ov, k, spans, idx, out Entity lane, out float start) || SeenBefore(ov, k, lane)) continue;
+                    if (LaneBusy(lane, start, clear)) return true;
+                }
+                if (m_CarsRead > AccessClear.MaxCars)
+                {
+                    Add(AccessClearCounts.CapHits, 1);
+                    return true;
+                }
+                return false;
+            }
+
+            /// <summary>Cars on the access lane before its overlap with the pavement, then (a way in) road cars that turn into it.</summary>
+            private bool LaneBusy(Entity accessLane, float otherStart, float clear)
+            {
+                if (accessLane == Entity.Null || !m_CurveData.TryGetComponent(accessLane, out Curve ac)) return false;
+                float at = otherStart * ac.m_Length;
+                if (m_LaneObjects.TryGetBuffer(accessLane, out DynamicBuffer<LaneObject> objects))
+                {
+                    for (int k = 0; k < objects.Length; k++)
+                    {
+                        LaneObject o = objects[k];
+                        if (!Candidate(o.m_LaneObject, out CarData data, out float front)) continue;
+                        if (++m_CarsRead > AccessClear.MaxCars) return false;
+                        float speed = Speed(o.m_LaneObject, ac, o.m_CurvePosition.x);
+                        float gap = at - o.m_CurvePosition.x * ac.m_Length - front;
+                        if (Blocks(o.m_LaneObject, data, gap, speed, clear)) return true;
+                    }
+                }
+                // a way in: the access lane starts on a road lane of its owner edge (LaneSystem: start node = that lane at t2)
+                if (!m_LaneData.TryGetComponent(accessLane, out Lane al) || !m_OwnerData.TryGetComponent(accessLane, out Owner owner)) return false;
+                if (!m_SubLanes.TryGetBuffer(owner.m_Owner, out DynamicBuffer<Game.Net.SubLane> subs)) return false;
+                for (int s = 0; s < subs.Length; s++)
+                {
+                    Entity road = subs[s].m_SubLane;
+                    if (road == accessLane || !m_CarLaneData.TryGetComponent(road, out Game.Net.CarLane rc) || AccessCrossing.IsAccessLane((uint)rc.m_Flags)) continue;
+                    if (!m_LaneData.TryGetComponent(road, out Lane rl) || !rl.m_MiddleNode.EqualsIgnoreCurvePos(al.m_StartNode)) continue;
+                    if (!m_CurveData.TryGetComponent(road, out Curve rcv) || !m_LaneObjects.TryGetBuffer(road, out DynamicBuffer<LaneObject> roadObjects)) return false;
+                    float t2 = al.m_StartNode.GetCurvePos();
+                    for (int k = 0; k < roadObjects.Length; k++)
+                    {
+                        LaneObject o = roadObjects[k];
+                        if (o.m_CurvePosition.x >= t2) continue;
+                        if (!Candidate(o.m_LaneObject, out CarData data, out float front)) continue;
+                        if (++m_CarsRead > AccessClear.MaxCars) return false;
+                        if (!AccessClear.RoadCarCounts(Takes(o.m_LaneObject, accessLane))) continue;
+                        float speed = Speed(o.m_LaneObject, rcv, o.m_CurvePosition.x);
+                        float gap = (t2 - o.m_CurvePosition.x) * rcv.m_Length + at - front;
+                        if (Blocks(o.m_LaneObject, data, gap, speed, clear)) return true;
+                    }
+                    return false;
+                }
+                return false;
+            }
+
+            private bool Takes(Entity car, Entity accessLane)
+            {
+                if (!m_NavigationLanes.TryGetBuffer(car, out DynamicBuffer<CarNavigationLane> nav)) return false;
+                int n = math.min(nav.Length, AccessClear.MaxNavLanes);
+                for (int k = 0; k < n; k++) if (nav[k].m_Lane == accessLane) return true;
+                return false;
+            }
+
+            /// <summary>A car (its controller; trailers skipped) with its prefab data and front offset (as G11).</summary>
+            private bool Candidate(Entity e, out CarData data, out float front)
+            {
+                data = default;
+                front = 0f;
+                if (m_ControllerData.TryGetComponent(e, out Controller c) && c.m_Controller != Entity.Null && c.m_Controller != e) return false;
+                if (!m_CarData.HasComponent(e)) return false;
+                if (!m_PrefabRefData.TryGetComponent(e, out PrefabRef pr) || !m_PrefabCarData.TryGetComponent(pr.m_Prefab, out data)) return false;
+                if (m_GeometryData.TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) front = g.m_Bounds.max.z;
+                return true;
+            }
+
+            private float Speed(Entity car, Curve curve, float x)
+            {
+                if (!m_MovingData.TryGetComponent(car, out Moving m)) return 0f;
+                return math.dot(m.m_Velocity, math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, x)));
+            }
+
+            private bool Blocks(Entity car, CarData data, float gap, float speed, float clear)
+            {
+                float braking = VehicleUtils.GetBrakingDistance(data, math.max(0f, speed), 4f / 15f);
+                if (!AccessClear.CarBlocks(gap, speed, braking, clear)) return false;
+                m_HitCar = car;
+                return true;
+            }
+
+            /// <summary>Pull the target back to the near edge (the game's own clamp point), brake; blocker = the car or the person ahead.</summary>
+            private void Hold(ref HumanCurrentLane lane, NativeArray<HumanNavigation> navs, NativeArray<Blocker> blockers, int i,
+                Game.Objects.Transform transform, PrefabRef prefab, Curve curve, float limit, bool forward, HumanData hd,
+                ObjectGeometryData geometry, float radius, Entity blocker, BlockerType type)
+            {
+                float laneOffset = 0f;
+                if (m_PrefabRefData.TryGetComponent(lane.m_Lane, out PrefabRef lanePrefab) && m_NetLaneData.TryGetComponent(lanePrefab.m_Prefab, out NetLaneData netLane))
+                {
+                    m_NodeLaneData.TryGetComponent(lane.m_Lane, out NodeLane nodeLane);
+                    laneOffset = CreatureUtils.GetLaneOffset(geometry, netLane, nodeLane, limit, lane.m_LanePosition);
+                }
+                float3 edge = CreatureUtils.GetLanePosition(curve.m_Bezier, limit, laneOffset);
+                lane.m_CurvePosition.x = limit;
+                HumanNavigation nav = navs[i];
+                nav.m_TargetPosition = edge;
+                nav.m_TargetDirection = default;
+                float dist = math.max(0f, math.distance(transform.m_Position, edge) - radius);
+                float brake = hd.m_Acceleration > 0f ? CreatureUtils.GetMaxBrakingSpeed(hd, dist, 4f / 15f) : 0f;
+                nav.m_MaxSpeed = math.min(nav.m_MaxSpeed, brake);
+                if (nav.m_MaxSpeed < 0.1f) nav.m_MaxSpeed = 0f;
+                navs[i] = nav;
+                Blocker b = blockers[i];
+                b.m_Blocker = blocker;
+                b.m_Type = type;
+                blockers[i] = b;
+            }
+        }
+
+        [BurstCompile]
+        private struct SweepJob : IJob
+        {
+            public NativeParallelHashMap<Entity, AccessClear.State> m_States;
+            public uint m_Frame;
+
+            public void Execute()
+            {
+                NativeArray<Entity> keys = m_States.GetKeyArray(Allocator.Temp);
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    if (m_States.TryGetValue(keys[i], out AccessClear.State s) && AccessClear.Stale(s, m_Frame, kSweepEvery)) m_States.Remove(keys[i]);
+                }
+                keys.Dispose();
+            }
+        }
+
+        [Preserve]
+        public AccessClearSystem() { }
+    }
+}
