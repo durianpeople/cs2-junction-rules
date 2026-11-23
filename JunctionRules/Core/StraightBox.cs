@@ -112,6 +112,8 @@ namespace JunctionRules.Core
         public List<(int Corner, double Depth)> Chamfers = new List<(int, double)>();
         /// <summary>0.4.8 review (G5 F2): conflict points left outside the box because a held mouth line lies past them (logged with the shape).</summary>
         public int SkippedConflicts;
+        /// <summary>1.6.0 (JR-T-046): the first shape ran over a kerb and was solved again with the mouth lines meeting on the asphalt (StraightBox.Solve).</summary>
+        public bool KerbMissFixed;
         /// <summary>Stable short code of the rule, for logs and tests.</summary>
         public string RuleCode => Rule == BoxShapeRule.PriorityRoad ? "priority-road" : Rule == BoxShapeRule.FallbackEqual ? "fallback-equal" : "priority-moved";
         /// <summary>The rule for logs: short code plus what it means (JR-T-007b-r: no wording that reads as an error).</summary>
@@ -170,6 +172,8 @@ namespace JunctionRules.Core
             public bool Squared;
             /// <summary>0.4.7 (G5): chamfered corners allowed in this search pass.</summary>
             public bool Chamfer;
+            /// <summary>1.6.0 (JR-T-046): a slid mouth line that misses a corner's kerb chain closes that corner only where the mouth lines meet on the asphalt (the re-solve of Solve).</summary>
+            public bool StrictMiss;
         }
 
         /// <summary>
@@ -180,10 +184,47 @@ namespace JunctionRules.Core
         public static StraightBoxResult Solve(IList<BoxMouth> mouths, IList<List<V3>> chains, IList<CrosswalkStrip> markings, double margin,
             IList<V2> conflictPoints, bool signals, bool extraYielding = false, bool squaredShiftCost = false)
         {
+            // 1.6.0 (JR-T-046, owner rule: the box never goes onto the pavement): the solved box is checked against the kerb
+            // chains it was built from. A closed corner whose slid mouth line missed the corner's kerb chain altogether used
+            // to end that mouth's side on the chain's far end (KerbMiss), off its own line, and that slanted side can run over
+            // the corner's pavement (Bellwood Lane x Fernbrook Street: 0.6 m). Only when the box crosses a kerb is it solved
+            // again with such corners closed where the mouth LINES meet on the asphalt (or not at all); that box is taken
+            // when it keeps off the pavement. Every box that keeps off the pavement stays exactly as before.
+            var res = SolveCore(mouths, chains, markings, margin, conflictPoints, signals, extraYielding, squaredShiftCost, false);
+            if (res.Outline == null || chains == null) return res;
+            double over = KerbOverlap(res.Outline, chains);
+            if (over <= KerbTolerance) return res;
+            var strict = SolveCore(mouths, chains, markings, margin, conflictPoints, signals, extraYielding, squaredShiftCost, true);
+            if (strict.Outline != null && KerbOverlap(strict.Outline, chains) <= KerbTolerance)
+            {
+                strict.KerbMissFixed = true;
+                strict.Notes.Add($"the first shape ran {over:0.00} m over the kerb (a slid mouth line passed a whole corner kerb, its side ended off its line): solved again with the mouth lines meeting on the asphalt");
+                return strict;
+            }
+            res.Notes.Add($"box runs {over:0.00} m over a kerb chain (kept: solving with the mouth lines meeting on the asphalt does not keep it off the pavement either)");
+            return res;
+        }
+
+        /// <summary>1.6.0 (JR-T-046): how far (m) the deepest kerb chain point lies inside the box ring (0 = none inside).</summary>
+        public static double KerbOverlap(IList<V3> ring, IList<List<V3>> chains)
+        {
+            if (ring == null || ring.Count < 3 || chains == null) return 0;
+            var xz = BoxPaintGeometry.ToXZ(ring);
+            double worst = 0;
+            foreach (var ch in chains)
+                if (ch != null)
+                    foreach (var p in ch)
+                        if (BoxPaintGeometry.Contains(xz, p.XZ)) worst = Math.Max(worst, BoxPaintGeometry.DistanceToBoundary(xz, p.XZ));
+            return worst;
+        }
+
+        private static StraightBoxResult SolveCore(IList<BoxMouth> mouths, IList<List<V3>> chains, IList<CrosswalkStrip> markings, double margin,
+            IList<V2> conflictPoints, bool signals, bool extraYielding, bool squaredShiftCost, bool strictMiss)
+        {
             var res = new StraightBoxResult();
             int n = mouths?.Count ?? 0;
             if (n < 2 || chains == null || chains.Count != n) { res.Failure = "fewer than 2 mouths or chain count mismatch"; return res; }
-            var ctx = new Ctx { M = mouths, C = new Chain[n], Markings = markings ?? new List<CrosswalkStrip>(), Margin = Math.Max(0, margin), Mid = new V2[n], Dir = new V2[n], Squared = squaredShiftCost };
+            var ctx = new Ctx { M = mouths, C = new Chain[n], Markings = markings ?? new List<CrosswalkStrip>(), Margin = Math.Max(0, margin), Mid = new V2[n], Dir = new V2[n], Squared = squaredShiftCost, StrictMiss = strictMiss };
             for (int i = 0; i < n; i++)
             {
                 var ch = chains[i];
@@ -280,7 +321,12 @@ namespace JunctionRules.Core
             {
                 int prev = (i + n - 1) % n;
                 var cp = corners[prev];
-                if (cp.Closed)
+                if (cp.Closed && cp.Asphalt)
+                {
+                    ring.Add(V3.FromXZ(cp.X, ctx.C[prev].At(0.5 * (cp.Ta + cp.Tb)).Y));
+                    res.Notes.Add($"corner {Name(mouths, prev)} - {Name(mouths, i)} closed: a slid mouth line passes the corner kerb, the mouth lines meet on the asphalt");
+                }
+                else if (cp.Closed)
                 {
                     V3 v = ctx.C[prev].At(0.5 * (cp.Ta + cp.Tb));
                     // 0.4.8 (JR-T-014b): a mouth held clear of a marking past its kerb lines can lie beyond the whole kerb
@@ -469,8 +515,12 @@ namespace JunctionRules.Core
             return FirstHit(ctx.C[(i + n - 1) % n], ctx.Mid[i] + ctx.M[i].Inward * s, ctx.Dir[i], true);
         }
 
-        private static double FirstHit(Chain c, V2 o, V2 d, bool fromEnd)
+        private static double FirstHit(Chain c, V2 o, V2 d, bool fromEnd) => FirstHit(c, o, d, fromEnd, out _);
+
+        /// <summary>1.6.0 (JR-T-046): as FirstHit; hit = false when the line never meets the chain (the chain length / 0 is then returned, as before).</summary>
+        private static double FirstHit(Chain c, V2 o, V2 d, bool fromEnd, out bool hit)
         {
+            hit = true;
             int m = c.P.Count;
             double Side(int k) => V2.Cross(d, c.P[k].XZ - o);
             if (!fromEnd)
@@ -487,6 +537,7 @@ namespace JunctionRules.Core
                     }
                     s0 = s1;
                 }
+                hit = false;
                 return c.Length;
             }
             else
@@ -503,6 +554,7 @@ namespace JunctionRules.Core
                     }
                     s0 = s1;
                 }
+                hit = false;
                 return 0;
             }
         }
@@ -514,6 +566,9 @@ namespace JunctionRules.Core
         private struct CornerShape
         {
             public bool Closed, Chamfered;
+            /// <summary>1.6.0 (JR-T-046): closed where the two mouth LINES meet on the asphalt (X), because a slid mouth line misses the corner's kerb chain.</summary>
+            public bool Asphalt;
+            public V2 X;
             public double Ta, Tb, Depth, Penalty;
             /// <summary>Chamfer ends: on mouth i's line (Pc) and on mouth i+1's line (Qc).</summary>
             public V3 Pc, Qc;
@@ -525,7 +580,33 @@ namespace JunctionRules.Core
         {
             int n = ctx.M.Count, j = (i + 1) % n;
             var c = ctx.C[i];
-            var r = new CornerShape { Ta = ExitParam(ctx, i, si), Tb = EntryParam(ctx, j, sj) };
+            var r = new CornerShape();
+            V2 oi = ctx.Mid[i] + ctx.M[i].Inward * si, oj = ctx.Mid[j] + ctx.M[j].Inward * sj;
+            r.Ta = FirstHit(c, oi, ctx.Dir[i], false, out bool hitI);
+            r.Tb = FirstHit(c, oj, ctx.Dir[j], true, out bool hitJ);
+            // 1.6.0 (JR-T-046): a slid mouth line that misses this corner's kerb chain altogether (it has passed the whole
+            // corner: Bellwood Lane x Fernbrook Street, the NW mouth slid 2.9 m clears the bulge of a 1 m / 5 m corner kerb)
+            // counts as closed with its end on the chain's far end, the neighbour's mouth corner: that end is not on the
+            // mouth line, so the mouth side runs slanted and can cross the corner's pavement (0.6 m deep there). In the
+            // re-solve (StrictMiss, only for a first shape that crosses a kerb) such a corner closes only where the two mouth
+            // lines meet on the asphalt (no kerb point in front of both lines, the meeting point not past the other line's own
+            // kerb end); otherwise it does not clear. Mouths held clear of a marking past their kerb lines (MinShift, 0.4.8)
+            // keep their own handling below.
+            if (ctx.StrictMiss && (!hitI || !hitJ) && Lo(ctx, i) <= 0 && Lo(ctx, j) <= 0)
+            {
+                if (LineHit(oi, ctx.Dir[i], oj, ctx.Dir[j], out V2 x) && NoKerbInside(c, oi, ctx.M[i].Inward, oj, ctx.M[j].Inward)
+                    && (!hitI || V2.Dot(x - oi, ctx.Dir[i]) <= V2.Dot(c.At(r.Ta).XZ - oi, ctx.Dir[i]) + KerbTolerance)
+                    && (!hitJ || V2.Dot(x - oj, ctx.Dir[j]) >= V2.Dot(c.At(r.Tb).XZ - oj, ctx.Dir[j]) - KerbTolerance))
+                {
+                    r.Closed = true;
+                    r.Asphalt = true;
+                    r.X = x;
+                    return r;
+                }
+                r.Penalty = PenaltyEdge;
+                r.ChamferWhy = "a slid mouth line passes the whole corner kerb and the mouth lines do not meet on the asphalt";
+                return r;
+            }
             if (r.Ta >= r.Tb - 1e-6) { r.Closed = true; return r; }   // closed corner: no joining edge
             V3 p3 = c.At(r.Ta), q3 = c.At(r.Tb);
             V2 p = p3.XZ, q = q3.XZ;
