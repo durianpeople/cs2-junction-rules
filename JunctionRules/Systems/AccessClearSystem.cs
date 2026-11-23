@@ -1,3 +1,4 @@
+using Colossal.Collections;
 using Colossal.Mathematics;
 using Game;
 using Game.Common;
@@ -55,6 +56,8 @@ namespace JunctionRules.Systems
         private static bool s_RuleOn;
 
         private SimulationSystem m_SimulationSystem;
+        /// <summary>JR-T-052: the moving-object search tree, read only for cars on a lane feeding an access (way out: the lot's lane).</summary>
+        private Game.Objects.SearchSystem m_ObjectSearchSystem;
         private EntityQuery m_HumanQuery;
         private NativeParallelHashMap<Entity, AccessClear.State> m_States;
         /// <summary>A job with the rule on may have written m_States since the last clear (managed flag; review F7: no IsEmpty read on the main thread).</summary>
@@ -90,6 +93,7 @@ namespace JunctionRules.Systems
         {
             base.OnCreate();
             m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
+            m_ObjectSearchSystem = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
             m_HumanQuery = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
                 ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
                 ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
@@ -169,12 +173,15 @@ namespace JunctionRules.Systems
                 m_LaneObjects = GetBufferLookup<LaneObject>(true),
                 m_SubLanes = GetBufferLookup<Game.Net.SubLane>(true),
                 m_NavigationLanes = GetBufferLookup<CarNavigationLane>(true),
+                m_CarLaneObjData = GetComponentLookup<CarCurrentLane>(true),
+                m_MovingTree = m_ObjectSearchSystem.GetMovingSearchTree(true, out JobHandle treeDeps),
                 m_States = m_States,
                 m_Counts = s_Counts,
                 m_Frame = frame,
                 m_RuleOn = on,
             };
-            JobHandle h = job.Schedule(m_HumanQuery, Dependency);
+            JobHandle h = job.Schedule(m_HumanQuery, JobHandle.CombineDependencies(Dependency, treeDeps));
+            m_ObjectSearchSystem.AddMovingSearchTreeReader(h);
             if (frame % kSweepEvery == 0) h = new SweepJob { m_States = m_States, m_Frame = frame }.Schedule(h);
             Dependency = h;
         }
@@ -260,6 +267,8 @@ namespace JunctionRules.Systems
             [ReadOnly] public BufferLookup<LaneObject> m_LaneObjects;
             [ReadOnly] public BufferLookup<Game.Net.SubLane> m_SubLanes;
             [ReadOnly] public BufferLookup<CarNavigationLane> m_NavigationLanes;
+            [ReadOnly] public ComponentLookup<CarCurrentLane> m_CarLaneObjData;
+            [ReadOnly] public NativeQuadTree<Entity, QuadTreeBoundsXZ> m_MovingTree;
             public NativeParallelHashMap<Entity, AccessClear.State> m_States;
             [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Counts;
             public uint m_Frame;
@@ -267,6 +276,10 @@ namespace JunctionRules.Systems
 
             private int m_CarsRead;
             private Entity m_HitCar;
+            /// <summary>JR-T-052: the pavement lane of the person being judged (a waiting car's blocker must be on this crossing).</summary>
+            private Entity m_Pavement;
+            /// <summary>JR-T-052: the car that made the person busy waits at the access for people (counters).</summary>
+            private bool m_WaitHit;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
@@ -437,6 +450,8 @@ namespace JunctionRules.Systems
 
                 float clear = AccessClear.ClearTime(p, lo, hi, forward, hd.m_WalkSpeed);
                 m_HitCar = Entity.Null;
+                m_WaitHit = false;
+                m_Pavement = lane.m_Lane;
                 // JR-T-051c: still before the widened span: a moving car on the car span also holds them at the widened edge (the
                 // game's own clamp would stop them at the car span's edge, inside the strip)
                 bool busy = Busy(ov, acc.Game, j, clear, beforeWide);
@@ -451,6 +466,12 @@ namespace JunctionRules.Systems
                 if (ev == AccessClear.Event.HoldStart) Add(st.Kind == AccessClear.KindGiveWay ? AccessClearCounts.GiveWayHolds : AccessClearCounts.RoomHolds, 1);
                 if (ev == AccessClear.Event.MaxWait) Add(AccessClearCounts.MaxWaitReleases, 1);
                 if (!hold) return changed;
+                // JR-T-052: held for a car waiting at the access for the people on it
+                if (st.Kind == AccessClear.KindGiveWay && m_WaitHit)
+                {
+                    Add(AccessClearCounts.WaitingCarUpdates, 1);
+                    if (AccessClear.FirstWaitingCarHold(ref st)) { Add(AccessClearCounts.WaitingCarHolds, 1); m_States[person] = st; }
+                }
                 // F5: a waiter held at the near edge for WaiterEdgeSeconds (to cross to a place past the access) gets a place on
                 // their own side instead: never onto the access; no hold now (their target is no longer past the edge)
                 if (final && !follower && AccessClear.WaiterGivesUp(st, m_Frame) && OwnSide(person, ref lane, curve, m, geometry, wlo, whi, forward))
@@ -723,17 +744,21 @@ namespace JunctionRules.Systems
                         }
                         float gap = at - x - front;
                         if (Blocks(o.m_LaneObject, data, gap, speed, clear)) return true;
+                        // JR-T-052: standing before the pavement, waiting for people on this crossing
+                        if (Waits(o.m_LaneObject, accessLane, gap, speed, true)) return true;
                     }
                 }
                 // a way in: the access lane starts on a road lane of its owner edge (LaneSystem: start node = that lane at t2)
-                if (!m_LaneData.TryGetComponent(accessLane, out Lane al) || !m_OwnerData.TryGetComponent(accessLane, out Owner owner)) return false;
-                if (!m_SubLanes.TryGetBuffer(owner.m_Owner, out DynamicBuffer<Game.Net.SubLane> subs)) return false;
+                if (!m_LaneData.TryGetComponent(accessLane, out Lane al) || !m_OwnerData.TryGetComponent(accessLane, out Owner owner)
+                    || !m_SubLanes.TryGetBuffer(owner.m_Owner, out DynamicBuffer<Game.Net.SubLane> subs))
+                    return FeederBusy(accessLane, ac, otherStart, clear, Entity.Null);
                 for (int s = 0; s < subs.Length; s++)
                 {
                     Entity road = subs[s].m_SubLane;
                     if (road == accessLane || !m_CarLaneData.TryGetComponent(road, out Game.Net.CarLane rc) || AccessCrossing.IsAccessLane((uint)rc.m_Flags)) continue;
                     if (!m_LaneData.TryGetComponent(road, out Lane rl) || !rl.m_MiddleNode.EqualsIgnoreCurvePos(al.m_StartNode)) continue;
-                    if (!m_CurveData.TryGetComponent(road, out Curve rcv) || !m_LaneObjects.TryGetBuffer(road, out DynamicBuffer<LaneObject> roadObjects)) return false;
+                    if (!m_CurveData.TryGetComponent(road, out Curve rcv) || !m_LaneObjects.TryGetBuffer(road, out DynamicBuffer<LaneObject> roadObjects))
+                        return FeederBusy(accessLane, ac, otherStart, clear, Entity.Null);
                     float t2 = al.m_StartNode.GetCurvePos();
                     for (int k = 0; k < roadObjects.Length; k++)
                     {
@@ -745,8 +770,85 @@ namespace JunctionRules.Systems
                         float speed = Speed(o.m_LaneObject, rcv, o.m_CurvePosition.x);
                         float gap = (t2 - o.m_CurvePosition.x) * rcv.m_Length + at - front;
                         if (Blocks(o.m_LaneObject, data, gap, speed, clear)) return true;
+                        // JR-T-052: a car turning in that waits on the road for people on this crossing
+                        if (Waits(o.m_LaneObject, accessLane, gap, speed, true)) return true;
                     }
-                    return false;
+                    return FeederBusy(accessLane, ac, otherStart, clear, road);
+                }
+                return FeederBusy(accessLane, ac, otherStart, clear, Entity.Null);
+            }
+
+            /// <summary>JR-T-052: the car waits at the access for people on this crossing (Core AccessClear.CarWaiting).</summary>
+            private bool Waits(Entity car, Entity accessLane, float gap, float speed, bool takes)
+            {
+                if (!AccessClear.CarWaiting(gap, speed, takes, HeldByCrossing(car, accessLane))) return false;
+                m_HitCar = car;
+                m_WaitHit = true;
+                return true;
+            }
+
+            /// <summary>
+            /// JR-T-052: the car's blocker is a person on this crossing: on the judged pavement lane, or on another pedestrian lane
+            /// over the same access lane (its LaneOverlap buffer).
+            /// </summary>
+            private bool HeldByCrossing(Entity car, Entity accessLane)
+            {
+                if (!m_BlockerData.TryGetComponent(car, out Blocker cb) || cb.m_Blocker == Entity.Null) return false;
+                bool person = m_HumanEntityData.HasComponent(cb.m_Blocker);
+                if (!person || !m_HumanLaneData.TryGetComponent(cb.m_Blocker, out HumanCurrentLane hl)) return false;
+                bool here = hl.m_Lane == m_Pavement;
+                if (!here && m_LaneOverlaps.TryGetBuffer(accessLane, out DynamicBuffer<LaneOverlap> aov))
+                    for (int k = 0; k < aov.Length && !here; k++) here = aov[k].m_Other == hl.m_Lane;
+                return AccessClear.HeldByPersonOnCrossing(person, here);
+            }
+
+            /// <summary>Collects moving objects whose bounds meet a box (JR-T-052 feeder search), at most AccessClear.MaxFeeders.</summary>
+            private struct FeederIterator : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>, IUnsafeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
+            {
+                public Bounds2 m_Box;
+                public FixedList512Bytes<Entity> m_Found;
+
+                public bool Intersect(QuadTreeBoundsXZ bounds) => MathUtils.Intersect(m_Box, bounds.m_Bounds.xz);
+
+                public void Iterate(QuadTreeBoundsXZ bounds, Entity item)
+                {
+                    if (m_Found.Length >= AccessClear.MaxFeeders || !MathUtils.Intersect(m_Box, bounds.m_Bounds.xz)) return;
+                    m_Found.Add(item);
+                }
+            }
+
+            /// <summary>
+            /// JR-T-052: cars on a lane FEEDING the access lane (way out: the lot's own lane; the game lists a car only on its current
+            /// lane, so a car waiting in the lot is never on the access lane's objects). One moving-object search of the overlap
+            /// point +- AccessClear.FeederSearch; a car counts when its path takes this access lane (first navigation lanes), its
+            /// front is within AccessClear.WaitReach before the overlap, and it waits there for people on this crossing or pulls
+            /// away (Core AccessClear.FeederCarCounts). Cars on the access lane itself and on the road lane already read are skipped.
+            /// </summary>
+            private bool FeederBusy(Entity accessLane, Curve ac, float otherStart, float clear, Entity roadRead)
+            {
+                Add(AccessClearCounts.FeederSearches, 1);
+                float3 point = MathUtils.Position(ac.m_Bezier, otherStart);
+                var it = new FeederIterator { m_Box = new Bounds2(point.xz - AccessClear.FeederSearch, point.xz + AccessClear.FeederSearch) };
+                m_MovingTree.Iterate(ref it);
+                for (int k = 0; k < it.m_Found.Length; k++)
+                {
+                    Entity car = it.m_Found[k];
+                    if (!m_CarLaneObjData.TryGetComponent(car, out CarCurrentLane cl)) continue;
+                    if (cl.m_Lane == accessLane || (roadRead != Entity.Null && cl.m_Lane == roadRead)) continue;
+                    if (!Candidate(car, out CarData data, out float front, out _)) continue;
+                    if (!Takes(car, accessLane)) continue;
+                    if (!m_TransformData.TryGetComponent(car, out Game.Objects.Transform t)) continue;
+                    if (++m_CarsRead > AccessClear.MaxCars) return false;
+                    float3 fwd = math.forward(t.m_Rotation);
+                    float3 f = t.m_Position + fwd * front;
+                    float2 d = point.xz - f.xz;
+                    float gap = math.length(d) * (math.dot(d, fwd.xz) >= 0f ? 1f : -1f);
+                    float speed = m_MovingData.TryGetComponent(car, out Moving mv) ? math.dot(mv.m_Velocity.xz, math.normalizesafe(fwd.xz)) : 0f;
+                    float braking = VehicleUtils.GetBrakingDistance(data, math.max(0f, speed), 4f / 15f);
+                    if (!AccessClear.FeederCarCounts(gap, speed, braking, clear, true, HeldByCrossing(car, accessLane), out bool waiting)) continue;
+                    m_HitCar = car;
+                    m_WaitHit = waiting;
+                    return true;
                 }
                 return false;
             }

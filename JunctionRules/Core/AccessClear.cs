@@ -10,7 +10,8 @@ namespace JunctionRules.Core
     /// <list type="bullet">
     /// <item>Give way: a person still before the access, whose game target already lies past its near edge, is held at that
     ///   edge while a car could reach the access before the person is across plus 1 s (G11's judgement, UnmarkedCrossing.CarBlocks,
-    ///   at walking speed). A standing car never holds them. At most <see cref="MaxWaitSeconds"/>, then the game's behaviour
+    ///   at walking speed). A standing car holds them only while it WAITS at the access for people on that crossing (JR-T-052,
+    ///   <see cref="CarWaiting"/>). At most <see cref="MaxWaitSeconds"/>, then the game's behaviour
     ///   (people walking through; a waiter has no max wait).</item>
     /// <item>Keep it clear (people walking through): a person who would come to rest on the access (the person ahead they queue
     ///   behind stands on it or too close past it) waits before it until there is room past it.</item>
@@ -118,6 +119,70 @@ namespace JunctionRules.Core
         /// <summary>One approaching car against the access: G11's CarBlocks (gap to the overlap start on the car's lane, speed, braking, clear time).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool CarBlocks(float gap, float speed, float braking, float clearTime) => UnmarkedCrossing.CarBlocks(gap, speed, braking, clearTime);
+
+        // ---- JR-T-052 (JR 1.6.2, owner 23 Nov 2026: "pedestrians don't give way enough"): a car WAITING at an access ----
+
+        /// <summary>
+        /// Metres before the overlap start (car front to the access lane's overlap with the pavement, along the car's path) within
+        /// which a car standing for people counts as waiting AT the access. Live (school gate, Lowrite Avenue, 23 Nov): cars stood
+        /// with their front about 0.5-2.5 m before the walkers; a car queued behind another stands 5 m+ back (and its blocker is
+        /// that car, not a person).
+        /// </summary>
+        public const float WaitReach = 4f;
+
+        /// <summary>
+        /// The car's binding reason is people on THIS crossing: its Blocker is a person (the game's pedestrian check, why
+        /// stock_pedestrian, or the B1 floor) whose current lane is this pavement lane or another pedestrian lane over the same
+        /// access lane. Anything else (exit give-way G7, exit box room, car ahead, signal, no blocker) = not held by people.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool HeldByPersonOnCrossing(bool blockerIsPerson, bool blockerOnThisCrossing) => blockerIsPerson && blockerOnThisCrossing;
+
+        /// <summary>
+        /// JR-T-047 said "a standing car never holds them" (G11's CarBlocks needs 0.5 m/s): a car that stopped at the gate for a
+        /// stream of people then waited for the whole stream. Now a STANDING (or near-standing: below G11's 0.5 m/s, the exact
+        /// complement of <see cref="CarBlocks"/>) car whose path takes this access lane, front at or before the overlap start
+        /// (gap &gt;= 0: a car standing ON the crossing is the game's clamp + the people pass, 0.3.6) and within
+        /// <see cref="WaitReach"/>, and whose binding reason is people on this crossing (<see cref="HeldByPersonOnCrossing"/>),
+        /// holds people still before the access, so those on it clear and the car goes. Way out (in the lot) and way in (from
+        /// the road) alike.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CarWaiting(float gap, float speed, bool pathTakesAccess, bool heldByPersonOnCrossing) =>
+            pathTakesAccess && heldByPersonOnCrossing && speed < UnmarkedCrossing.StandingSpeed && speed > -UnmarkedCrossing.StandingSpeed
+            && gap >= 0f && gap <= WaitReach;
+
+        /// <summary>
+        /// A car seen on a lane FEEDING the access (way out: the lot's own lane; the game lists a car only on its current lane, so
+        /// the access lane's objects never hold a car waiting in the lot): it counts when it waits for people on this crossing
+        /// (<see cref="CarWaiting"/>), or when it moves and G11's <see cref="CarBlocks"/> says it reaches the access in time, but
+        /// only within <see cref="WaitReach"/> of the overlap (the car that waited and now pulls away; farther lot traffic is not
+        /// read). Out: waiting = the hold is for a waiting car (counters).
+        /// </summary>
+        public static bool FeederCarCounts(float gap, float speed, float braking, float clearTime, bool pathTakesAccess, bool heldByPersonOnCrossing, out bool waiting)
+        {
+            waiting = CarWaiting(gap, speed, pathTakesAccess, heldByPersonOnCrossing);
+            if (waiting) return true;
+            if (!pathTakesAccess || !(gap >= 0f) || gap > WaitReach) return false;
+            return CarBlocks(gap, speed, braking, clearTime);
+        }
+
+        /// <summary>Half size (m) of the moving-object search box around the overlap point for feeding cars: reach + a car's length.</summary>
+        public const float FeederSearch = WaitReach + 6f;
+
+        /// <summary>Most moving objects read from one feeder search (more: not read).</summary>
+        public const int MaxFeeders = 16;
+
+        /// <summary>
+        /// Counts a person held for a waiting car once per hold episode (the "people held for a waiting car" counter): true the
+        /// first time in this episode.
+        /// </summary>
+        public static bool FirstWaitingCarHold(ref State s)
+        {
+            if (s.WaitCarCounted != 0) return false;
+            s.WaitCarCounted = 1;
+            return true;
+        }
 
         /// <summary>
         /// A road car counts for an access way in only when its navigation lanes take the access lane (unknown routes do not
@@ -401,6 +466,8 @@ namespace JunctionRules.Core
             public byte NoPlaceCounted;
             /// <summary>Last frame the person was seen without a waiting place (keeps the state alive for the sweep).</summary>
             public uint Seen;
+            /// <summary>JR-T-052: this episode already counted as "people held for a waiting car".</summary>
+            public byte WaitCarCounted;
         }
 
         /// <summary>What happened in one judgement (for the counters).</summary>
@@ -738,7 +805,11 @@ namespace JunctionRules.Core
     {
         /// <summary>Person-updates (16 frames each) of a person standing (&lt; 0.1 m/s) on an access overlap.</summary>
         public const int PeopleStanding = 0;
-        /// <summary>Car-updates of a car standing on an access lane whose blocker is a person on that access (B1 floor / game stop).</summary>
+        /// <summary>
+        /// Car-updates of a car standing ON an access lane whose blocker is a person STANDING on that access (B1 floor / game stop).
+        /// A car waiting before the pavement (in the lot, or on the road) for people walking across is not counted here (JR-T-052:
+        /// see <see cref="WaitingCarHolds"/> / <see cref="WaitingCarUpdates"/>).
+        /// </summary>
         public const int CarStepsHeld = 1;
         /// <summary>Give-way hold episodes (a car could reach the access).</summary>
         public const int GiveWayHolds = 2;
@@ -764,7 +835,13 @@ namespace JunctionRules.Core
         public const int PlaceCapHits = 12;
         /// <summary>Waiters held at an access edge for <see cref="AccessClear.WaiterEdgeSeconds"/> who got a place on their own side instead (F5).</summary>
         public const int OwnSidePlaces = 13;
-        public const int Count = 14;
+        /// <summary>JR-T-052: hold episodes (per person and access edge) in which a car WAITING at the access for people on it held the person.</summary>
+        public const int WaitingCarHolds = 14;
+        /// <summary>JR-T-052: person-updates held for a waiting car (of <see cref="HeldUpdates"/>).</summary>
+        public const int WaitingCarUpdates = 15;
+        /// <summary>JR-T-052: moving-object searches for cars on a lane feeding an access (the new cost driver; only for a person about to step on with no car seen yet).</summary>
+        public const int FeederSearches = 16;
+        public const int Count = 17;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -782,10 +859,12 @@ namespace JunctionRules.Core
                 + ", max-wait releases " + d[MaxWaitReleases].ToString(ci)
                 + ", spots moved " + d[SpotsMoved].ToString(ci) + " (stop waiters " + d[StopSpotsMoved].ToString(ci) + ")"
                 + ", no waiting place " + d[NoPlace].ToString(ci)
+                + ", held for a waiting car " + d[WaitingCarHolds].ToString(ci) + " (updates " + d[WaitingCarUpdates].ToString(ci) + ")"
                 + ", scanned " + d[PeopleOnAccessLanes].ToString(ci) + "/" + d[OverlapReads].ToString(ci)
                 + (d[OwnSidePlaces] > 0 ? ", own-side places " + d[OwnSidePlaces].ToString(ci) : "")
                 + (d[CapHits] > 0 ? ", car cap hits " + d[CapHits].ToString(ci) : "")
                 + (d[PlaceCapHits] > 0 ? ", place cap hits " + d[PlaceCapHits].ToString(ci) : "")
+                + (d[FeederSearches] > 0 ? ", feeder searches " + d[FeederSearches].ToString(ci) : "")
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 
@@ -794,7 +873,7 @@ namespace JunctionRules.Core
         {
             if (d == null || d.Length < Count) return false;
             for (int i = 0; i < PeopleOnAccessLanes; i++) if (d[i] != 0) return true;
-            return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0;
+            return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0;
         }
     }
 }

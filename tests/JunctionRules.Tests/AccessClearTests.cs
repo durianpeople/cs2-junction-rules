@@ -395,6 +395,10 @@ namespace JunctionRules.Tests
             /// <summary>Every person's last position (creation order; crowd first) and whether B2 ever moved their spot.</summary>
             public List<float> Final;
             public List<bool> Moved;
+            /// <summary>JR-T-052: hold episodes for a waiting car, person-steps held for one, people spawned, people B2 held at all, B2 hold seconds (all kinds), per-car standing seconds.</summary>
+            public int WaitCarHolds, WaitCarSteps, People, PeopleHeld;
+            public float B2HoldSeconds, MaxB2Hold;
+            public List<float> CarWaits;
             public float FreeFirst, PersonWait, MaxHold, MaxHoldWaiter, CarWait, ClearedAt, FreeAt, FirstCarAt;
             public override string ToString() =>
                 $"cars {Cars}, standing on the drive {StandSteps} (of it past the edge tolerance {StandInner}), car held by a person {CarHeldSteps}, car wait {CarWait:0}s, people wait {PersonWait:0}s, boarded {Boarded} (left waiting at the end {LeftWaiting}), " +
@@ -465,7 +469,12 @@ namespace JunctionRules.Tests
         /// the widening). The game's own clamp, the car and the "standing on the drive" counts keep the game's span.
         /// geo = the drive's game span (default the live 2.7 m, JR-T-051c); gateOnWide = the 21889af give-way gate (judged on the
         /// widened span; comparison only).
-        internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf, FbGeo geo = null, bool gateOnWide = false)
+        /// JR-T-052: carOut = share of cars LEAVING the lot (start standing 6 m before the pavement, the lot's lane; the rest turn in from
+        /// the road); waitCar = the 1.6.2 waiting-car rule (false = ba726f2); outSeen = metres of the access lane before the overlap (a
+        /// leaving car is on the access lane, so seen by ba726f2, only from there; the school gate ~1.5 m); roadHold = seconds a leaving
+        /// car waits at the pavement edge for road traffic (G7: binding reason a vehicle, not people).
+        internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf, FbGeo geo = null, bool gateOnWide = false,
+            float carOut = 0f, bool waitCar = true, float outSeen = 1.5f, float roadHold = 0f)
         {
             geo ??= FbLive;
             float gLo = geo.Lo, gHi = geo.Hi, wayA = geo.WayA, wayB = geo.WayB;   // the game's car span, the SUV's range
@@ -474,8 +483,10 @@ namespace JunctionRules.Tests
             var res = default(B2Result);
             res.ClearedAt = -1f; res.FreeAt = -1f; res.FirstCarAt = -1f; res.FreeFirst = -1f;
             float nextWaiter = waiterGap * (float)rng.NextDouble(), nextWalker = walkerGap * (float)rng.NextDouble(), nextCar = !drive ? float.MaxValue : crowd > 0 ? 0f : carGap * (float)rng.NextDouble(), nextBus = busGap;
-            float carX = 0f, carV = 0f, carStood = 0f;
-            bool car = false;
+            float carX = 0f, carV = 0f, carStood = 0f, roadLeft = 0f;
+            bool car = false, leaving = false, carHeldByPerson = false;
+            res.CarWaits = new List<float>();
+            var heldSet = new HashSet<B2Person>();
             const float carLen = 4.5f, pave = 3.5f;
             AccessClear.Spans spans = drive ? FbWide(widen, geo) : default, game = drive ? FbSpans(geo) : default;
             float wLo = drive ? spans.Lo(0) : gLo, wHi = drive ? spans.Hi(0) : gHi;   // B2's span (widened)
@@ -532,14 +543,14 @@ namespace JunctionRules.Tests
                 {
                     bool west = westOnly || rng.NextDouble() < 0.5;
                     var nw = new B2Person { Pos = west ? 0f : FbLane, Dir = west ? 1f : -1f, Spot = stop, Stop = stop, Waiter = true };
-                    people.Add(nw); all.Add(nw);
+                    people.Add(nw); all.Add(nw); res.People++;
                     nextWaiter = t + waiterGap * (0.5f + (float)rng.NextDouble());
                 }
                 if (t >= nextWalker)
                 {
                     bool west = rng.NextDouble() < 0.5;
                     var nk = new B2Person { Pos = west ? 0f : FbLane, Dir = west ? 1f : -1f, Spot = west ? FbLane + 1f : -1f };
-                    people.Add(nk); all.Add(nk);
+                    people.Add(nk); all.Add(nk); res.People++;
                     nextWalker = t + walkerGap * (0.5f + (float)rng.NextDouble());
                 }
                 if (t >= nextBus)
@@ -547,10 +558,17 @@ namespace JunctionRules.Tests
                     foreach (var p in people) if (!p.Done && p.Waiter && p.Standing && Math.Abs(p.Pos - stop) < 15f) { p.Done = true; res.Boarded++; }
                     nextBus = t + busGap;
                 }
-                if (!car && t >= nextCar) { car = true; carX = -40f; carV = 10f; carStood = 0f; }
+                if (!car && t >= nextCar)
+                {
+                    car = true; carStood = 0f; carHeldByPerson = false;
+                    leaving = carOut > 0f && rng.NextDouble() < carOut;
+                    if (leaving) { carX = -6f; carV = 0f; roadLeft = roadHold; } else { carX = -40f; carV = 10f; roadLeft = 0f; }
+                }
                 bool carOn = car && carX >= 0f && carX - carLen < pave;
                 float carReach = carV * carV / 10f + carV * 0.5f;
-                bool carCovering = car && (carOn || (carV > 0.5f && -carX <= carReach + 1f));
+                // the game's clamp (CheckOverlapLane) needs the car's lane object on the ACCESS lane: a leaving car in the lot (on the
+                // lot's own lane until outSeen m before the overlap) clamps nobody (JR-T-052)
+                bool carCovering = car && (carOn || (carV > 0.5f && -carX <= carReach + 1f && (!leaving || -carX <= outSeen)));
 
                 foreach (var p in people)
                 {
@@ -661,7 +679,17 @@ namespace JunctionRules.Tests
                     if (pol == B2Policy.B2 && gj >= 0 && AccessClear.TargetPast(next + dir * 1f, jLo, jHi, forward) && !p.StockHeld)
                     {
                         float clear = AccessClear.ClearTime(p.Pos, jLo, jHi, forward, B2Walk);
-                        bool busy = car && !carOn && carX < 0f && AccessClear.CarBlocks(-carX, carV, carV * carV / 10f, clear);
+                        // a leaving car is on the lot's lane (not the access lane) until outSeen metres before the overlap: ba726f2 sees it only then
+                        bool seen = !leaving || -carX <= outSeen;
+                        bool busy = car && !carOn && carX < 0f && seen && AccessClear.CarBlocks(-carX, carV, carV * carV / 10f, clear);
+                        bool waitHit = false;
+                        if (waitCar && car && !busy && !carOn && carX <= 0f)
+                        {
+                            // JR-T-052: a car waiting at the access for people on it (on the access lane, the road, or the lot's lane: the
+                            // feeder search), or one pulling away within WaitReach of the overlap on the lot's lane
+                            if (AccessClear.CarWaiting(-carX, carV, true, carHeldByPerson)) { busy = true; waitHit = true; }
+                            else if (!seen && AccessClear.FeederCarCounts(-carX, carV, carV * carV / 10f, clear, true, carHeldByPerson, out waitHit)) busy = true;
+                        }
                         // JR-T-051c: still before the widened span: a moving car on the drive holds them at the widened edge (the game's
                         // clamp would stop them at the car span's edge, inside the strip); the car's front past the pavement start,
                         // its rear not past the pavement end (Core CarOnSpan, the car lane in m from the pavement's near side)
@@ -678,14 +706,21 @@ namespace JunctionRules.Tests
                         if (ev == AccessClear.Event.Cleared) p.LastClear = t;
                         if (ev == AccessClear.Event.MaxWait) res.MaxWaits++;
                         if (hold && p.Waiter) GiveUp(p, forward);   // F5: still kept at the edge this step, never onto the drive
+                        if (hold && waitHit && p.St.Kind == AccessClear.KindGiveWay)
+                        {
+                            res.WaitCarSteps++;
+                            if (AccessClear.FirstWaitingCarHold(ref p.St)) res.WaitCarHolds++;
+                        }
                         if (hold)
                         {
+                            heldSet.Add(p); res.B2HoldSeconds += B2Dt;
                             // never trap (JR-T-051c): a B2 hold on a person already on the game's car span
                             if (AccessClear.On(p.Pos, gLo + AccessClear.EdgeTolerance, gHi - AccessClear.EdgeTolerance)) res.TrappedHolds++;
                             if (forward ? next > wEdge : next < wEdge) next = forward ? Math.Max(p.Pos, Math.Min(next, wEdge)) : Math.Min(p.Pos, Math.Max(next, wEdge));
                             // longest hold = the person's TOTAL B2 hold at this access edge (all holds of the episode, F2)
                             if (p.HoldKey != key) { p.HoldKey = key; p.HoldRun = 0f; }
                             p.HoldRun += B2Dt; res.PersonWait += B2Dt;
+                            if (p.HoldRun > res.MaxB2Hold) res.MaxB2Hold = p.HoldRun;
                             if (p.Waiter) { if (p.HoldRun > res.MaxHoldWaiter) res.MaxHoldWaiter = p.HoldRun; }
                             else if (p.HoldRun > res.MaxHold) res.MaxHold = p.HoldRun;
                         }
@@ -723,6 +758,14 @@ namespace JunctionRules.Tests
                 float limit = 10f, turn = 4f;
                 if (carX < -5f) limit = Math.Max(turn, (float)Math.Sqrt(turn * turn + 2f * 3f * (-5f - carX)));
                 else limit = turn;
+                // JR-T-052: a leaving car waits at the pavement edge for road traffic first (G7: its binding reason is a vehicle)
+                float roadLimit = float.MaxValue;
+                if (leaving && roadLeft > 0f)
+                {
+                    roadLimit = carX < -0.5f ? (float)Math.Sqrt(2f * 5f * Math.Max(0f, -0.5f - carX)) : 0f;
+                    if (carX >= -1f && carV < 0.5f) roadLeft -= B2Dt;
+                    if (roadLimit < limit) limit = roadLimit;
+                }
                 bool byPerson = false, standingInWay = false;
                 if (carX - carLen < pave)
                 {
@@ -747,11 +790,12 @@ namespace JunctionRules.Tests
                 if (carOn && carV >= 0.5f && standingInWay) res.PushedInWay++;
                 carV = limit < carV ? Math.Max(limit, carV - 8f * B2Dt) : Math.Min(limit, carV + 3f * B2Dt);
                 if (carV < 0.5f) { carStood += B2Dt; res.CarWait += B2Dt; if (byPerson) res.CarHeldSteps++; }
-                else carStood = 0f;
+                // the car's Blocker as the game keeps it: a person while a person binds it (read by the people's next judgement)
+                carHeldByPerson = byPerson && carV < 0.5f;
                 carX += carV * B2Dt;
                 if (carX - carLen > pave + 2f)
                 {
-                    car = false; res.Cars++;
+                    car = false; res.Cars++; res.CarWaits.Add(carStood);
                     if (res.FirstCarAt < 0f) res.FirstCarAt = t;
                     nextCar = t + carGap * (0.5f + (float)rng.NextDouble());
                 }
@@ -764,6 +808,7 @@ namespace JunctionRules.Tests
             res.FreeAt = lastAny < 0f ? 0f : lastAny + B2Dt >= seconds - 0.01f ? -1f : lastAny + B2Dt;
             res.Final = all.Select(q => q.Pos).ToList();
             res.Moved = all.Select(q => q.Moved).ToList();
+            res.PeopleHeld = heldSet.Count;
             return res;
         }
 
@@ -772,6 +817,9 @@ namespace JunctionRules.Tests
             Cars = a.Cars + b.Cars, CapHits = a.CapHits + b.CapHits, StandWide = a.StandWide + b.StandWide, OwnSide = a.OwnSide + b.OwnSide, StandInner = a.StandInner + b.StandInner, LeftWaiting = a.LeftWaiting + b.LeftWaiting, NoPlace = a.NoPlace + b.NoPlace, Queued = a.Queued + b.Queued, StandSteps = a.StandSteps + b.StandSteps, CarHeldSteps = a.CarHeldSteps + b.CarHeldSteps, PushedInWay = a.PushedInWay + b.PushedInWay,
             TrappedHolds = a.TrappedHolds + b.TrappedHolds, Boarded = a.Boarded + b.Boarded, SpotsMoved = a.SpotsMoved + b.SpotsMoved, GiveWayHolds = a.GiveWayHolds + b.GiveWayHolds,
             RoomHolds = a.RoomHolds + b.RoomHolds, MaxWaits = a.MaxWaits + b.MaxWaits, StopGo = a.StopGo + b.StopGo, PeoplePasses = a.PeoplePasses + b.PeoplePasses,
+            WaitCarHolds = a.WaitCarHolds + b.WaitCarHolds, WaitCarSteps = a.WaitCarSteps + b.WaitCarSteps, People = a.People + b.People, PeopleHeld = a.PeopleHeld + b.PeopleHeld,
+            B2HoldSeconds = a.B2HoldSeconds + b.B2HoldSeconds, MaxB2Hold = Math.Max(a.MaxB2Hold, b.MaxB2Hold),
+            CarWaits = (a.CarWaits ?? new List<float>()).Concat(b.CarWaits ?? new List<float>()).ToList(),
             PersonWait = a.PersonWait + b.PersonWait, CarWait = a.CarWait + b.CarWait, MaxHold = Math.Max(a.MaxHold, b.MaxHold), MaxHoldWaiter = Math.Max(a.MaxHoldWaiter, b.MaxHoldWaiter),
         };
 
@@ -967,6 +1015,118 @@ namespace JunctionRules.Tests
             Check(same && bn.SpotsMoved == 0 && bn.OwnSide == 0, "JR-T-051b no drive: positions identical to stock with the widening on");
         }
 
+        /// <summary>JR-T-052 core: the waiting-car judgement (Core AccessClear.CarWaiting / FeederCarCounts / FirstWaitingCarHold).</summary>
+        private static void AccessClearWaitingCarCoreTests()
+        {
+            // a standing car, front 0.5 m before the overlap, path takes the access, blocker a person on this crossing: waits
+            Check(AccessClear.CarWaiting(0.5f, 0f, true, true), "JR-T-052: a standing car before the pavement, held by people on it, waits at the access");
+            Check(AccessClear.CarWaiting(0f, 0.2f, true, true) && AccessClear.CarWaiting(AccessClear.WaitReach, 0.49f, true, true), "JR-T-052: near-standing (< 0.5 m/s), front at the overlap start or 4 m before it: waits");
+            Check(!AccessClear.CarWaiting(-0.1f, 0f, true, true), "JR-T-052: a car standing ON the crossing is not a waiting car (the game's clamp + the people pass, 0.3.6)");
+            Check(!AccessClear.CarWaiting(AccessClear.WaitReach + 0.1f, 0f, true, true), "JR-T-052: a car farther back (queued behind) does not count");
+            Check(!AccessClear.CarWaiting(0.5f, 0.5f, true, true) && !AccessClear.CarWaiting(0.5f, -0.6f, true, true), "JR-T-052: a moving car is G11's CarBlocks, not a waiting car");
+            Check(!AccessClear.CarWaiting(0.5f, 0f, true, false), "JR-T-052: binding reason not people on this crossing (exit give-way, box room, car ahead): people not held");
+            Check(!AccessClear.CarWaiting(0.5f, 0f, false, true), "JR-T-052: a car whose path does not take this access: no hold");
+            Check(AccessClear.HeldByPersonOnCrossing(true, true) && !AccessClear.HeldByPersonOnCrossing(true, false) && !AccessClear.HeldByPersonOnCrossing(false, true),
+                "JR-T-052: held by a person on THIS crossing only");
+            // feeder (the lot's own lane, way out): waiting, or pulling away within WaitReach
+            Check(AccessClear.FeederCarCounts(1f, 0f, 0f, 2f, true, true, out bool w1) && w1, "JR-T-052 feeder: a car waiting in the lot counts (waiting)");
+            Check(AccessClear.FeederCarCounts(2f, 2f, 0.4f, 2f, true, false, out bool w2) && !w2, "JR-T-052 feeder: the waiting car pulling away (2 m/s, 2 m) counts as a moving car");
+            Check(!AccessClear.FeederCarCounts(AccessClear.WaitReach + 1f, 8f, 6f, 3f, true, false, out _), "JR-T-052 feeder: lot traffic farther than WaitReach is not read");
+            Check(!AccessClear.FeederCarCounts(1f, 0f, 0f, 2f, true, false, out _), "JR-T-052 feeder: a standing car held by something else does not count");
+            Check(!AccessClear.FeederCarCounts(1f, 2f, 0.4f, 2f, false, true, out _), "JR-T-052 feeder: a car whose path does not take the access does not count");
+            Check(!AccessClear.FeederCarCounts(-0.5f, 0f, 0f, 2f, true, true, out _), "JR-T-052 feeder: front past the overlap start: not a waiting car");
+            // moving car path unchanged: CarWaiting never fires for a moving car, so busy for a moving car = CarBlocks exactly
+            bool same = true;
+            for (float gap = 0.5f; gap < 40f; gap += 1.3f)
+                for (float v = 0.5f; v < 15f; v += 0.7f)
+                    for (float clr = 0f; clr < 6f; clr += 1.1f)
+                    {
+                        bool before = AccessClear.CarBlocks(gap, v, v * v / 10f, clr);
+                        bool after = before || AccessClear.CarWaiting(gap, v, true, true);
+                        if (before != after) same = false;
+                    }
+            Check(same, "JR-T-052: moving cars judged exactly as before (CarBlocks)");
+            // per person and edge: the max wait stays (walking through 20 s; a waiter has none), counted once per episode
+            var st = default(AccessClear.State);
+            uint f0 = 1000, key = AccessClear.EdgeKey(5, 1, 0, true);
+            bool held = AccessClear.Step(ref st, false, key, true, false, f0, out var ev0);
+            Check(held && ev0 == AccessClear.Event.HoldStart && st.Kind == AccessClear.KindGiveWay, "JR-T-052: a person before the edge is held (give-way) for a waiting car");
+            Check(AccessClear.FirstWaitingCarHold(ref st) && !AccessClear.FirstWaitingCarHold(ref st), "JR-T-052: 'people held for a waiting car' counts once per episode");
+            AccessClear.Event evm = AccessClear.Event.None;
+            uint f;
+            for (f = f0 + 16; f < f0 + 40 * 60; f += 16)
+            {
+                if (!AccessClear.Step(ref st, true, key, true, false, f, out evm)) break;
+            }
+            Check(evm == AccessClear.Event.MaxWait && Math.Abs((f - f0) / 60f - AccessClear.MaxWaitSeconds) < 0.3f,
+                $"JR-T-052: a car that never moves: the held person goes after the {AccessClear.MaxWaitSeconds} s max wait ({(f - f0) / 60f:0.0} s)");
+            var st2 = default(AccessClear.State);
+            AccessClear.Step(ref st2, false, AccessClear.EdgeKey(6, 1, 0, true), true, false, 5000, out _);
+            AccessClear.FirstWaitingCarHold(ref st2);
+            AccessClear.Step(ref st2, false, AccessClear.EdgeKey(6, 1, 1, true), true, false, 5016, out _);
+            Check(AccessClear.FirstWaitingCarHold(ref st2), "JR-T-052: a new access edge = a new episode (counted again)");
+            // never trap: a person on the car span is not judged at all
+            var game = default(AccessClear.Spans); game.Add(19.3f, 22.0f);
+            var wide = default(AccessClear.Spans); wide.Add(17.8f, 23.5f);
+            Check(AccessClear.GiveWaySpan(20.5f, true, game, wide, out _, out _, out _, out _, out _) < 0 && AccessClear.GiveWaySpan(17f, true, game, wide, out _, out _, out _, out _, out _) == 0,
+                "JR-T-052: never trap: someone on the crossing is never held (only people still before it)");
+            var d = new long[AccessClearCounts.Count];
+            d[AccessClearCounts.WaitingCarHolds] = 7; d[AccessClearCounts.WaitingCarUpdates] = 40; d[AccessClearCounts.FeederSearches] = 9;
+            string t = AccessClearCounts.Format(d, true);
+            Check(AccessClearCounts.Any(d) && t.Contains("held for a waiting car 7 (updates 40)") && t.Contains("feeder searches 9"), "JR-T-052 counters text");
+        }
+
+        private static string Pct(List<float> xs, double q)
+        {
+            if (xs == null || xs.Count == 0) return "-";
+            var o = xs.OrderBy(v => v).ToList();
+            return o[Math.Min(o.Count - 1, (int)Math.Ceiling(q * o.Count) - 1)].ToString("0.0");
+        }
+
+        private static string StreamRow(B2Result r) =>
+            $"cars {r.Cars} | car-steps held by a person {r.CarHeldSteps} | car wait mean/max/p95 {(r.CarWaits.Count > 0 ? r.CarWaits.Average() : 0):0.0} / {(r.CarWaits.Count > 0 ? r.CarWaits.Max() : 0):0.0} / {Pct(r.CarWaits, 0.95)} s"
+            + $" | held for a waiting car {r.WaitCarHolds} ({r.WaitCarSteps} steps) | max-wait releases {r.MaxWaits} | people held {r.PeopleHeld}/{r.People}, B2 wait mean/max {(r.PeopleHeld > 0 ? r.B2HoldSeconds / r.PeopleHeld : 0):0.0} / {r.MaxB2Hold:0.0} s"
+            + $" | standing on drive {r.StandSteps} ({r.StandInner}) | into in-way {r.PushedInWay} | held inside {r.TrappedHolds} | stop-go {r.StopGo}";
+
+        /// <summary>
+        /// JR-T-052: school out at a gate: a stream of people both ways along the pavement (one every ~0.6 s), cars leaving the lot
+        /// and turning in (one every ~10 s, half each), 30 x 600 s. Before = ba726f2 (no waiting-car rule; a leaving car seen only on
+        /// the access lane, 1.5 m before the pavement), after = 1.6.2.
+        /// </summary>
+        private static void AccessClearWaitingCarSceneTests()
+        {
+            B2Result Sum(int n, Func<int, B2Result> run) { B2Result r = default; for (int k = 0; k < n; k++) r = B2Sum(r, run(k)); return r; }
+            var scenes = new (string Name, int N, Func<int, bool, B2Policy, B2Result> Run)[]
+            {
+                ("school out: stream 0.6 s, cars 10 s (half leaving)", 30, (k, w, pol) => B2Run(2000 + k, pol, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 0.5f, waitCar: w)),
+                ("school out, leaving only", 30, (k, w, pol) => B2Run(2100 + k, pol, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 1f, waitCar: w)),
+                ("school out, turning in only", 30, (k, w, pol) => B2Run(2200 + k, pol, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 0f, waitCar: w)),
+                ("busy pavement: stream 2 s, cars 20 s (half leaving)", 30, (k, w, pol) => B2Run(2300 + k, pol, 600f, 1e9f, 2f, 20f, 1e9f, 0, carOut: 0.5f, waitCar: w)),
+                ("stream + exit give-way 8 s (road traffic) per leaving car", 30, (k, w, pol) => B2Run(2400 + k, pol, 600f, 1e9f, 0.6f, 15f, 1e9f, 0, carOut: 1f, waitCar: w, roadHold: 8f)),
+                ("stream + waiters (stop on the drive), cars 10 s", 30, (k, w, pol) => B2Run(2500 + k, pol, 600f, 12f, 0.6f, 10f, 120f, 0, carOut: 0.5f, waitCar: w)),
+            };
+            foreach (var sc in scenes)
+            {
+                B2Result off = Sum(sc.N, k => sc.Run(k, false, B2Policy.Off)), before = Sum(sc.N, k => sc.Run(k, false, B2Policy.B2)), after = Sum(sc.N, k => sc.Run(k, true, B2Policy.B2));
+                Console.WriteLine($"  WAITCAR {sc.Name}: off     [{StreamRow(off)}]");
+                Console.WriteLine($"  WAITCAR {sc.Name}: ba726f2 [{StreamRow(before)}]");
+                Console.WriteLine($"  WAITCAR {sc.Name}: 1.6.2   [{StreamRow(after)}]");
+                Check(after.PushedInWay == 0 && after.TrappedHolds == 0 && after.StandInner == 0, $"JR-T-052 {sc.Name}: never into a person in the way, never trapped, nobody standing on the drive");
+                Check(before.WaitCarHolds == 0, $"JR-T-052 {sc.Name}: ba726f2 has no waiting-car holds");
+                Check(after.MaxB2Hold <= AccessClear.MaxWaitSeconds + 0.6f || after.MaxHoldWaiter > 0f, $"JR-T-052 {sc.Name}: total hold per person within the max wait ({after.MaxB2Hold:0.0} s)");
+                Check(after.CarHeldSteps <= before.CarHeldSteps, $"JR-T-052 {sc.Name}: no more car-steps held by a person than ba726f2 ({after.CarHeldSteps} vs {before.CarHeldSteps})");
+                Check(after.CarWait <= before.CarWait * 1.02f + 1f, $"JR-T-052 {sc.Name}: cars wait no longer in total than with ba726f2 ({after.CarWait:0} vs {before.CarWait:0} s)");
+                Check(after.Cars >= before.Cars, $"JR-T-052 {sc.Name}: at least as many cars through as ba726f2 ({after.Cars} vs {before.Cars})");
+                if (sc.Name.StartsWith("stream + exit give-way"))
+                {
+                    // the waiting-car rule proper: the car waits at the pavement for road traffic, people step in front of it, then it
+                    // stands for them; 1.6.2 holds the stream for it, so it leaves when the road clears
+                    Check(after.WaitCarHolds > 0 && after.CarWaits.Max() < before.CarWaits.Max(), $"JR-T-052 {sc.Name}: people held for the waiting car, longest car wait down ({after.CarWaits.Max():0.0} vs {before.CarWaits.Max():0.0} s)");
+                }
+                if (sc.Name.StartsWith("school out:")) Check(after.CarHeldSteps < before.CarHeldSteps / 2, $"JR-T-052 {sc.Name}: car-steps held by a person at least halved");
+            }
+        }
+
         private static void AccessClearBenchTests()
         {
             // micro-benchmark of the Core work one person costs per update (judgement + spot + room + state step)
@@ -1025,6 +1185,18 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (!m_RuleOn) return false;") && sys.IndexOf("Add(AccessClearCounts.PeopleStanding, 1);") < sys.IndexOf("if (!m_RuleOn) return false;"),
                 "counters run with the setting off (before the rule gate)");
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessClear.cs"));
+            // JR-T-052: a car waiting at the access for people on that crossing holds the people still before it
+            Check(sys.Contains("m_MovingTree = m_ObjectSearchSystem.GetMovingSearchTree(true, out JobHandle treeDeps)") && sys.Contains("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);"),
+                "JR-T-052: the moving-object search tree is read with its dependency and the reader registered");
+            Check(sys.Split("if (Waits(o.m_LaneObject, accessLane, gap, speed, true)) return true;").Length - 1 == 2, "JR-T-052: waiting cars read on the access lane and on the road lane (way in)");
+            Check(sys.Contains("return AccessClear.HeldByPersonOnCrossing(person, here);") && sys.Contains("AccessClear.CarWaiting(gap, speed, takes, HeldByCrossing(car, accessLane))"),
+                "JR-T-052: only a car whose own blocker is a person on this crossing counts as waiting");
+            Check(sys.Contains("AccessClear.FeederCarCounts(gap, speed, braking, clear, true, HeldByCrossing(car, accessLane), out bool waiting)") && sys.Contains("if (!Takes(car, accessLane)) continue;")
+                && sys.Contains("m_Found.Length >= AccessClear.MaxFeeders"), "JR-T-052: feeder search bounded (MaxFeeders), path must take the access lane");
+            Check(!sys.Contains("GetStaticSearchTree") && sys.Split("m_MovingTree.Iterate(").Length - 1 == 1, "JR-T-052: one local moving-tree query, no other search");
+            Check(sys.Contains("Add(AccessClearCounts.WaitingCarUpdates, 1);") && sys.Contains("Add(AccessClearCounts.WaitingCarHolds, 1);") && sys.Contains("Add(AccessClearCounts.FeederSearches, 1);"),
+                "JR-T-052: waiting-car and feeder-search counters");
+            Check(core.Contains("gap >= 0f") && core.Contains("UnmarkedCrossing.StandingSpeed"), "JR-T-052: a waiting car stands BEFORE the overlap (people pass 0.3.6 handles one on it)");
             Check(sys.Contains("AccessClear.OffAccessPlace(spot, p, m, len, AccessClear.SpotMargin, closed, ref occ, out float place, out bool free)") && sys.Contains("m_WaypointData.HasComponent(next) || m_TaxiStandData.HasComponent(next)"),
                 "JR-T-051: waiters (incl. transit stop / taxi stand) on an access move to the nearest free place just off it (Core OffAccessPlace)");
             Check(sys.Contains("if (AccessClear.NearAccess(spot, m, AccessClear.SpotMargin) < 0) return false;")

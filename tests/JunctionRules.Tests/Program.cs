@@ -208,6 +208,8 @@ namespace JunctionRules.Tests
             ("AccessClearCoreTests", AccessClearCoreTests),
             ("AccessClearSceneTests", AccessClearSceneTests),
             ("AccessClearWidenTests", AccessClearWidenTests),
+            ("AccessClearWaitingCarCoreTests", AccessClearWaitingCarCoreTests),
+            ("AccessClearWaitingCarSceneTests", AccessClearWaitingCarSceneTests),
             ("AccessClearBenchTests", AccessClearBenchTests),
             ("AccessClearRepoTests", AccessClearRepoTests),
             ("ChainTests", ChainTests),
