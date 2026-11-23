@@ -86,6 +86,8 @@ namespace JunctionRules.Api
             if (set && car != 0 && book.Car != car)
                 notes.Add(book.Source == "selection" ? "a selected vehicle is tracked now; the API car is tracked when nothing is selected" : "the API car is tracked from the next driving step");
             if (history != 0 && book.HistoryOf(history) == null) notes.Add("no kept history for " + WhyBook.KeyText(history));
+            string access = JunctionRules.Systems.AccessClearSystem.Summary();   // JR-T-047 (B2): always-on counters
+            if (access != null) notes.Add(access);
             return book.Json(ModVersion, notes, history);
         }
 

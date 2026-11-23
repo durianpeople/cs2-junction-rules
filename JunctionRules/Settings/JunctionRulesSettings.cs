@@ -136,6 +136,17 @@ namespace JunctionRules.Settings
         public bool PeopleGiveWayUnmarked { get; set; }
         // JR-T-014d (G11) END
 
+        // JR-T-047 (B2) BEGIN
+        /// <summary>
+        /// JR-T-047 (B2, owner 20/23 Nov 2026): people keep building accesses clear: they give way to a car about to use a
+        /// drive, lot entrance or depot gate, never stop on one (they wait before it until there is room past it), and a waiting
+        /// spot on one moves just off it (Systems/AccessClearSystem.cs, Core/AccessClear.cs). Default off (research JR-T-034:
+        /// on after a live check); its counters run either way.
+        /// </summary>
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public bool PeopleKeepAccessesClear { get; set; }
+        // JR-T-047 (B2) END
+
         /// <summary>Read-only: what runs now and the version gate result.</summary>
         [SettingsUISection(kSection, kDrivingGroup)]
         public string Status => StatusText();
@@ -368,6 +379,7 @@ namespace JunctionRules.Settings
             ZebraRoomMargin = RoomScan.DefaultMargin;
             ExitGiveWay = true;
             PeopleGiveWayUnmarked = true; // JR-T-014d (G11)
+            PeopleKeepAccessesClear = AccessClear.DefaultOn; // JR-T-047 (B2)
             BoxObey = true;
             HideMarkingsUnderBoxes = false;
             BoxLookPast = true;   // JR-T-022
@@ -469,6 +481,12 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.PeopleGiveWayUnmarked)),
                     "On (default): people crossing a road where there is no zebra and no signal (an unmarked crossing) have no right of way. They wait at the kerb until the approaching cars leave a safe gap: no car on the lanes they cross, or about to turn into them, would reach them before they are across plus one second, judged from the cars' speed and braking distance. Cars do not stop for people waiting at or walking up to an unmarked crossing, but a car always stops for a person already on the road. Zebras and signal crossings work as before. Off: as in the game (cars give way to people at unmarked crossings as at zebras). Only while Car driving is Junction Rules. Changes take effect at the next simulation step." },
                 // JR-T-014d (G11) END
+
+                // JR-T-047 (B2) BEGIN
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.PeopleKeepAccessesClear)), "People keep building accesses clear" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.PeopleKeepAccessesClear)),
+                    "On: people on a pavement do not block the way into or out of a building (a drive, a car park entrance or a depot gate). They wait before it while a car could reach it before they are across plus one second (at most 20 seconds, then as in the game), they do not stop on it when the people ahead stand too close past it (they wait before it until there is room), and a waiting spot that lies on it, such as the waiting point of a bus stop, moves just off it on the same pavement. Nobody already on it is held there, and a car still always stops for a person in its way. Zebras and other crossings are not changed. Off (default): as in the game. Works with either Car driving setting. Changes take effect at the next simulation step." },
+                // JR-T-047 (B2) END
 
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.Status)), "Status" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.Status)), "What runs now, the result of the version check made at game start, and whether the copy can run (set up at the first simulation step). Reopen the options page to refresh." },
