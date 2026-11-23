@@ -131,6 +131,25 @@ namespace JunctionRules
                 }
             }
             // JR-T-047 (B2) END
+            // JR-T-052b BEGIN (owner 19 Nov 2026): pets and animals on pedestrian lanes are treated like people. The same three
+            // person systems run once more for animals (Systems/AnimalWalkerSystems.cs, shared walker read Systems/Walkers.cs),
+            // after the game's AnimalNavigationSystem: an animal's target is set there (only on UpdateFrame 5 / 9 / 13), so a hold
+            // or pass written after HumanNavigationSystem would be overwritten. Same order as for people (registration order):
+            // people pass, G11, B2 (B2 defers to the pass).
+            if (Gate.CopyAllowed)
+            {
+                try
+                {
+                    updateSystem.UpdateAfter<AnimalPeoplePassSystem, AnimalNavigationSystem>(SystemUpdatePhase.GameSimulation);
+                    updateSystem.UpdateAfter<AnimalUnmarkedCrossingSystem, AnimalNavigationSystem>(SystemUpdatePhase.GameSimulation);
+                    updateSystem.UpdateAfter<AnimalAccessClearSystem, AnimalNavigationSystem>(SystemUpdatePhase.GameSimulation);
+                }
+                catch (Exception e)
+                {
+                    log.Error(e, "registering the animal walker systems failed; animals on pedestrian lanes behave as in 1.6.1");
+                }
+            }
+            // JR-T-052b END
             // The switch runs ahead of the game's car navigation in every step, with or without the copy. Registered
             // last, after CopyRegistered is final: UpdateBefore creates the switch (runs its OnCreate) right here. The
             // switch does not depend on that order (it gets the copy lazily in its first update, see

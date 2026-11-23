@@ -1191,6 +1191,8 @@ namespace JunctionRules.Tests
             Check(sys.Split("if (Waits(o.m_LaneObject, accessLane, gap, speed, true)) return true;").Length - 1 == 2, "JR-T-052: waiting cars read on the access lane and on the road lane (way in)");
             Check(sys.Contains("return AccessClear.HeldByPersonOnCrossing(person, here);") && sys.Contains("AccessClear.CarWaiting(gap, speed, takes, HeldByCrossing(car, accessLane))"),
                 "JR-T-052: only a car whose own blocker is a person on this crossing counts as waiting");
+            Check(sys.Contains("bool person = m_Walkers.TryLane(cb.m_Blocker, out HumanCurrentLane hl);") && !sys.Contains("m_HumanEntityData") && !sys.Contains("m_HumanLaneData"),
+                "JR-T-052 + JR-T-052b: the waiting car's blocker is read through the shared Walkers (a person or an animal on foot)");
             Check(sys.Contains("AccessClear.FeederCarCounts(gap, speed, braking, clear, true, HeldByCrossing(car, accessLane), out bool waiting)") && sys.Contains("if (!Takes(car, accessLane)) continue;")
                 && sys.Contains("m_Found.Length >= AccessClear.MaxFeeders"), "JR-T-052: feeder search bounded (MaxFeeders), path must take the access lane");
             Check(!sys.Contains("GetStaticSearchTree") && sys.Split("m_MovingTree.Iterate(").Length - 1 == 1, "JR-T-052: one local moving-tree query, no other search");

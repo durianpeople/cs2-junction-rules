@@ -40,8 +40,14 @@ namespace JunctionRules.Systems
     /// Diagnostics (always on): counters and records in Systems/UnmarkedTrace.cs, drained here on the main thread with line
     /// caps (Core/UnmarkedTraceLog.cs).
     /// </summary>
+    /// JR-T-052b (owner 19 Nov 2026): animals on pedestrian lanes give way exactly like people (Core/Walker.cs), at their own
+    /// move speed: the same job runs for them in <see cref="AnimalUnmarkedCrossingSystem"/>, after the game's
+    /// AnimalNavigationSystem, through Systems/Walkers.cs; they count as people held.
     public class UnmarkedCrossingSystem : GameSystemBase
     {
+        /// <summary>JR-T-052b: this instance runs the rule for animals (AnimalUnmarkedCrossingSystem), else for people.</summary>
+        protected virtual bool ForAnimals => false;
+
         private struct Wait
         {
             public uint Start;
@@ -63,10 +69,15 @@ namespace JunctionRules.Systems
             base.OnCreate();
             UnmarkedTrace.Ensure();
             m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
-            m_HumanQuery = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
-                ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
-                ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<PrefabRef>(),
-                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_HumanQuery = ForAnimals
+                ? GetEntityQuery(ComponentType.ReadOnly<Animal>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<AnimalCurrentLane>(), ComponentType.ReadWrite<AnimalNavigation>(), ComponentType.ReadWrite<Blocker>(),
+                    ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>())
+                : GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
+                    ComponentType.ReadOnly<Transform>(), ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_Waits = new NativeParallelHashMap<Entity, Wait>(256, Allocator.Persistent);
         }
 
@@ -84,8 +95,11 @@ namespace JunctionRules.Systems
             // Final review F2: only while the Junction Rules copy drives the cars (the car side lives in the copy): never half the rule.
             bool on = (Mod.Settings == null || Mod.Settings.PeopleGiveWayUnmarked) && CarDrivingSwitchSystem.Running == CarDrivingMode.JunctionRulesCopy;
             uint frame = m_SimulationSystem.frameIndex;
-            UnmarkedTrace.SetFrame(frame);
-            DrainLog(frame, on);
+            if (!ForAnimals)
+            {
+                UnmarkedTrace.SetFrame(frame);
+                DrainLog(frame, on);   // one drain for both instances (the trace is shared)
+            }
             if (!on)
             {
                 if (!m_Waits.IsEmpty)
@@ -103,6 +117,8 @@ namespace JunctionRules.Systems
                 m_EntityType = GetEntityTypeHandle(),
                 m_CurrentLaneType = GetComponentTypeHandle<HumanCurrentLane>(false),
                 m_NavigationType = GetComponentTypeHandle<HumanNavigation>(false),
+                m_AnimalLaneType = GetComponentTypeHandle<AnimalCurrentLane>(false),   // JR-T-052b
+                m_AnimalNavigationType = GetComponentTypeHandle<AnimalNavigation>(false),
                 m_BlockerType = GetComponentTypeHandle<Blocker>(false),
                 m_TransformType = GetComponentTypeHandle<Transform>(true),
                 m_PrefabRefType = GetComponentTypeHandle<PrefabRef>(true),
@@ -114,7 +130,7 @@ namespace JunctionRules.Systems
                 m_NodeLaneData = GetComponentLookup<NodeLane>(true),
                 m_PrefabRefData = GetComponentLookup<PrefabRef>(true),
                 m_NetLaneData = GetComponentLookup<NetLaneData>(true),
-                m_HumanData = GetComponentLookup<HumanData>(true),
+                m_Walkers = Walkers.Create(ref CheckedStateRef),   // JR-T-052b: walker speeds (people and animals)
                 m_GeometryData = GetComponentLookup<ObjectGeometryData>(true),
                 m_CarData = GetComponentLookup<Car>(true),
                 m_PrefabCarData = GetComponentLookup<CarData>(true),
@@ -148,6 +164,8 @@ namespace JunctionRules.Systems
             [ReadOnly] public EntityTypeHandle m_EntityType;
             public ComponentTypeHandle<HumanCurrentLane> m_CurrentLaneType;
             public ComponentTypeHandle<HumanNavigation> m_NavigationType;
+            public ComponentTypeHandle<AnimalCurrentLane> m_AnimalLaneType;   // JR-T-052b: animal chunks (Systems/Walkers.cs)
+            public ComponentTypeHandle<AnimalNavigation> m_AnimalNavigationType;
             public ComponentTypeHandle<Blocker> m_BlockerType;
             [ReadOnly] public ComponentTypeHandle<Transform> m_TransformType;
             [ReadOnly] public ComponentTypeHandle<PrefabRef> m_PrefabRefType;
@@ -159,7 +177,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<NodeLane> m_NodeLaneData;
             [ReadOnly] public ComponentLookup<PrefabRef> m_PrefabRefData;
             [ReadOnly] public ComponentLookup<NetLaneData> m_NetLaneData;
-            [ReadOnly] public ComponentLookup<HumanData> m_HumanData;
+            public Walkers m_Walkers;   // JR-T-052b (read-only lookups inside)
             [ReadOnly] public ComponentLookup<ObjectGeometryData> m_GeometryData;
             [ReadOnly] public ComponentLookup<Car> m_CarData;
             [ReadOnly] public ComponentLookup<CarData> m_PrefabCarData;
@@ -183,11 +201,20 @@ namespace JunctionRules.Systems
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
                 NativeArray<Entity> entities = chunk.GetNativeArray(m_EntityType);
-                NativeArray<HumanCurrentLane> lanes = chunk.GetNativeArray(ref m_CurrentLaneType);
-                NativeArray<HumanNavigation> navs = chunk.GetNativeArray(ref m_NavigationType);
+                // JR-T-052b: people or animals, one body (an animal chunk is converted in and written back)
+                NativeArray<HumanCurrentLane> lanes = Walkers.Lanes(chunk, ref m_CurrentLaneType, ref m_AnimalLaneType, out NativeArray<AnimalCurrentLane> animalLanes);
+                NativeArray<HumanNavigation> navs = Walkers.Navigations(chunk, ref m_NavigationType, ref m_AnimalNavigationType, out NativeArray<AnimalNavigation> animalNavs);
                 NativeArray<Blocker> blockers = chunk.GetNativeArray(ref m_BlockerType);
                 NativeArray<Transform> transforms = chunk.GetNativeArray(ref m_TransformType);
                 NativeArray<PrefabRef> prefabs = chunk.GetNativeArray(ref m_PrefabRefType);
+                Run(entities, lanes, navs, blockers, transforms, prefabs);
+                Walkers.WriteBack(animalNavs, navs, animalLanes);
+                Walkers.WriteBack(animalLanes, lanes);
+            }
+
+            private void Run(NativeArray<Entity> entities, NativeArray<HumanCurrentLane> lanes, NativeArray<HumanNavigation> navs, NativeArray<Blocker> blockers,
+                NativeArray<Transform> transforms, NativeArray<PrefabRef> prefabs)
+            {
                 for (int i = 0; i < entities.Length; i++)
                 {
                     HumanCurrentLane lane = lanes[i];
@@ -228,7 +255,7 @@ namespace JunctionRules.Systems
                 MathUtils.Distance(curve.m_Bezier.xz, transform.m_Position.xz, out float tp);
                 if (!UnmarkedCrossing.BeforeKerb(tp * curve.m_Length, lo * curve.m_Length, hi * curve.m_Length, forward)) return false;
                 limit = forward ? lo : hi;
-                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
+                HumanData hd = m_Walkers.Data(prefab.m_Prefab);   // JR-T-052b: an animal runs at its move speed
                 personSpeed = UnmarkedCrossing.PersonSpeed(hd.m_RunSpeed, hd.m_WalkSpeed);
                 return true;
             }
@@ -403,7 +430,7 @@ namespace JunctionRules.Systems
             {
                 Curve curve = m_CurveData[lane.m_Lane];
                 m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
-                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
+                HumanData hd = m_Walkers.Data(prefab.m_Prefab);   // JR-T-052b
                 float laneOffset = 0f;
                 if (m_PrefabRefData.TryGetComponent(lane.m_Lane, out PrefabRef lanePrefab) && m_NetLaneData.TryGetComponent(lanePrefab.m_Prefab, out NetLaneData netLane))
                 {

@@ -95,8 +95,9 @@ namespace JunctionRules.Core
         JrBoxSpotRoom = 58,
     }
 
-    /// <summary>JR-T-025: what the blocker is (main thread, from the entity's components).</summary>
-    public enum WhyKind : byte { None = 0, Vehicle = 1, Person = 2, Cyclist = 3, Other = 4, Gone = 5 }
+    /// <summary>JR-T-025: what the blocker is (main thread, from the entity's components). JR-T-052b: Animal = an animal (pet,
+    /// domesticated, wildlife) the people rules treat as a person (Core/Walker.cs); the readout names it "animal".</summary>
+    public enum WhyKind : byte { None = 0, Vehicle = 1, Person = 2, Cyclist = 3, Other = 4, Gone = 5, Animal = 6 }
 
     /// <summary>JR-T-025: why a yellow box look-past gave no room (RoomScan.Refusal; extra of <see cref="WhyRule.JrBoxLookPastRefused"/>).</summary>
     public enum LookPastRefusal : byte
@@ -231,6 +232,7 @@ namespace JunctionRules.Core
             {
                 case WhyKind.Vehicle: return "vehicle";
                 case WhyKind.Person: return "person";
+                case WhyKind.Animal: return "animal";   // JR-T-052b
                 case WhyKind.Cyclist: return "cyclist";
                 case WhyKind.Other: return "other";
                 case WhyKind.Gone: return "gone";

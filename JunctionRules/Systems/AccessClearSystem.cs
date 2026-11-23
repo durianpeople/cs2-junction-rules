@@ -44,8 +44,16 @@ namespace JunctionRules.Systems
     /// Always on, with the setting off too (counting only): people standing on an access overlap, car-updates held by such a
     /// person, holds, max-wait releases, spots moved. Read by the why API notes and a periodic log line.
     /// </summary>
+    /// JR-T-052b (owner 19 Nov 2026): animals on pavement lanes keep accesses clear exactly like people (Core/Walker.cs), at their
+    /// own move speed: the same job runs for them in <see cref="AnimalAccessClearSystem"/>, after the game's AnimalNavigationSystem,
+    /// through Systems/Walkers.cs (also used for every other walker this rule reads: queue blockers, group followers, waiters).
     public class AccessClearSystem : GameSystemBase
     {
+        /// <summary>JR-T-052b: this instance runs the rule for animals (AnimalAccessClearSystem), else for people.</summary>
+        protected virtual bool ForAnimals => false;
+        /// <summary>JR-T-052b: systems sharing s_Counts (people + animals); the last one destroyed frees it.</summary>
+        private static int s_CountsUsers;
+
         private const uint kSweepEvery = 4096u;
         /// <summary>Frames between the log lines (when anything was counted): 10 simulation minutes at 60 frames/s.</summary>
         private const uint kLogEvery = 36000u;
@@ -94,14 +102,20 @@ namespace JunctionRules.Systems
             base.OnCreate();
             m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_ObjectSearchSystem = World.GetOrCreateSystemManaged<Game.Objects.SearchSystem>();
-            m_HumanQuery = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
-                ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
-                ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
-                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_HumanQuery = ForAnimals
+                ? GetEntityQuery(ComponentType.ReadOnly<Animal>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<AnimalCurrentLane>(), ComponentType.ReadWrite<AnimalNavigation>(), ComponentType.ReadWrite<Blocker>(),
+                    ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>())
+                : GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadWrite<HumanNavigation>(), ComponentType.ReadWrite<Blocker>(),
+                    ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_States = new NativeParallelHashMap<Entity, AccessClear.State>(256, Allocator.Persistent);
             lock (s_CountsLock)
             {
                 if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(AccessClearCounts.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+                s_CountsUsers++;
             }
         }
 
@@ -113,8 +127,12 @@ namespace JunctionRules.Systems
             lock (s_CountsLock)
             {
                 // the jobs are complete (above); a reader on the API thread holds the lock while it reads, so it never sees a freed buffer
-                if (s_Counts.IsCreated) s_Counts.Dispose();
-                s_Counts = default;
+                if (--s_CountsUsers <= 0)
+                {
+                    s_CountsUsers = 0;
+                    if (s_Counts.IsCreated) s_Counts.Dispose();
+                    s_Counts = default;
+                }
             }
             base.OnDestroy();
         }
@@ -125,7 +143,7 @@ namespace JunctionRules.Systems
             bool on = Mod.Settings != null ? Mod.Settings.PeopleKeepAccessesClear : AccessClear.DefaultOn;
             s_RuleOn = on;
             uint frame = m_SimulationSystem.frameIndex;
-            LogInterval(frame);
+            if (!ForAnimals) LogInterval(frame);   // one log line for both instances (shared counters)
             if (!on && m_StatesUsed)
             {
                 Dependency.Complete();
@@ -141,6 +159,8 @@ namespace JunctionRules.Systems
                 m_EntityType = GetEntityTypeHandle(),
                 m_CurrentLaneType = GetComponentTypeHandle<HumanCurrentLane>(false),
                 m_NavigationType = GetComponentTypeHandle<HumanNavigation>(false),
+                m_AnimalLaneType = GetComponentTypeHandle<AnimalCurrentLane>(false),   // JR-T-052b
+                m_AnimalNavigationType = GetComponentTypeHandle<AnimalNavigation>(false),
                 m_BlockerType = GetComponentTypeHandle<Blocker>(false),
                 m_TransformType = GetComponentTypeHandle<Game.Objects.Transform>(true),
                 m_PrefabRefType = GetComponentTypeHandle<PrefabRef>(true),
@@ -154,8 +174,7 @@ namespace JunctionRules.Systems
                 m_NodeLaneData = GetComponentLookup<NodeLane>(true),
                 m_PrefabRefData = GetComponentLookup<PrefabRef>(true),
                 m_NetLaneData = GetComponentLookup<NetLaneData>(true),
-                m_HumanData = GetComponentLookup<HumanData>(true),
-                m_HumanEntityData = GetComponentLookup<Human>(true),
+                m_Walkers = Walkers.Create(ref CheckedStateRef),   // JR-T-052b: people and animals (kind, lane, speeds)
                 m_GeometryData = GetComponentLookup<ObjectGeometryData>(true),
                 m_CarData = GetComponentLookup<Car>(true),
                 m_VehicleData = GetComponentLookup<Vehicle>(true),
@@ -164,7 +183,6 @@ namespace JunctionRules.Systems
                 m_MovingData = GetComponentLookup<Moving>(true),
                 m_TransformData = GetComponentLookup<Game.Objects.Transform>(true),
                 m_BlockerData = GetComponentLookup<Blocker>(true),
-                m_HumanLaneData = GetComponentLookup<HumanCurrentLane>(true),
                 m_GroupMemberData = GetComponentLookup<GroupMember>(true),
                 m_GroupCreatures = GetBufferLookup<GroupCreature>(true),
                 m_WaypointData = GetComponentLookup<Waypoint>(true),
@@ -235,6 +253,8 @@ namespace JunctionRules.Systems
             [ReadOnly] public EntityTypeHandle m_EntityType;
             public ComponentTypeHandle<HumanCurrentLane> m_CurrentLaneType;
             public ComponentTypeHandle<HumanNavigation> m_NavigationType;
+            public ComponentTypeHandle<AnimalCurrentLane> m_AnimalLaneType;   // JR-T-052b: animal chunks (Systems/Walkers.cs)
+            public ComponentTypeHandle<AnimalNavigation> m_AnimalNavigationType;
             public ComponentTypeHandle<Blocker> m_BlockerType;
             [ReadOnly] public ComponentTypeHandle<Game.Objects.Transform> m_TransformType;
             [ReadOnly] public ComponentTypeHandle<PrefabRef> m_PrefabRefType;
@@ -248,8 +268,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<NodeLane> m_NodeLaneData;
             [ReadOnly] public ComponentLookup<PrefabRef> m_PrefabRefData;
             [ReadOnly] public ComponentLookup<NetLaneData> m_NetLaneData;
-            [ReadOnly] public ComponentLookup<HumanData> m_HumanData;
-            [ReadOnly] public ComponentLookup<Human> m_HumanEntityData;
+            public Walkers m_Walkers;   // JR-T-052b: every walker read (read-only lookups inside)
             [ReadOnly] public ComponentLookup<ObjectGeometryData> m_GeometryData;
             [ReadOnly] public ComponentLookup<Car> m_CarData;
             [ReadOnly] public ComponentLookup<Vehicle> m_VehicleData;
@@ -258,7 +277,6 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<Moving> m_MovingData;
             [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Game.Objects.Transform> m_TransformData;
             [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Blocker> m_BlockerData;
-            [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<HumanCurrentLane> m_HumanLaneData;
             [ReadOnly] public ComponentLookup<GroupMember> m_GroupMemberData;
             [ReadOnly] public BufferLookup<GroupCreature> m_GroupCreatures;
             [ReadOnly] public ComponentLookup<Waypoint> m_WaypointData;
@@ -284,11 +302,20 @@ namespace JunctionRules.Systems
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
                 NativeArray<Entity> entities = chunk.GetNativeArray(m_EntityType);
-                NativeArray<HumanCurrentLane> lanes = chunk.GetNativeArray(ref m_CurrentLaneType);
-                NativeArray<HumanNavigation> navs = chunk.GetNativeArray(ref m_NavigationType);
+                // JR-T-052b: people or animals, one body (an animal chunk is converted in and written back)
+                NativeArray<HumanCurrentLane> lanes = Walkers.Lanes(chunk, ref m_CurrentLaneType, ref m_AnimalLaneType, out NativeArray<AnimalCurrentLane> animalLanes);
+                NativeArray<HumanNavigation> navs = Walkers.Navigations(chunk, ref m_NavigationType, ref m_AnimalNavigationType, out NativeArray<AnimalNavigation> animalNavs);
                 NativeArray<Blocker> blockers = chunk.GetNativeArray(ref m_BlockerType);
                 NativeArray<Game.Objects.Transform> transforms = chunk.GetNativeArray(ref m_TransformType);
                 NativeArray<PrefabRef> prefabs = chunk.GetNativeArray(ref m_PrefabRefType);
+                Run(entities, lanes, navs, blockers, transforms, prefabs);
+                Walkers.WriteBack(animalNavs, navs, animalLanes);
+                Walkers.WriteBack(animalLanes, lanes);
+            }
+
+            private void Run(NativeArray<Entity> entities, NativeArray<HumanCurrentLane> lanes, NativeArray<HumanNavigation> navs, NativeArray<Blocker> blockers,
+                NativeArray<Game.Objects.Transform> transforms, NativeArray<PrefabRef> prefabs)
+            {
                 for (int i = 0; i < entities.Length; i++)
                 {
                     HumanCurrentLane lane = lanes[i];
@@ -384,7 +411,7 @@ namespace JunctionRules.Systems
                 if (!m_RuleOn) return false;
 
                 bool changed = false;
-                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
+                HumanData hd = m_Walkers.Data(prefab.m_Prefab);   // JR-T-052b: an animal walks at its move speed
                 m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
                 float radius = math.max(geometry.m_Bounds.max.z, (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f);
                 // 1. JR-T-051 (owner ruling 23 Nov): only a waiter whose spot lies on an access (incl. the margin) moves, to the
@@ -394,7 +421,7 @@ namespace JunctionRules.Systems
                 bool follower = Follower(person, out Entity leader);
                 bool stopWaiter = false;
                 bool final = follower
-                    ? m_HumanLaneData.TryGetComponent(leader, out HumanCurrentLane ll) && FinalSpot(leader, ll.m_Lane, out _, out _)
+                    ? m_Walkers.TryLane(leader, out HumanCurrentLane ll) && FinalSpot(leader, ll.m_Lane, out _, out _)
                     : FinalSpot(person, lane.m_Lane, out stopWaiter, out _);
                 float x = lane.m_CurvePosition.x, y = lane.m_CurvePosition.y;
                 bool noPlace = false;
@@ -557,7 +584,7 @@ namespace JunctionRules.Systems
                 if (!m_GroupCreatures.TryGetBuffer(e, out DynamicBuffer<GroupCreature> group)) return 0;
                 int n = 0;
                 for (int k = 0; k < group.Length && n < AccessClear.MaxGroup; k++)
-                    if (m_HumanLaneData.HasComponent(group[k].m_Creature)) n++;
+                    if (m_Walkers.HasLane(group[k].m_Creature)) n++;   // JR-T-052b: a pet on a lane takes room too
                 return n;
             }
 
@@ -581,11 +608,11 @@ namespace JunctionRules.Systems
                     for (int k = 0; k < objects.Length; k++)
                     {
                         Entity o = objects[k].m_LaneObject;
-                        if (o == person || !m_HumanEntityData.HasComponent(o)) continue;
+                        if (o == person || !m_Walkers.IsWalker(o)) continue;   // JR-T-052b: people and animals
                         if (read >= kMaxPeopleRead) { occ.Overflow = true; break; }
                         read++;
                         // a follower whose leader is on this lane: covered by the leader's room
-                        if (Follower(o, out Entity ol) && m_HumanLaneData.TryGetComponent(ol, out HumanCurrentLane oll) && oll.m_Lane == laneE) continue;
+                        if (Follower(o, out Entity ol) && m_Walkers.TryLane(ol, out HumanCurrentLane oll) && oll.m_Lane == laneE) continue;
                         if (!FinalSpot(o, laneE, out _, out float oStop)) continue;
                         float oReach = AccessClear.GroupReach(reach, Followers(o), gap);
                         bool oStanding = !m_MovingData.TryGetComponent(o, out Moving om) || math.lengthsq(om.m_Velocity) < AccessClear.StandingSpeed * AccessClear.StandingSpeed;
@@ -596,7 +623,7 @@ namespace JunctionRules.Systems
                             if (AccessClear.IsPlace(q, m, len, AccessClear.SpotMargin)) { occ.Add(q, oReach); continue; }
                         }
                         // a moved waiter's place: their target off every access, their game spot on one
-                        if (oStop >= 0f && m_HumanLaneData.TryGetComponent(o, out HumanCurrentLane ol2) && ol2.m_Lane == laneE)
+                        if (oStop >= 0f && m_Walkers.TryLane(o, out HumanCurrentLane ol2) && ol2.m_Lane == laneE)
                         {
                             float t = ol2.m_CurvePosition.y * len;
                             if (AccessClear.IsPlace(t, m, len, AccessClear.SpotMargin) && !AccessClear.IsPlace(oStop * len, m, len, AccessClear.SpotMargin)) occ.Add(t, oReach);
@@ -668,7 +695,7 @@ namespace JunctionRules.Systems
             private bool AheadStanding(Blocker b, Curve curve, out float ahead)
             {
                 ahead = 0f;
-                if (b.m_Type != BlockerType.Continuing || b.m_Blocker == Entity.Null || !m_HumanEntityData.HasComponent(b.m_Blocker)) return false;
+                if (b.m_Type != BlockerType.Continuing || b.m_Blocker == Entity.Null || !m_Walkers.IsWalker(b.m_Blocker)) return false;   // JR-T-052b
                 if (m_MovingData.TryGetComponent(b.m_Blocker, out Moving mv) && math.lengthsq(mv.m_Velocity) >= AccessClear.StandingSpeed * AccessClear.StandingSpeed) return false;
                 if (!m_TransformData.TryGetComponent(b.m_Blocker, out Game.Objects.Transform t)) return false;
                 float d = MathUtils.Distance(curve.m_Bezier.xz, t.m_Position.xz, out float tb);
@@ -788,14 +815,15 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>
-            /// JR-T-052: the car's blocker is a person on this crossing: on the judged pavement lane, or on another pedestrian lane
+            /// JR-T-052: the car's blocker is a person (JR-T-052b: or an animal on foot) on this crossing: on the judged pavement lane, or on another pedestrian lane
             /// over the same access lane (its LaneOverlap buffer).
             /// </summary>
             private bool HeldByCrossing(Entity car, Entity accessLane)
             {
                 if (!m_BlockerData.TryGetComponent(car, out Blocker cb) || cb.m_Blocker == Entity.Null) return false;
-                bool person = m_HumanEntityData.HasComponent(cb.m_Blocker);
-                if (!person || !m_HumanLaneData.TryGetComponent(cb.m_Blocker, out HumanCurrentLane hl)) return false;
+                // JR-T-052b: a person or an animal on foot (one walker read): a dog on the crossing holds a waiting car like a person
+                bool person = m_Walkers.TryLane(cb.m_Blocker, out HumanCurrentLane hl);
+                if (!person) return false;
                 bool here = hl.m_Lane == m_Pavement;
                 if (!here && m_LaneOverlaps.TryGetBuffer(accessLane, out DynamicBuffer<LaneOverlap> aov))
                     for (int k = 0; k < aov.Length && !here; k++) here = aov[k].m_Other == hl.m_Lane;

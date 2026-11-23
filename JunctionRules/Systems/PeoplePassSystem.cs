@@ -27,6 +27,9 @@ namespace JunctionRules.Systems
     /// car: it starts when the standing car first shows as the Crossing blocker and is dropped when the blocker changes
     /// or the car moves. No game code is copied; nothing changes for anyone not held by a standing vehicle.
     /// Works with either Car driving mode. Switch "People pass a car that blocks them" off (or wait 0) = the system does nothing and counts nothing (the game's behaviour).
+    /// JR-T-052b (owner 19 Nov 2026): animals on pedestrian lanes pass exactly like people (Core/Walker.cs): the same job runs
+    /// for them in <see cref="AnimalPeoplePassSystem"/>, after the game's AnimalNavigationSystem, through Systems/Walkers.cs;
+    /// they count as people passed.
     /// </summary>
     public class PeoplePassSystem : GameSystemBase
     {
@@ -47,6 +50,11 @@ namespace JunctionRules.Systems
         }
 
         private static NativeArray<long> s_Counts;
+        /// <summary>JR-T-052b: systems sharing s_Counts (people + animals); the last one destroyed frees it.</summary>
+        private static int s_CountsUsers;
+
+        /// <summary>JR-T-052b: this instance runs the rule for animals (AnimalPeoplePassSystem), else for people and cyclists.</summary>
+        protected virtual bool ForAnimals => false;
 
         private SimulationSystem m_SimulationSystem;
         private EntityQuery m_HumanQuery;
@@ -67,14 +75,19 @@ namespace JunctionRules.Systems
         {
             base.OnCreate();
             m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
-            m_HumanQuery = GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
-                ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadOnly<Blocker>(),
-                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            m_HumanQuery = ForAnimals
+                ? GetEntityQuery(ComponentType.ReadOnly<Animal>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<AnimalCurrentLane>(), ComponentType.ReadOnly<Blocker>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>())
+                : GetEntityQuery(ComponentType.ReadOnly<Human>(), ComponentType.ReadOnly<UpdateFrame>(),
+                    ComponentType.ReadWrite<HumanCurrentLane>(), ComponentType.ReadOnly<Blocker>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             m_BicycleQuery = GetEntityQuery(ComponentType.ReadOnly<Bicycle>(), ComponentType.ReadOnly<Car>(), ComponentType.ReadOnly<UpdateFrame>(),
                 ComponentType.ReadWrite<CarCurrentLane>(), ComponentType.ReadOnly<Blocker>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>(), ComponentType.Exclude<ParkedCar>());
             m_Holds = new NativeParallelHashMap<Entity, Hold>(256, Allocator.Persistent);
             if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(CountSlots, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            s_CountsUsers++;
         }
 
         [Preserve]
@@ -82,8 +95,12 @@ namespace JunctionRules.Systems
         {
             Dependency.Complete();
             if (m_Holds.IsCreated) m_Holds.Dispose();
-            if (s_Counts.IsCreated) s_Counts.Dispose();
-            s_Counts = default;
+            if (--s_CountsUsers <= 0)
+            {
+                s_CountsUsers = 0;
+                if (s_Counts.IsCreated) s_Counts.Dispose();
+                s_Counts = default;
+            }
             base.OnDestroy();
         }
 
@@ -112,6 +129,7 @@ namespace JunctionRules.Systems
                 m_EntityType = GetEntityTypeHandle(),
                 m_BlockerType = GetComponentTypeHandle<Blocker>(true),
                 m_CurrentLaneType = GetComponentTypeHandle<HumanCurrentLane>(false),
+                m_AnimalLaneType = GetComponentTypeHandle<AnimalCurrentLane>(false),   // JR-T-052b
                 m_VehicleData = GetComponentLookup<Vehicle>(true),
                 m_MovingData = GetComponentLookup<Moving>(true),
                 m_LaneOverlaps = GetBufferLookup<LaneOverlap>(true),
@@ -121,8 +139,19 @@ namespace JunctionRules.Systems
                 m_Counts = s_Counts,
                 m_Frame = frame,
                 m_Seconds = seconds,
+                m_Kind = ForAnimals ? Walker.Kind.Animal : Walker.Kind.Person,
             };
             JobHandle h = humans.Schedule(m_HumanQuery, Dependency);
+            if (!ForAnimals) h = ScheduleBicycles(frame, seconds, h);
+            if (frame % kSweepEvery == 0)
+            {
+                h = new SweepJob { m_Holds = m_Holds, m_Frame = frame }.Schedule(h);
+            }
+            Dependency = h;
+        }
+
+        private JobHandle ScheduleBicycles(uint frame, float seconds, JobHandle h)
+        {
             var bikes = new BicycleJob
             {
                 m_EntityType = GetEntityTypeHandle(),
@@ -137,12 +166,7 @@ namespace JunctionRules.Systems
                 m_Frame = frame,
                 m_Seconds = seconds,
             };
-            h = bikes.Schedule(m_BicycleQuery, h);
-            if (frame % kSweepEvery == 0)
-            {
-                h = new SweepJob { m_Holds = m_Holds, m_Frame = frame }.Schedule(h);
-            }
-            Dependency = h;
+            return bikes.Schedule(m_BicycleQuery, h);
         }
 
         [BurstCompile]
@@ -151,6 +175,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public EntityTypeHandle m_EntityType;
             [ReadOnly] public ComponentTypeHandle<Blocker> m_BlockerType;
             public ComponentTypeHandle<HumanCurrentLane> m_CurrentLaneType;
+            public ComponentTypeHandle<AnimalCurrentLane> m_AnimalLaneType;   // JR-T-052b: animal chunks (Systems/Walkers.cs)
             [ReadOnly] public ComponentLookup<Vehicle> m_VehicleData;
             [ReadOnly] public ComponentLookup<Moving> m_MovingData;
             [ReadOnly] public BufferLookup<LaneOverlap> m_LaneOverlaps;
@@ -160,22 +185,32 @@ namespace JunctionRules.Systems
             [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Counts;
             public uint m_Frame;
             public float m_Seconds;
+            /// <summary>JR-T-052b: who this run is for (people or animals); the rule is the same (Core Walker.PassHeld).</summary>
+            public Walker.Kind m_Kind;
             private bool m_PassedAccess;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
                 NativeArray<Entity> entities = chunk.GetNativeArray(m_EntityType);
                 NativeArray<Blocker> blockers = chunk.GetNativeArray(ref m_BlockerType);
-                NativeArray<HumanCurrentLane> lanes = chunk.GetNativeArray(ref m_CurrentLaneType);
+                // JR-T-052b: people or animals, one body (an animal chunk is converted in and written back)
+                NativeArray<HumanCurrentLane> lanes = Walkers.Lanes(chunk, ref m_CurrentLaneType, ref m_AnimalLaneType, out NativeArray<AnimalCurrentLane> animals);
+                Run(entities, blockers, lanes);
+                Walkers.WriteBack(animals, lanes);
+            }
+
+            private void Run(NativeArray<Entity> entities, NativeArray<Blocker> blockers, NativeArray<HumanCurrentLane> lanes)
+            {
                 for (int i = 0; i < entities.Length; i++)
                 {
                     Entity e = entities[i];
                     Blocker blocker = blockers[i];
                     Entity car = blocker.m_Blocker;
                     HumanCurrentLane lane = lanes[i];
-                    bool held = blocker.m_Type == BlockerType.Crossing && car != Entity.Null && m_VehicleData.HasComponent(car)
-                        && (lane.m_Flags & (CreatureLaneFlags.WaitSignal | CreatureLaneFlags.Connection)) == 0
-                        && PeoplePass.Standing(m_MovingData.TryGetComponent(car, out Moving mv), math.lengthsq(mv.m_Velocity));
+                    bool isVehicle = car != Entity.Null && m_VehicleData.HasComponent(car);
+                    bool held = Walker.PassHeld(m_Kind, blocker.m_Type == BlockerType.Crossing, isVehicle,
+                        (lane.m_Flags & (CreatureLaneFlags.WaitSignal | CreatureLaneFlags.Connection)) != 0,
+                        isVehicle && PeoplePass.Standing(m_MovingData.TryGetComponent(car, out Moving mv), math.lengthsq(mv.m_Velocity)));
                     if (!held)
                     {
                         m_Holds.Remove(e);
