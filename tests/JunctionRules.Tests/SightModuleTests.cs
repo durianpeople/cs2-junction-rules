@@ -267,6 +267,12 @@ namespace JunctionRules.Tests
             Check(js.Contains("if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);") && js.Contains("if (!m_GwSight.HasEye) return true;")
                 && !js.Contains("LaneSignal") && !js.Contains("m_Signal"),
                 "give-way view: one per car-update, eye = the front tip, no eye = read everything; signal-blind");
+            string st = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
+            int a1 = st.IndexOf("public int BoxLookAheadMetres { get; set; }", StringComparison.Ordinal), a3 = st.IndexOf("public BoxViewBlockers BoxViewBlockers { get; set; }", StringComparison.Ordinal);
+            Check(a1 > 0 && a3 > 0 && st.Substring(a1 - 200, 200).Contains("[SettingsUISection(kSection, kDrivingGroup)]") && st.Substring(a3 - 120, 120).Contains("[SettingsUISection(kSection, kDrivingGroup)]")
+                && !st.Substring(a1 - 400, 400).Contains("LookPastSubSettingsDisabled") && !st.Substring(a3 - 400, 400).Contains("LookPastSubSettingsDisabled")
+                && st.Contains("\"Driver's sight distance (m)\"") && st.Contains("\"What blocks the view\""),
+                "settings (item 13): A1 \"Driver's sight distance\" and A3 \"What blocks the view\" in the Driving group, always enabled (property names kept)");
             Check(GiveWaySight.ConflictAsks(true, true, false, false) && !GiveWaySight.ConflictAsks(false, true, false, false)
                 && !GiveWaySight.ConflictAsks(true, true, true, false) && !GiveWaySight.ConflictAsks(true, true, false, true)
                 && !GiveWaySight.ExitAsks(true, 50f, 10f) && !GiveWaySight.ExitAsks(false, 10f, 10f) && GiveWaySight.ExitAsks(false, 10.01f, 10f),

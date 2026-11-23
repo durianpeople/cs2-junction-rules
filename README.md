@@ -24,6 +24,12 @@ time it needs to get through, judged on the speed and distance of approaching ve
 junction and stops halfway across another lane to give way. Vehicles stopped at a red light don't count as
 approaching.
 
+**Drivers wait only for what they can see.** When a driver gives way (at a junction, from a feeding lane, leaving or
+entering a building) or looks past a yellow box, an approaching vehicle counts only if the driver can see it: within
+the driver's sight distance (100 m by default) of the front of its vehicle, on a straight line to the other vehicle's
+front or rear that passes no building and no vehicle that blocks the view (lorries, buses and articulated vehicles by
+default, wherever they drive). A vehicle at or on the conflict always counts, seen or not.
+
 **Turning across oncoming traffic gives way.** Straight-ahead traffic has priority over vehicles turning across it
 (right turns in left-hand traffic, left turns in right-hand traffic).
 
@@ -73,7 +79,7 @@ A yellow box marks an area drivers must not stop in.
 - No parking inside a box.
 
 **How drivers obey them.**
-- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to keep going and to stop only behind a queue or vehicle it can see standing, or at a red light (within its look-ahead distance, 100 m by default; nothing slow in sight means it goes). A vehicle that hides the road (a lorry, bus or articulated vehicle, or every vehicle by setting) is expected to keep going only as far as the road past it is in view. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
+- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to keep going and to stop only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 100 m by default; nothing slow in sight means it goes). A vehicle that hides the road (a lorry, bus or articulated vehicle, or every vehicle by setting) is expected to keep going only as far as the road past it is in view. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
   A queue creeping slower than the clearly moving speed (18 km/h by default) counts as standing. Lorries, buses and
   articulated vehicles are judged like cars.
 - The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (large vehicles only
@@ -110,11 +116,11 @@ that, `{"history":"index:version"}` reads a recently tracked car's changes.
 
 Options → Junction Rules. The main groups:
 - **Car driving:** the game's own or Junction Rules; the junction gap rule; turning across oncoming traffic; crossing
-  and zebra rules; building exits give way; people give way at unmarked crossings.
+  and zebra rules; building exits give way; people give way at unmarked crossings; the driver's sight distance
+  (default 100 m) and what blocks the view (large vehicles only, or all vehicles), used when giving way and at boxes.
 - **Yellow boxes:** the tool shortcut; cars obey yellow boxes; the turning-across exception; no parking in boxes;
-  hiding markings under boxes; the gap to road markings; look past the car in front at a box, with its look-ahead
-  distance (default 100 m), clearly moving speed (default 18 km/h) and what blocks the view (large vehicles only, or
-  all vehicles).
+  hiding markings under boxes; the gap to road markings; look past the car in front at a box, with its clearly moving
+  speed (default 18 km/h).
 - **Give-way look-ahead time** (Car driving, default 2 s, the game's own): how far ahead a car pictures the other cars
   when it judges a gap under the Whole junction rule and when a vehicle leaving a building gives way.
 - **Developer options** (hidden; shown only when the game is started with the `-developerMode` launch option): timing

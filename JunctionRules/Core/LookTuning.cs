@@ -43,7 +43,7 @@ namespace JunctionRules.Core
             return t;
         }
 
-        /// <summary>A1: the sight radius at a box (m).</summary>
+        /// <summary>A1 "Driver's sight distance": the sight radius around the front tip (m; box look-past and give-way, JR-T-045).</summary>
         public static float SightMetres(int tuning)
         {
             int si = tuning & SightMask;
@@ -77,7 +77,7 @@ namespace JunctionRules.Core
         public static string Describe(int tuning)
         {
             var ci = System.Globalization.CultureInfo.InvariantCulture;
-            return "look-ahead at a box " + SightMetres(tuning).ToString("0", ci) + " m, clearly moving from " + MinSpeedKmh(tuning).ToString(ci)
+            return "driver's sight " + SightMetres(tuning).ToString("0", ci) + " m, clearly moving from " + MinSpeedKmh(tuning).ToString(ci)
                 + " km/h, view blocked by " + (AllVehiclesBlock(tuning) ? "all vehicles" : "large vehicles only")
                 + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s";
         }

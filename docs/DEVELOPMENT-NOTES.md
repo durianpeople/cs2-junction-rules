@@ -123,7 +123,7 @@ PROBE-STAGE3-PAINT.md section 10.
 | Path | What |
 |---|---|
 | `JunctionRules/Vanilla/` | Copied game code (generated, do not edit by hand) plus stage 2 code only inside `// JR-STAGE2 BEGIN/END` blocks. Each file has a header with its source. |
-| `JunctionRules/Core/` | Game-independent logic: version gate, driving switch, timing window, IL hasher, whole-junction rule arithmetic (`WholePathRule`, `StretchRule`), 0.2.3 arrival time / projection / safety-stop events / histograms (`ArrivalTime.cs`), stage 2 handoff and counter texts. `VehicleLength.cs` (0.2.2) is unused since 0.2.3. Unit-tested. |
+| `JunctionRules/Core/` | Game-independent logic: the sight module (`SightView`, Sight.cs: one question for the box look-past and every give-way), version gate, driving switch, timing window, IL hasher, whole-junction rule arithmetic (`WholePathRule`, `StretchRule`), 0.2.3 arrival time / projection / safety-stop events / histograms (`ArrivalTime.cs`), stage 2 handoff and counter texts. `VehicleLength.cs` (0.2.2) is unused since 0.2.3. Unit-tested. |
 | `JunctionRules/Stage2/` | Job side of the whole-junction rule (`JRWholeJunction`: spots, phases, arrival-time projection, feeding-lane scan) and the copy's main-thread stage 2 state (`JRStage2Bridge`: counters, safety-event table); named only by the copy and the copy's timing probe. `JRVehicleLength.cs` (0.2.2) is unused since 0.2.3. |
 | `JunctionRules/Paint/` | Stage 3 paint test (draw-only): `YellowBoxPaintSystem` (list, read-only node lookup, edit tracking, cost meter, draw hook), `PaintGpu` (own material, mesh, buffers), `PaintRegistration` (the only place outside `Paint/` naming them). Pure geometry and list parsing are in `Core/BoxPaintGeometry.cs` and `Core/PaintTestConfig.cs` (unit-tested). |
 | `JunctionRules/Systems/` | `CarDrivingSwitchSystem` (chooses the pair each step), `CopyPair` (the only place that registers/creates the copy), navigation timing probes. |
@@ -248,6 +248,24 @@ PROBE-STAGE3-PAINT.md section 10.
   (9). `RoomScan.CapCarryOn` (true from `Begin`) is a test switch only, no setting. Offline (sim, no eye): box set
   standing 17436 -> 337 (1.5.0: 200), nose 2904 -> 0; "All vehicles" holds behind every car (0 standing, pauses
   5225 -> 23048, Fernbrook held 35 vs 26 with the look-past off); see the JR-T-042 digest.
+  JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
+  look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
+  rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns
+  seen / beyond / hidden by vehicle (named) / hidden by building. The eye is the deciding vehicle's FRONT TIP (Transform +
+  rotated forward x `ObjectGeometryData.m_Bounds.max.z`, `JRSight.FrontTipEye`; 1.6.0-cap's eye was the car's LaneObject
+  `m_CurvePosition.x` on its current lane: its reference point, about half a car behind the nose). Blockers per line,
+  cheapest first: footprints the caller keeps (8, nearest the eye first; `KeepFirst` test switch = 1.6.0-cap), every vehicle
+  of the A3 class around (the job's moving object search tree, `JRSight.MovingSight`, CarData size class, named by
+  controller so an artic never hides itself and the own vehicle never blocks; `MovingItemBudget` 2048 tree items per
+  car-update, over budget = clear = the car waits as before), then buildings (static tree, ObjectGeometryData bounds = the
+  LOT box for growables). Signal-blind. No eye: seen (stock reading); the box keeps its path-order fallback. Give-way:
+  a car counted only through its projection is read only when seen (S2-10 conflicting lanes, `FeedingLaneYield`,
+  exit / entry `VehiclesBlock` before the budget); physical presence (raw position at the conflict, an exit target on it
+  or within `PresentMetres`), queued / ahead-first vehicles, reservations, collision braking, trains / trams and anything
+  on a crossing lane are never asked. One const per site in Core `GiveWaySight`. Settings A1 "Driver's sight distance"
+  and A3 "What blocks the view" moved to Car driving, always enabled (property names kept). Why slowed: `giveWayUnseen`
+  (by vehicle / building / beyond sight, first occluder; slots 14-16 appended). Offline box tables are unchanged (the sims
+  have no eye); see the JR-T-045 digest.
   JR-T-024 (owner ruling 19 Nov 2026), same setting: a car about to cross a junction box whose exit zebra has people on
   it may drive in and wait just before that zebra (the game's own stop, never on it) when everyone there is walking and
   the road past the box has room free now for its whole length plus margin and it fits between the entry zebra (or the

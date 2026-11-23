@@ -117,6 +117,22 @@ namespace JunctionRules.Settings
         public float ZebraRoomMargin { get; set; }
 
         /// <summary>
+        /// JR-T-040 (1.6.0, A1); JR-T-045 (1.6.0-gap, rulings item 13): "Driver's sight distance": how far around its front tip a
+        /// driver sees (m; Core SightView.Radius; default 100), shared by the yellow box look-past and every give-way read of
+        /// another vehicle. Always enabled (the property name is kept for saved settings). Next simulation step.
+        /// </summary>
+        [SettingsUISlider(min = LookTuning.SightMin, max = LookTuning.SightMax, step = LookTuning.SightStep, unit = "integer")]
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public int BoxLookAheadMetres { get; set; }
+
+        /// <summary>
+        /// JR-T-040 (1.6.0, A3); JR-T-045: which vehicles block a driver's view (default large vehicles only), for the box
+        /// look-past and every give-way read. Always enabled (property name kept for saved settings). Next simulation step.
+        /// </summary>
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public BoxViewBlockers BoxViewBlockers { get; set; }
+
+        /// <summary>
         /// JR-T-040 (1.6.0, A4): how many seconds ahead a car projects the other cars when it judges a gap (the game's own 2 s
         /// look-ahead in the Whole junction projection, Core ArrivalProjection, and the reach of a vehicle an exit gives way
         /// to, Core ExitGiveWay). Default 2 s = 1.5.0. Next simulation step.
@@ -228,15 +244,6 @@ namespace JunctionRules.Settings
         public bool LookPastSubSettingsDisabled() => !BoxObey || !BoxLookPast;
 
         /// <summary>
-        /// JR-T-040 (1.6.0, A1): how far around it a car about to enter a box sees (m; Core LookTuning; default 100 = the
-        /// 1.3.0-1.5.0 sight). Next simulation step.
-        /// </summary>
-        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(LookPastSubSettingsDisabled))]
-        [SettingsUISlider(min = LookTuning.SightMin, max = LookTuning.SightMax, step = LookTuning.SightStep, unit = "integer")]
-        [SettingsUISection(kSection, kBoxesGroup)]
-        public int BoxLookAheadMetres { get; set; }
-
-        /// <summary>
         /// JR-T-040 (1.6.0, A2): from what speed (km/h) a vehicle ahead counts as clearly moving (default 18 km/h = exactly the
         /// 5 m/s of 1.2.0-1.5.0). Next simulation step.
         /// </summary>
@@ -244,11 +251,6 @@ namespace JunctionRules.Settings
         [SettingsUISlider(min = LookTuning.SpeedKmhMin, max = LookTuning.SpeedKmhMax, step = LookTuning.SpeedKmhStep, unit = "integer")]
         [SettingsUISection(kSection, kBoxesGroup)]
         public int BoxMovingSpeedKmh { get; set; }
-
-        /// <summary>JR-T-040 (1.6.0, A3): who blocks the view of a car about to enter a box (default large vehicles only). Next simulation step.</summary>
-        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(LookPastSubSettingsDisabled))]
-        [SettingsUISection(kSection, kBoxesGroup)]
-        public BoxViewBlockers BoxViewBlockers { get; set; }
 
         /// <summary>
         /// 0.4.7 (JR-T-013d, gap G6, owner rule 17 Nov 2026): no car parks inside a yellow box, whether or not the road has
@@ -534,12 +536,12 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxLookPast)), "Look past the car in front at a box" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxLookPast)),
                     "On (default): a car about to drive into a yellow box looks at the whole stretch ahead, not only at the car right in front: every vehicle before, in and past the box, how fast they move and the free road beyond them. It expects each vehicle ahead, in and past the box, to keep going and to stop only behind a queue or vehicle it can see standing (crawling slower than the clearly moving speed, default 18 km/h, counts as standing), or at a red light, packed nose to tail and never standing in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction; when that leaves room for its whole length (trailers included) plus the room margin past the box, it drives on instead of pausing at the line for the car in front to clear the box first. It judges only what a driver could see: within the look-ahead distance around it (default 100 m; nothing stopped or slow within sight: it goes), in a straight line from the driver: a vehicle hidden behind a building or behind a vehicle that blocks the view (default: lorries and buses; see What blocks the view) is not counted at all. Every vehicle it sees, lorries and buses too, counts the same way, by its own speed. On a bend it can see past a lorry to the vehicles beyond it. When that is not clear (a standing queue or a red light that leaves no room), it waits at the line as before; it still never stops inside the box for traffic. People on the box's exit zebra: when they are all walking across and the road past the box has room for the car's whole length now and the car fits between the entry zebra and the exit zebra, the car may drive in and wait just before the zebra (never on it); when someone stands on the zebra in the car's way, or there is no room, it waits at the line. Off: a car enters only when the room past the box is free now, and people on the exit zebra are handled as in 1.0.1." },
-                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "Look-ahead distance at a box (m)" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "How far around it a car about to drive into a yellow box looks (with Look past the car in front at a box). Vehicles and red lights further away are not counted; when nothing within this distance is stopped or slow, the car goes. Default 100 m. Shorter: cars trust the road past the box more readily; longer: they also wait for queues further ahead. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "Driver's sight distance (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxLookAheadMetres)), "How far around the front of their vehicle drivers see. A driver deciding whether to give way, or whether there is room past a yellow box, counts only the vehicles it can see: within this distance, on a straight line from the front of its vehicle that passes no building and no vehicle that blocks the view (see What blocks the view). A car further away or hidden is not waited for until it comes into view; a vehicle at or on the conflict always counts. Default 100 m. Shorter: drivers take gaps and enter boxes more readily; longer: they also wait for cars further away. Changes take effect at the next simulation step." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh)), "Clearly moving speed at a box (km/h)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh)), "From what speed a vehicle ahead counts as clearly moving away (with Look past the car in front at a box). A vehicle at this speed or faster is expected to keep going; a slower one counts as standing, and the vehicles before it are packed behind it. A vehicle the car follows through the box that is slower than this keeps the car at the line. Default 18 km/h (5 m/s). Changes take effect at the next simulation step." },
-                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "What blocks the view at a box" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "Which vehicles hide what lies behind them from a car about to drive into a yellow box (with Look past the car in front at a box). A vehicle is seen only when the straight line from the driver to it passes no building and no vehicle that blocks the view; a hidden vehicle is not counted at all. Large vehicles only (default): lorries, buses and articulated vehicles block the view, cars and vans do not. All vehicles: every vehicle blocks the view, so on a straight road the car mostly sees only the vehicle in front. A red light ahead is always seen. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "What blocks the view" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.BoxViewBlockers)), "Which vehicles hide what lies behind them from a driver, wherever they drive (when giving way and before a yellow box). A vehicle is seen when the straight line from the front of the driver's vehicle to its front or its rear passes no building and no vehicle that blocks the view; a hidden vehicle is not counted. Large vehicles only (default): lorries, buses and articulated vehicles block the view, cars and vans do not. All vehicles: every vehicle blocks the view. A red light ahead is always seen. Changes take effect at the next simulation step." },
                 { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.LargeVehicles), "Large vehicles only" },
                 { m_Setting.GetEnumValueLocaleID(BoxViewBlockers.AllVehicles), "All vehicles" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)), "No parking in yellow boxes" },
