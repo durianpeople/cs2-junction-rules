@@ -392,7 +392,9 @@ namespace JunctionRules.Systems
                     Add(AccessClearCounts.SpotsMoved, 1);
                     if (stopWaiter) Add(AccessClearCounts.StopSpotsMoved, 1);
                 }
-                else if (noPlace)
+                // review JR-T-051: counted whether or not the target changed (Place moves them to the nearer edge anyway when no
+                // place is free, and returns true then; the counter must not depend on that result)
+                if (noPlace)
                 {
                     // F6: once per person, not per update
                     if (!m_States.TryGetValue(person, out AccessClear.State ns)) ns = default;

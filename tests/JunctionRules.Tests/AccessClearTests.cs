@@ -1045,6 +1045,7 @@ namespace JunctionRules.Tests
                 "F3: people read capped at 256 per lane (one entry each, list holds 511), overflow counted");
             Check(sys.Split("AccessClear.WaiterGivesUp(").Length - 1 == 2 && sys.Contains("AccessClear.OwnSidePlace("), "F5: a waiter kept at the edge gets an own-side place (judged hold and game clamp)");
             Check(sys.Contains("if (AccessClear.FirstNoPlace(ref ns, m_Frame)) Add(AccessClearCounts.NoPlace, 1);") && sys.Contains("AccessClear.Stale(s, m_Frame, kSweepEvery)"), "F6: no waiting place counted once per person");
+            Check(!sys.Contains("else if (noPlace)") && sys.Contains("                if (noPlace)\n"), "review JR-T-051: no waiting place counted whether or not Place changed the target (it moves them to the nearer edge and returns true)");
             Check(set.Contains("only when the version check passed at game start"), "F8: locale names the version gate");
             // JR-T-051b: every span widened by half its car lane width (one place, Core Widened), before any consumer reads it
             Check(sys.Contains("acc.Add(lo, hi, AccessHalfWidth(ov[j].m_Other));") && sys.Contains("acc.Spans = AccessClear.Widened(acc.Spans, acc.Half, len, 1f);")
