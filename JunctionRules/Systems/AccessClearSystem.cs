@@ -29,10 +29,13 @@ namespace JunctionRules.Systems
     /// code is copied. For a person on an unmarked pavement lane that a building access lane (CarLaneFlags.SideConnection)
     /// crosses:
     /// <list type="bullet">
-    /// <item>a final spot (path end, transit stop / taxi stand access point) on the access moves just off it (same lane);</item>
+    /// <item>a waiter (path end, transit stop / taxi stand) never waits on an access: their place is the first free place nearest
+    ///   the stop point outside every access, both sides, same lane (Core AccessClear.WaitingPlace; the other waiters on the
+    ///   lane, read from its LaneObject buffer, take places); a waiter standing on one walks off the same way (fix 2);</item>
     /// <item>still before the access with the game's target past its near edge: held at the edge (target pulled back as the
     ///   game's own clamp, speed capped to the braking speed) while a car could reach the access within the person's clear
-    ///   time + 1 s (give-way, max 20 s), or while there is no room past it for a person who would stop (room, 60 s guard).</item>
+    ///   time + 1 s (give-way, max 20 s; no max for waiters), or while there is no room past it for a person walking through who
+    ///   would stop (room, 60 s guard).</item>
     /// </list>
     /// Always on, with the setting off too (counting only): people standing on an access overlap, car-updates held by such a
     /// person, holds, max-wait releases, spots moved. Read by the why API notes and a periodic log line.
@@ -154,6 +157,7 @@ namespace JunctionRules.Systems
                 m_MovingData = GetComponentLookup<Moving>(true),
                 m_TransformData = GetComponentLookup<Game.Objects.Transform>(true),
                 m_BlockerData = GetComponentLookup<Blocker>(true),
+                m_HumanLaneData = GetComponentLookup<HumanCurrentLane>(true),
                 m_WaypointData = GetComponentLookup<Waypoint>(true),
                 m_TaxiStandData = GetComponentLookup<TaxiStand>(true),
                 m_LaneOverlaps = GetBufferLookup<LaneOverlap>(true),
@@ -247,6 +251,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<Moving> m_MovingData;
             [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Game.Objects.Transform> m_TransformData;
             [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<Blocker> m_BlockerData;
+            [ReadOnly] [NativeDisableContainerSafetyRestriction] public ComponentLookup<HumanCurrentLane> m_HumanLaneData;
             [ReadOnly] public ComponentLookup<Waypoint> m_WaypointData;
             [ReadOnly] public ComponentLookup<TaxiStand> m_TaxiStandData;
             [ReadOnly] public BufferLookup<LaneOverlap> m_LaneOverlaps;
@@ -342,44 +347,22 @@ namespace JunctionRules.Systems
                 if (!m_RuleOn) return false;
 
                 bool changed = false;
-                // 1. a final spot on an access moves just off it (side nearer the person; same lane)
-                bool final = FinalSpot(person, out bool stopWaiter);
+                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
+                m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
+                float radius = math.max(geometry.m_Bounds.max.z, (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f);
+                // 1. a waiting queue never occupies a car access (fix 2): a waiter's place = the first free place nearest the
+                //    stop point outside every access, both sides, same lane; a waiter on the access walks off the same way
+                bool final = FinalSpot(person, lane.m_Lane, out bool stopWaiter, out float stopAt);
                 float x = lane.m_CurvePosition.x, y = lane.m_CurvePosition.y;
-                if (final && AccessClear.MoveSpot(y * len, p, m, len, AccessClear.SpotMargin, out float ns))
+                bool noPlace = false;
+                if (final && Place(person, ref lane, blockers[i], curve, m, p, speed, onIdx, stopAt, geometry, out noPlace))
                 {
-                    float ny = math.saturate(ns / len);
-                    if ((lane.m_Flags & CreatureLaneFlags.EndReached) != 0)
-                    {
-                        lane.m_Flags &= ~(CreatureLaneFlags.EndReached | CreatureLaneFlags.ActivityDone);
-                    }
-                    lane.m_CurvePosition.y = ny;
-                    y = ny;
+                    y = lane.m_CurvePosition.y;
                     changed = true;
                     Add(AccessClearCounts.SpotsMoved, 1);
                     if (stopWaiter) Add(AccessClearCounts.StopSpotsMoved, 1);
                 }
-                // 1b. standing on an access in a queue towards a spot off it: leave by the other edge (once per person)
-                else if (final && onIdx >= 0 && speed < AccessClear.StandingSpeed && !AccessClear.On(y * len, m.Lo(onIdx), m.Hi(onIdx)))
-                {
-                    bool hasQ = m_States.TryGetValue(person, out AccessClear.State qs);
-                    if (!hasQ || qs.Flipped == 0)
-                    {
-                        bool qAhead = AheadStanding(blockers[i], curve, out float qPos);
-                        if (AccessClear.QueueFlip(p, y * len, m.Lo(onIdx), m.Hi(onIdx), qAhead, qPos, len, AccessClear.SpotMargin, out float fs) && m.IndexOn(fs) < 0)
-                        {
-                            if (!hasQ) qs = default;
-                            qs.Flipped = 1;
-                            qs.Last = m_Frame;
-                            m_States[person] = qs;
-                            float fy = math.saturate(fs / len);
-                            lane.m_Flags &= ~(CreatureLaneFlags.EndReached | CreatureLaneFlags.ActivityDone);
-                            lane.m_CurvePosition.y = fy;
-                            y = fy;
-                            changed = true;
-                            Add(AccessClearCounts.QueueFlips, 1);
-                        }
-                    }
-                }
+                else if (noPlace) Add(AccessClearCounts.NoPlace, 1);
 
                 // 2. give way / room, only before the next access in the walking direction, target past its near edge
                 if (x == y || (lane.m_Flags & CreatureLaneFlags.EndReached) != 0) return changed;
@@ -408,17 +391,16 @@ namespace JunctionRules.Systems
                     return changed;
                 }
 
-                m_HumanData.TryGetComponent(prefab.m_Prefab, out HumanData hd);
-                m_GeometryData.TryGetComponent(prefab.m_Prefab, out ObjectGeometryData geometry);
-                float radius = math.max(geometry.m_Bounds.max.z, (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f);
                 float clear = AccessClear.ClearTime(p, lo, hi, forward, hd.m_WalkSpeed);
                 m_HitCar = Entity.Null;
                 bool busy = Busy(ov, acc.Spans, j, clear);
                 bool aheadStanding = AheadStanding(b, curve, out float ahead);
-                bool roomShort = AccessClear.RoomShort(forward, lo, hi, final, y * len, aheadStanding, ahead, radius);
+                // a waiter's place is free and off every access by construction: no room hold, and no max wait (they wait anyway);
+                // people walking through keep the room hold and the 20 s / 60 s caps
+                bool roomShort = !final && AccessClear.RoomShort(forward, lo, hi, false, 0f, aheadStanding, ahead, radius);
 
                 bool has = m_States.TryGetValue(person, out AccessClear.State st);
-                bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, out AccessClear.Event ev);
+                bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, !final, out AccessClear.Event ev);
                 m_States[person] = st;
                 if (ev == AccessClear.Event.HoldStart) Add(st.Kind == AccessClear.KindGiveWay ? AccessClearCounts.GiveWayHolds : AccessClearCounts.RoomHolds, 1);
                 if (ev == AccessClear.Event.MaxWait) Add(AccessClearCounts.MaxWaitReleases, 1);
@@ -440,17 +422,99 @@ namespace JunctionRules.Systems
 
             /// <summary>
             /// The person's current lane holds their final spot: the path has no further element, or the next one is not a lane
-            /// (a transit stop's waypoint or a taxi stand: stopWaiter; a building or other target).
+            /// (a transit stop's waypoint or a taxi stand: stopWaiter; a building or other target). stopAt = the game's own spot on
+            /// this lane (curve delta): the end of the path element of the current lane (PathfindTargetSeeker 405-410: the stop's
+            /// access point), so a moved place is always measured from the stop, not from the last place given.
             /// </summary>
-            private bool FinalSpot(Entity person, out bool stopWaiter)
+            private bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)
             {
                 stopWaiter = false;
+                stopAt = -1f;
                 if (!m_PathOwnerData.TryGetComponent(person, out PathOwner po) || !m_PathElements.TryGetBuffer(person, out DynamicBuffer<PathElement> path)) return false;
                 if ((po.m_State & (PathFlags.Pending | PathFlags.Obsolete | PathFlags.Failed)) != 0) return false;
-                if (po.m_ElementIndex >= path.Length) return true;
-                Entity next = path[po.m_ElementIndex].m_Target;
+                int idx = po.m_ElementIndex;
+                if (idx > 0 && idx - 1 < path.Length && path[idx - 1].m_Target == lane) stopAt = path[idx - 1].m_TargetDelta.y;
+                if (idx >= path.Length) return true;
+                Entity next = path[idx].m_Target;
                 if (m_CurveData.HasComponent(next)) return false;
                 stopWaiter = m_WaypointData.HasComponent(next) || m_TaxiStandData.HasComponent(next);
+                return true;
+            }
+
+            /// <summary>The other waiters on the lane, as the areas a place must not meet (m along the lane).</summary>
+            private struct Occupancy : AccessClear.IPlaceTaken
+            {
+                public FixedList512Bytes<float2> Areas;
+                public float Reach;
+
+                public void Add(float centre, float radius)
+                {
+                    if (Areas.Length < Areas.Capacity) Areas.Add(new float2(centre, radius));
+                }
+
+                public bool Taken(float place)
+                {
+                    for (int k = 0; k < Areas.Length; k++) if (AccessClear.Meets(place, Reach, Areas[k].x, Areas[k].y)) return true;
+                    return false;
+                }
+            }
+
+            /// <summary>
+            /// Gives a waiter a free waiting place (Core AccessClear.WaitingPlace) when their spot is not one: on or near an access,
+            /// off the lane, or taken by another waiter (their place, or where one stands). A waiter standing on an access behind a
+            /// standing person (the game's queue) leaves on the other side: everything past that person counts as taken (this is
+            /// the old queue flip, folded in). Returns whether the spot changed; noPlace = no free place on either side.
+            /// </summary>
+            private bool Place(Entity person, ref HumanCurrentLane lane, Blocker blocker, Curve curve, in AccessClear.Spans m, float p, float speed, int onIdx,
+                float stopAt, ObjectGeometryData geometry, out bool noPlace)
+            {
+                noPlace = false;
+                float len = curve.m_Length;
+                float halfWidth = (geometry.m_Bounds.max.x - geometry.m_Bounds.min.x) * 0.5f;
+                float reach = AccessClear.QueueReach(halfWidth > 0f ? halfWidth : 0.25f);
+                float gap = AccessClear.PlaceGap(reach);
+                float y = lane.m_CurvePosition.y * len;
+                var occ = new Occupancy { Reach = reach };
+                if (m_LaneObjects.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneObject> objects))
+                {
+                    int read = 0;
+                    for (int k = 0; k < objects.Length && read < AccessClear.MaxCars; k++)
+                    {
+                        Entity o = objects[k].m_LaneObject;
+                        if (o == person || !m_HumanEntityData.HasComponent(o)) continue;
+                        read++;
+                        if (!FinalSpot(o, lane.m_Lane, out _, out _)) continue;
+                        if (!m_TransformData.TryGetComponent(o, out Game.Objects.Transform ot)) continue;
+                        MathUtils.Distance(curve.m_Bezier.xz, ot.m_Position.xz, out float tq);
+                        float q = tq * len;
+                        // their place: a claim holds against anyone not nearer to it (a standing waiter keeps their place)
+                        if (m_HumanLaneData.TryGetComponent(o, out HumanCurrentLane ol) && ol.m_Lane == lane.m_Lane)
+                        {
+                            float t = ol.m_CurvePosition.y * len;
+                            if (AccessClear.IsPlace(t, m, len, AccessClear.SpotMargin) && AccessClear.ClaimHolds(t, q, p)) occ.Add(t, reach);
+                        }
+                        // where a waiter stands at a place (the game's queue area at their position: SetQueuePosition)
+                        bool oStanding = !m_MovingData.TryGetComponent(o, out Moving om) || math.lengthsq(om.m_Velocity) < AccessClear.StandingSpeed * AccessClear.StandingSpeed;
+                        if (oStanding && AccessClear.IsPlace(q, m, len, AccessClear.SpotMargin)) occ.Add(q, reach);
+                    }
+                }
+                // standing on an access behind a standing person: their side is closed (the queue flip, folded in)
+                if (onIdx >= 0 && speed < AccessClear.StandingSpeed && AheadStanding(blocker, curve, out float qb))
+                {
+                    if (qb > p) occ.Add(qb + 1e4f, 1e4f + 0.01f); else occ.Add(qb - 1e4f, 1e4f + 0.01f);
+                }
+                bool valid = AccessClear.IsPlace(y, m, len, AccessClear.SpotMargin);
+                if (valid && !occ.Taken(y)) return false;
+                float stop = stopAt >= 0f ? stopAt * len : y;
+                if (!AccessClear.WaitingPlace(stop, p, m, len, AccessClear.SpotMargin, gap, ref occ, out float place))
+                {
+                    noPlace = true;
+                    // no free place: at least off the access (the nearer side, as before), never into the road
+                    if (valid || !AccessClear.MoveSpot(y, p, m, len, AccessClear.SpotMargin, out place)) return false;
+                }
+                if (math.abs(place - y) < 0.05f) return false;
+                lane.m_Flags &= ~(CreatureLaneFlags.EndReached | CreatureLaneFlags.ActivityDone);
+                lane.m_CurvePosition.y = math.saturate(place / len);
                 return true;
             }
 

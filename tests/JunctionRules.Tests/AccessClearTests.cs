@@ -177,16 +177,62 @@ namespace JunctionRules.Tests
                 "Fernbrook stop waiter from the east: just east of the drive (either side allowed)");
             Check(AccessClear.MoveSpot(FbStop, FbChild, FbLo, FbHi, FbLane, AccessClear.SpotMargin, out ns) && ns < FbLo, "the child standing on the drive at the stop: walks the short way off (west)");
 
-            // queue flip: standing on the drive behind a queue to a spot off it -> leave by the other edge
-            Check(AccessClear.QueueFlip(20f, 18.9f, 19.5f, 26.5f, true, 19.2f, 40f, 0.6f, out ns) && Math.Abs(ns - 27.1f) < 1e-4f, "queue flip: queue west of the person, spot west -> past the east edge");
-            Check(AccessClear.QueueFlip(26f, 27.5f, 19.5f, 26.5f, true, 26.8f, 40f, 0.6f, out ns) && Math.Abs(ns - 18.9f) < 1e-4f, "queue flip: mirrored");
-            Check(!AccessClear.QueueFlip(20f, 18.9f, 19.5f, 26.5f, false, 0f, 40f, 0.6f, out _) && !AccessClear.QueueFlip(18f, 17f, 19.5f, 26.5f, true, 17.5f, 40f, 0.6f, out _)
-                && !AccessClear.QueueFlip(20f, 22f, 19.5f, 26.5f, true, 21f, 40f, 0.6f, out _) && !AccessClear.QueueFlip(20f, 18.9f, 19.5f, 26.5f, true, 21f, 40f, 0.6f, out _),
-                "no flip: nobody ahead, person off the drive, spot on the drive, the standing person on the other side");
-            Check(!AccessClear.QueueFlip(20f, 18.9f, 19.5f, 26.5f, true, 19.2f, 26.8f, 0.6f, out ns) && ns == 18.9f, "no flip when the other side is off the lane");
-            var fl = new AccessClear.State { Flipped = 1, Last = 10 };
-            AccessClear.Step(ref fl, false, K, false, false, 10000, out _);
-            Check(fl.Flipped == 1, "the flip is kept across a new episode (once per person)");
+            // waiting places (fix 2): a waiting queue never occupies a car access
+            {
+                float R = AccessClear.QueueReach(0.25f), G = AccessClear.PlaceGap(R), M = AccessClear.SpotMargin;
+                Check(Math.Abs(R - 0.5f) < 1e-5f && Math.Abs(G - 1.1f) < 1e-5f, "place gap: two game queue areas (half width + 0.25 m) + 0.1 m");
+                var sp = FbSpans();
+                var oc = new B2Occ { Areas = new List<(float, float)>(), Reach = R };
+                // the Fernbrook stop point lies on the drive: first places just off both edges, nearer the stop first
+                var got = new List<float>();
+                for (int k = 0; k < 12; k++)
+                {
+                    Check(AccessClear.WaitingPlace(FbStop, FbStop - 10f, sp, FbLane, M, G, ref oc, out float pl), $"place {k + 1} of 12 found");
+                    got.Add(pl); oc.Areas.Add((pl, R));
+                }
+                Check(Math.Abs(got[0] - (FbLo - M)) < 1e-4f, $"first place: just west of the drive ({got[0]:0.00})");
+                Check(got.All(g => AccessClear.IsPlace(g, sp, FbLane, M)) && !got.Any(g => g > FbLo - M && g < FbHi + M), "no place on the drive or within the margin: the queue skips it");
+                Check(got.Contains(FbHi + M) && got.Count(g => g > FbHi) >= 3 && got.Count(g => g < FbLo) >= 6, $"both sides used (west {got.Count(g => g < FbLo)}, east {got.Count(g => g > FbHi)}): a gap in the queue the width of the drive + margins");
+                var west = got.Where(g => g < FbLo).OrderByDescending(g => g).ToList();
+                Check(Enumerable.Range(1, west.Count - 1).All(k => Math.Abs(west[k - 1] - west[k] - G) < 1e-3f), "places one gap apart (neighbours' queue areas never meet)");
+                Check(Enumerable.Range(1, got.Count - 1).All(k => Math.Abs(got[k] - FbStop) >= Math.Abs(got[k - 1] - FbStop) - 1e-4f), "nearer the stop first");
+                // stop point off the drive: the stop itself first, then the queue grows both ways and jumps the drive
+                oc.Areas.Clear();
+                Check(AccessClear.WaitingPlace(27.5f, 35f, sp, FbLane, M, G, ref oc, out float q0) && q0 == 27.5f, "a free stop point off the drive is the first place");
+                oc.Areas.Add((27.5f, R));
+                Check(AccessClear.WaitingPlace(27.5f, 35f, sp, FbLane, M, G, ref oc, out float q1) && Math.Abs(q1 - 28.6f) < 1e-3f, "tie-free: the next place 1.1 m on the nearer side");
+                Check(AccessClear.WaitingPlace(27.5f, 10f, sp, FbLane, M, G, ref oc, out float q2) && Math.Abs(q2 - 28.6f) < 1e-3f, "the place below would be on the drive margin: the queue continues on the far side");
+                for (float z = 28.6f; z < 36f; z += G) oc.Areas.Add((z, R));
+                Check(AccessClear.WaitingPlace(27.5f, 10f, sp, FbLane, M, G, ref oc, out float q3) && Math.Abs(q3 - (FbLo - M)) < 1e-3f, $"once the east side is longer than the jump, the queue continues just west of the drive ({q3:0.00})");
+                // pavement ends: one side off the lane = the other side; neither = no place
+                var sp2 = default(AccessClear.Spans); sp2.Add(0.3f, 6f);
+                oc.Areas.Clear();
+                Check(AccessClear.WaitingPlace(1f, 0.2f, sp2, 40f, M, G, ref oc, out float e1) && Math.Abs(e1 - 6.6f) < 1e-4f, "lane start before the drive: the place is on the far side (never off the pavement, never into the road)");
+                Check(!AccessClear.WaitingPlace(1f, 0.2f, sp2, 6.2f, M, G, ref oc, out float e2) && e2 == 1f, "drive covers the lane: no place on either side (reported, spot kept)");
+                var full2 = new B2Occ { Areas = new List<(float, float)> { (20f, 100f) }, Reach = R };
+                Check(!AccessClear.WaitingPlace(FbStop, 0f, sp, FbLane, M, G, ref full2, out _), "every place taken: no place (counted as 'no waiting place')");
+                // a waiter already on the drive: walks off the short way when free; behind a standing queue its side is closed
+                oc.Areas.Clear();
+                Check(AccessClear.WaitingPlace(FbStop, 21f, sp, FbLane, M, G, ref oc, out float w1) && w1 < FbLo, "a waiter standing on the drive gets the nearest free place off it");
+                oc.Areas.Add((21f - 1e4f, 1e4f));   // a standing person ahead to the west: everything past them is closed (the old queue flip)
+                Check(AccessClear.WaitingPlace(FbStop, 21f, sp, FbLane, M, G, ref oc, out float w2) && Math.Abs(w2 - (FbHi + M)) < 1e-4f, "behind a queue on the drive: leaves by the other edge");
+                // chained drives: a place never lands between them when the gap is under the margins
+                var sp3 = default(AccessClear.Spans); sp3.Add(10f, 14f); sp3.Add(14.8f, 18f);
+                oc.Areas.Clear();
+                Check(AccessClear.WaitingPlace(12f, 30f, sp3, 40f, M, G, ref oc, out float c1) && Math.Abs(c1 - 9.4f) < 1e-4f, "two drives side by side: the nearer free place, never between them");
+                oc.Areas.Add((9.4f, R));
+                Check(AccessClear.WaitingPlace(12f, 30f, sp3, 40f, M, G, ref oc, out float c2) && Math.Abs(c2 - 8.3f) < 1e-3f, "next: 8.3 m (west, 3.7 m) before 18.6 m (east, 6.6 m)");
+                // claims: a standing waiter keeps their place against a walker
+                Check(AccessClear.ClaimHolds(18.9f, 18.9f, 25f) && !AccessClear.ClaimHolds(18.9f, 30f, 19.5f), "a claim holds unless the other person is nearer to the place");
+                // boarding reach: places stay on the stop's lane (RouteUtils.GetBoardingVehicle needs the stop's edge only)
+                Check(!AccessClear.IsPlace(-0.1f, sp, FbLane, M) && !AccessClear.IsPlace(FbLane + 0.1f, sp, FbLane, M) && AccessClear.IsPlace(0f, sp, FbLane, M),
+                    "boarding reach: a place is always on the stop's lane");
+                // no max wait for waiters
+                var wsS = default(AccessClear.State);
+                uint wf = 1000; bool wh = AccessClear.Step(ref wsS, false, K, true, false, wf, false, out ev);
+                for (int k = 0; k < 400 && wh; k++) { wf += 16; wh = AccessClear.Step(ref wsS, true, K, true, false, wf, false, out ev); }
+                Check(wh && ev == AccessClear.Event.None, "waiter: give-way hold without max wait (100 s and still waiting, off the drive)");
+            }
 
             // counters text
             var d = new long[AccessClearCounts.Count];
@@ -210,54 +256,85 @@ namespace JunctionRules.Tests
 
         internal struct B2Result
         {
-            public int Cars, Flips, StandSteps, StandFirst10, StandLast30, CarHeldSteps, PushedInWay, TrappedHolds, Boarded, SpotsMoved, GiveWayHolds, RoomHolds, MaxWaits, StopGo, PeoplePasses;
-            public float PersonWait, MaxHold, CarWait, ClearedAt;
+            public int StandInner, Cars, StandSteps, StandFirst10, StandLast30, CarHeldSteps, PushedInWay, TrappedHolds, Boarded, SpotsMoved, NoPlace, GiveWayHolds, RoomHolds, MaxWaits, StopGo, PeoplePasses, Queued;
+            public int LeftWaiting;
+            public float FreeFirst, PersonWait, MaxHold, MaxHoldWaiter, CarWait, ClearedAt, FreeAt, FirstCarAt;
             public override string ToString() =>
-                $"cars {Cars}, queue flips {Flips}, standing on the drive {StandSteps}, car held by a person {CarHeldSteps}, car wait {CarWait:0}s, people wait {PersonWait:0}s, boarded {Boarded}, " +
-                $"spots moved {SpotsMoved}, holds give-way {GiveWayHolds} / room {RoomHolds}, max-wait releases {MaxWaits}, longest hold {MaxHold:0.0}s, stop-go {StopGo}, people passes {PeoplePasses}, " +
-                $"into a person in the way {PushedInWay}, held inside {TrappedHolds}";
+                $"cars {Cars}, standing on the drive {StandSteps} (of it past the edge tolerance {StandInner}), car held by a person {CarHeldSteps}, car wait {CarWait:0}s, people wait {PersonWait:0}s, boarded {Boarded} (left waiting at the end {LeftWaiting}), " +
+                $"places given {SpotsMoved}, no place {NoPlace}, queued stops {Queued}, holds give-way {GiveWayHolds} / room {RoomHolds}, max-wait releases {MaxWaits}, longest hold walking {MaxHold:0.0}s / waiting {MaxHoldWaiter:0.0}s, " +
+                $"stop-go {StopGo}, people passes {PeoplePasses}, into a person in the way {PushedInWay}, held inside {TrappedHolds}";
         }
 
         private sealed class B2Person
         {
-            public float Pos, Dir, Spot, HeldFor, HoldRun, LastClear = -99f;
-            public bool Waiter, Standing, Done, StockHeld, MovedSpot, Flipped;
+            public float Pos, Dir, Spot, Stop, HeldFor, HoldRun, LastClear = -99f, AreaLo = 1f, AreaHi = -1f;
+            public bool Waiter, Standing, Done, StockHeld, QueuedBehind;
             public AccessClear.State St;
             public bool HasSt;
             public uint HoldKey;
         }
 
         private const float B2Dt = 16f / 60f;   // one person / car update (16 frames), as the game's slices
-        private const float B2Walk = 1.3f, B2QueueGap = 0.8f, B2Radius = 0.3f;
+        private const float B2Walk = 1.3f, B2QueueGap = 0.8f, B2Radius = 0.3f, B2Pass = 0.5f;
+        /// <summary>The game's queue area radius for a 0.5 m wide body (CreatureUtils.GetQueueArea: half width + 0.25).</summary>
+        private static readonly float B2Reach = AccessClear.QueueReach(0.25f);
+
+        /// <summary>Test view of the other waiters' areas (centre, radius) for AccessClear.WaitingPlace.</summary>
+        internal struct B2Occ : AccessClear.IPlaceTaken
+        {
+            public List<(float c, float r)> Areas;
+            public float Reach;
+            public bool Taken(float place)
+            {
+                foreach (var a in Areas) if (AccessClear.Meets(place, Reach, a.c, a.r)) return true;
+                return false;
+            }
+        }
+
+        private static AccessClear.Spans FbSpans()
+        {
+            var sp = default(AccessClear.Spans);
+            sp.Add(FbLo, FbHi);
+            return sp;
+        }
 
         /// <summary>
-        /// 1-D model of the Fernbrook stop: bus stop waiters (arrive either side, walk to the stop point, queue behind standing
-        /// waiters, board every busGap s), through walkers (weave past standing people as the game's Limit push), and cars turning
-        /// into the drive (one at a time). Game parts: people wait at the drive edge for a car covering it (CheckOverlapLane), the
-        /// car brakes for a walking person in its range, creeps past a standing one in stock, JR 1.5.0 full-stops for a standing
-        /// person in its way (B1 floor) and passes people after 2 s; B2 = Core AccessClear (spot move, give-way, room, state).
-        /// crowd = waiters already standing at the stop point at t = 0 (the live case).
+        /// 1-D model of the Fernbrook stop: bus stop waiters (arrive either side, walk to their spot, board every busGap s),
+        /// through walkers (weave past standing people as the game's Limit push), and cars turning into the drive (one at a
+        /// time). Game parts: the waiter queue as the game builds it (CreatureCollisionIterator.ShouldQueue: a walker stops
+        /// behind a standing waiter in its path only when that waiter's queue area meets the walker's target area; a waiter
+        /// who reached their spot has an area at their position, one who queued the union up to their target), else they pass
+        /// at the game's minimum speed; people wait at the drive edge for a car covering it (CheckOverlapLane); the car brakes
+        /// for a walking person in its range, creeps past a standing one in stock, JR 1.5.0 full-stops for a standing person in
+        /// its way (B1 floor) and passes people after 2 s. B2 = Core AccessClear (waiting places, give-way, room, state).
+        /// crowd = waiters already standing at their spots around the stop point at t = 0 (the live case).
         /// </summary>
         internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false)
         {
             var rng = new Random(seed);
             var people = new List<B2Person>();
             var res = default(B2Result);
-            res.ClearedAt = -1f;
+            res.ClearedAt = -1f; res.FreeAt = -1f; res.FirstCarAt = -1f; res.FreeFirst = -1f;
             float nextWaiter = waiterGap * (float)rng.NextDouble(), nextWalker = walkerGap * (float)rng.NextDouble(), nextCar = crowd > 0 ? 0f : carGap * (float)rng.NextDouble(), nextBus = busGap;
             float carX = 0f, carV = 0f, carStood = 0f;
             bool car = false;
             const float carLen = 4.5f, pave = 3.5f;
+            AccessClear.Spans spans = FbSpans();
+            float gap = AccessClear.PlaceGap(B2Reach), R = B2Reach;
             for (int c = 0; c < crowd; c++)
-                people.Add(new B2Person { Pos = stop + (c % 2 == 0 ? 1 : -1) * 0.4f * (c / 2) + 0.1f, Dir = 1f, Spot = stop, Waiter = true, Standing = true });   // already waiting (F1)
-            float lastOnDrive = -1f;
+            {
+                float at = stop + (c % 2 == 0 ? 1 : -1) * 0.4f * (c / 2) + 0.1f;
+                people.Add(new B2Person { Pos = at, Dir = 1f, Spot = at, Stop = stop, Waiter = true, Standing = true, AreaLo = at - R, AreaHi = at + R });   // already waiting (F1)
+            }
+            float lastStand = -1f, lastAny = -1f;
             uint frame = 100000;
+            var occ = new B2Occ { Areas = new List<(float, float)>(), Reach = R };
             for (float t = 0f; t < seconds; t += B2Dt, frame += 16)
             {
                 if (t >= nextWaiter)
                 {
                     bool west = westOnly || rng.NextDouble() < 0.5;
-                    people.Add(new B2Person { Pos = west ? 0f : FbLane, Dir = west ? 1f : -1f, Spot = stop, Waiter = true });
+                    people.Add(new B2Person { Pos = west ? 0f : FbLane, Dir = west ? 1f : -1f, Spot = stop, Stop = stop, Waiter = true });
                     nextWaiter = t + waiterGap * (0.5f + (float)rng.NextDouble());
                 }
                 if (t >= nextWalker)
@@ -280,48 +357,83 @@ namespace JunctionRules.Tests
                 {
                     if (p.Done) continue;
                     float before = p.Pos;
-                    // B2: a final spot on the drive moves just off it (waiters; walkers' spot is off the pavement)
-                    if (pol == B2Policy.B2 && p.Waiter && !p.MovedSpot && AccessClear.MoveSpot(p.Spot, p.Pos, FbLo, FbHi, FbLane, AccessClear.SpotMargin, out float ns))
+                    // B2: a waiting queue never occupies the drive: the waiter's place = first free place nearest the stop off it
+                    if (pol == B2Policy.B2 && p.Waiter)
                     {
-                        p.Spot = ns; p.MovedSpot = true; res.SpotsMoved++;
+                        occ.Areas.Clear();
+                        foreach (var o in people)
+                        {
+                            if (o == p || o.Done || !o.Waiter) continue;
+                            if (AccessClear.IsPlace(o.Spot, spans, FbLane, AccessClear.SpotMargin) && AccessClear.ClaimHolds(o.Spot, o.Pos, p.Pos)) occ.Areas.Add((o.Spot, R));
+                            if (o.Standing && AccessClear.IsPlace(o.Pos, spans, FbLane, AccessClear.SpotMargin)) occ.Areas.Add((o.Pos, R));
+                        }
+                        // standing on the drive in a queue: the queue's side is closed (the old queue flip, folded in)
+                        if (p.Standing && p.QueuedBehind && AccessClear.On(p.Pos, FbLo, FbHi))
+                            occ.Areas.Add(p.Dir > 0f ? (p.Pos + 1e4f, 1e4f) : (p.Pos - 1e4f, 1e4f));
+                        if (!AccessClear.IsPlace(p.Spot, spans, FbLane, AccessClear.SpotMargin) || occ.Taken(p.Spot))
+                        {
+                            if (AccessClear.WaitingPlace(p.Stop, p.Pos, spans, FbLane, AccessClear.SpotMargin, gap, ref occ, out float place))
+                            {
+                                if (Math.Abs(place - p.Spot) >= 0.05f) { p.Spot = place; res.SpotsMoved++; }
+                            }
+                            else
+                            {
+                                res.NoPlace++;
+                                if (AccessClear.MoveSpot(p.Spot, p.Pos, FbLo, FbHi, FbLane, AccessClear.SpotMargin, out float ms)) p.Spot = ms;
+                            }
+                        }
                     }
                     float target = p.Spot;
                     if (Math.Abs(target - p.Pos) < 0.05f)
                     {
-                        p.Standing = true;
+                        p.Standing = true; p.QueuedBehind = false;
+                        p.AreaLo = p.Pos - R; p.AreaHi = p.Pos + R;   // SetQueuePosition: the area at their own position
                         if (!p.Waiter) { p.Done = true; }
                         continue;
                     }
                     float dir = target > p.Pos ? 1f : -1f;
+                    p.Dir = dir;
                     bool forward = dir > 0f;
                     float next = p.Pos + dir * B2Walk * B2Dt;
                     if (forward ? next > target : next < target) next = target;
-                    // queue (waiters): stop behind the nearest standing waiter ahead
-                    bool aheadStanding = false;
+                    // the game's waiter queue: the nearest standing waiter ahead in the path; queue behind them only when their
+                    // queue area meets this person's target area, else pass at the game's minimum speed
+                    bool aheadStanding = false, queued = false;
                     float ahead = 0f;
                     if (p.Waiter)
                     {
                         float best = float.MaxValue;
+                        B2Person blk = null;
                         foreach (var o in people)
                         {
                             if (o == p || o.Done || !o.Waiter || !o.Standing) continue;
                             float rel = (o.Pos - p.Pos) * dir;
-                            if (rel > 0.01f && rel < best) { best = rel; ahead = o.Pos; }
+                            if (rel > 0.01f && rel < best) { best = rel; ahead = o.Pos; blk = o; }
                         }
-                        if (best < float.MaxValue && (target - p.Pos) * dir > best - 0.01f)
+                        if (blk != null && (target - p.Pos) * dir > best - B2QueueGap)
                         {
                             aheadStanding = true;
+                            bool meets = blk.AreaHi >= blk.AreaLo && blk.AreaHi > target - R && blk.AreaLo < target + R;
                             float stopAt = ahead - dir * B2QueueGap;
-                            if (forward ? next > stopAt : next < stopAt) next = forward ? Math.Max(p.Pos, stopAt) : Math.Min(p.Pos, stopAt);
+                            if (meets)
+                            {
+                                queued = true;
+                                if (forward ? next > stopAt : next < stopAt) next = forward ? Math.Max(p.Pos, stopAt) : Math.Min(p.Pos, stopAt);
+                                if (Math.Abs(next - p.Pos) < 0.01f)
+                                {
+                                    // stopped in the queue: the union area up to their target (CreatureUtils.SetQueue)
+                                    p.AreaLo = Math.Min(blk.AreaLo, Math.Min(p.Pos, target) - R);
+                                    p.AreaHi = Math.Max(blk.AreaHi, Math.Max(p.Pos, target) + R);
+                                }
+                            }
+                            else if (best < B2QueueGap)
+                            {
+                                float slow = p.Pos + dir * B2Pass * B2Dt;
+                                if (forward ? next > slow : next < slow) next = slow;
+                            }
                         }
                     }
-                    // B2: standing on the drive in the queue to a spot off it: leave by the other edge (once)
-                    if (pol == B2Policy.B2 && p.Waiter && !p.Flipped && aheadStanding && Math.Abs(next - p.Pos) < 0.01f
-                        && AccessClear.QueueFlip(p.Pos, p.Spot, FbLo, FbHi, true, ahead, FbLane, AccessClear.SpotMargin, out float fsp))
-                    {
-                        p.Spot = fsp; p.Flipped = true; res.Flips++;
-                        continue;
-                    }
+                    p.QueuedBehind = queued;
                     float edge = forward ? FbLo : FbHi;
                     bool before0 = AccessClear.BeforeAccess(p.Pos, FbLo, FbHi, forward);
                     bool entering = before0 && (forward ? next > edge : next < edge);
@@ -343,9 +455,9 @@ namespace JunctionRules.Tests
                     {
                         float clear = AccessClear.ClearTime(p.Pos, FbLo, FbHi, forward, B2Walk);
                         bool busy = car && !carOn && carX < 0f && AccessClear.CarBlocks(-carX, carV, carV * carV / 10f, clear);
-                        bool room = p.Waiter && AccessClear.RoomShort(forward, FbLo, FbHi, true, p.Spot, aheadStanding, ahead, B2Radius);
+                        bool room = !p.Waiter && AccessClear.RoomShort(forward, FbLo, FbHi, false, 0f, aheadStanding, ahead, B2Radius);
                         bool fresh = AccessClear.Fresh(p.HasSt, p.St, frame);
-                        bool hold = AccessClear.Step(ref p.St, fresh, key, busy, room, frame, out var ev);
+                        bool hold = AccessClear.Step(ref p.St, fresh, key, busy, room, frame, !p.Waiter, out var ev);
                         p.HasSt = true;
                         if (ev == AccessClear.Event.HoldStart)
                         {
@@ -361,21 +473,36 @@ namespace JunctionRules.Tests
                             // longest hold = the person's TOTAL B2 hold at this access edge (all holds of the episode, F2)
                             if (p.HoldKey != key) { p.HoldKey = key; p.HoldRun = 0f; }
                             p.HoldRun += B2Dt; res.PersonWait += B2Dt;
-                            if (p.HoldRun > res.MaxHold) res.MaxHold = p.HoldRun;
+                            if (p.Waiter) { if (p.HoldRun > res.MaxHoldWaiter) res.MaxHoldWaiter = p.HoldRun; }
+                            else if (p.HoldRun > res.MaxHold) res.MaxHold = p.HoldRun;
                         }
                     }
                     p.Pos = next;
+                    bool wasStanding = p.Standing;
                     p.Standing = Math.Abs(p.Pos - before) < 0.01f;
+                    if (p.Standing && !wasStanding && queued) res.Queued++;
+                    if (p.Standing && !queued) { p.AreaLo = 1f; p.AreaHi = -1f; }   // held at the edge: the crossing's queue, not the stop's
+                    if (!p.Standing) { p.AreaLo = 1f; p.AreaHi = -1f; }
                     if (!p.Waiter && (p.Pos < 0f || p.Pos > FbLane)) p.Done = true;
                 }
                 people.RemoveAll(q => q.Done);
 
-                int onDrive = 0;
-                foreach (var p in people) if (p.Standing && AccessClear.On(p.Pos, FbLo, FbHi)) onDrive++;
+                int onDrive = 0, anyOnDrive = 0, inner = 0;
+                foreach (var p in people)
+                {
+                    // in the SUV's way (walking or standing): the drive is not free
+                    if (AccessCrossing.PersonInWay(p.Pos / FbLane, FbWayA / FbLane, FbWayB / FbLane, FbLane)) anyOnDrive++;
+                    if (!AccessClear.On(p.Pos, FbLo, FbHi) || !p.Standing) continue;
+                    onDrive++;
+                    if (AccessClear.On(p.Pos, FbLo + AccessClear.EdgeTolerance, FbHi - AccessClear.EdgeTolerance)) inner++;
+                }
                 res.StandSteps += onDrive;
+                res.StandInner += inner;
                 if (t < 10f) res.StandFirst10 += onDrive;
                 if (t >= seconds - 30f) res.StandLast30 += onDrive;
-                if (onDrive > 0) lastOnDrive = t;
+                if (inner > 0) lastStand = t;
+                if (anyOnDrive > 0) lastAny = t;
+                else if (res.FreeFirst < 0f) res.FreeFirst = t;
                 if (!car) continue;
 
                 // the car: brakes for a walking person in its range, creeps past a standing one (stock) / full stop for one in its way (JR)
@@ -408,38 +535,49 @@ namespace JunctionRules.Tests
                 if (carV < 0.5f) { carStood += B2Dt; res.CarWait += B2Dt; if (byPerson) res.CarHeldSteps++; }
                 else carStood = 0f;
                 carX += carV * B2Dt;
-                if (carX - carLen > pave + 2f) { car = false; res.Cars++; nextCar = t + carGap * (0.5f + (float)rng.NextDouble()); }
+                if (carX - carLen > pave + 2f)
+                {
+                    car = false; res.Cars++;
+                    if (res.FirstCarAt < 0f) res.FirstCarAt = t;
+                    nextCar = t + carGap * (0.5f + (float)rng.NextDouble());
+                }
             }
-            // cleared for good: after the last step with anyone standing on the drive; -1 = still occupied at the end
-            res.ClearedAt = lastOnDrive < 0f ? 0f : lastOnDrive + B2Dt >= seconds - 0.01f ? -1f : lastOnDrive + B2Dt;
+            // cleared for good: after the last step with anyone standing on the drive past the edge tolerance (ClearedAt) / anyone
+            // at all in the SUV's way (FreeAt); -1 = still occupied at the end
+            res.ClearedAt = lastStand < 0f ? 0f : lastStand + B2Dt >= seconds - 0.01f ? -1f : lastStand + B2Dt;
+            foreach (var p in people) if (p.Waiter && !p.Done) res.LeftWaiting++;
+            res.FreeAt = lastAny < 0f ? 0f : lastAny + B2Dt >= seconds - 0.01f ? -1f : lastAny + B2Dt;
             return res;
         }
 
         private static B2Result B2Sum(B2Result a, B2Result b) => new B2Result
         {
-            Cars = a.Cars + b.Cars, Flips = a.Flips + b.Flips, StandSteps = a.StandSteps + b.StandSteps, CarHeldSteps = a.CarHeldSteps + b.CarHeldSteps, PushedInWay = a.PushedInWay + b.PushedInWay,
+            Cars = a.Cars + b.Cars, StandInner = a.StandInner + b.StandInner, LeftWaiting = a.LeftWaiting + b.LeftWaiting, NoPlace = a.NoPlace + b.NoPlace, Queued = a.Queued + b.Queued, StandSteps = a.StandSteps + b.StandSteps, CarHeldSteps = a.CarHeldSteps + b.CarHeldSteps, PushedInWay = a.PushedInWay + b.PushedInWay,
             TrappedHolds = a.TrappedHolds + b.TrappedHolds, Boarded = a.Boarded + b.Boarded, SpotsMoved = a.SpotsMoved + b.SpotsMoved, GiveWayHolds = a.GiveWayHolds + b.GiveWayHolds,
             RoomHolds = a.RoomHolds + b.RoomHolds, MaxWaits = a.MaxWaits + b.MaxWaits, StopGo = a.StopGo + b.StopGo, PeoplePasses = a.PeoplePasses + b.PeoplePasses,
-            PersonWait = a.PersonWait + b.PersonWait, CarWait = a.CarWait + b.CarWait, MaxHold = Math.Max(a.MaxHold, b.MaxHold),
+            PersonWait = a.PersonWait + b.PersonWait, CarWait = a.CarWait + b.CarWait, MaxHold = Math.Max(a.MaxHold, b.MaxHold), MaxHoldWaiter = Math.Max(a.MaxHoldWaiter, b.MaxHoldWaiter),
         };
+
+        private static string B2T(float t) => t < 0f ? "never" : t.ToString("0.0") + " s";
 
         private static void AccessClearSceneTests()
         {
-            // 1. the live case: a crowd of 12 waiting at the Fernbrook stop point (on the drive), an SUV turning in, no bus for 90 s
-            B2Result o = B2Run(7, B2Policy.Off, 90f, 1e9f, 1e9f, 1e9f, 1e9f, 12), v = B2Run(7, B2Policy.V150, 90f, 1e9f, 1e9f, 1e9f, 1e9f, 12), b = B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 1e9f, 12);
-            Console.WriteLine($"  Fernbrook crowd (12 waiting on the drive, SUV turning in, 90 s): off [{o}] | 1.5.0 [{v}] | B2 [{b}] (cleared at {b.ClearedAt:0.0} s)");
-            Check(v.Cars == 0 && v.CarHeldSteps > 250, "1.5.0: the SUV is held by the crowd for the whole wait (the live case: jr_access_person_in_way)");
+            // 1. the live case: a crowd of 12 standing at the Fernbrook stop (spread over the drive), an SUV turning in at once,
+            //    the bus at 60 s
+            B2Result o = B2Run(7, B2Policy.Off, 90f, 1e9f, 1e9f, 1e9f, 60f, 12), v = B2Run(7, B2Policy.V150, 90f, 1e9f, 1e9f, 1e9f, 60f, 12), b = B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 12);
+            Console.WriteLine($"  Fernbrook crowd (12 waiting over the drive, SUV turning in at 0 s, bus at 60 s, 90 s): off [{o}] | 1.5.0 [{v}] | B2 [{b}]");
+            Console.WriteLine($"  crowd: standing-on-drive person-steps off {o.StandSteps}, 1.5.0 {v.StandSteps}, B2 {b.StandSteps} (past the edge tolerance: 1.5.0 {v.StandInner}, B2 {b.StandInner});"
+                + $" nobody standing on the drive from: 1.5.0 {B2T(v.ClearedAt)}, B2 {B2T(b.ClearedAt)}; nobody in the SUV's way first at: 1.5.0 {B2T(v.FreeFirst)}, B2 {B2T(b.FreeFirst)};"
+                + $" SUV in at: off {B2T(o.FirstCarAt)}, 1.5.0 {B2T(v.FirstCarAt)}, B2 {B2T(b.FirstCarAt)}");
             Check(o.PushedInWay > 0, "stock: the SUV creeps into people standing in its way");
-            // F1: the crowd starts standing (they are waiting); clearance measured as standing-on-drive person-steps over time
-            Console.WriteLine($"  crowd standing-on-drive person-steps: off {o.StandSteps}, 1.5.0 {v.StandSteps}, B2 {b.StandSteps} (first 10 s: 1.5.0 {v.StandFirst10} / B2 {b.StandFirst10}; last 30 s: 1.5.0 {v.StandLast30} / B2 {b.StandLast30}); cleared for good: 1.5.0 {(v.ClearedAt < 0f ? "never" : v.ClearedAt.ToString("0.0") + " s")}, B2 {(b.ClearedAt < 0f ? "never" : b.ClearedAt.ToString("0.0") + " s")}");
-            Check(v.Cars == 0 && v.CarHeldSteps > 250, "1.5.0: the SUV is held by the crowd for the whole wait (the live case: jr_access_person_in_way)");
-            Check(o.PushedInWay > 0, "stock: the SUV creeps into people standing in its way");
-            Check(b.StandSteps * 10 < v.StandSteps * 7 && b.StandSteps * 10 > v.StandSteps * 5, "B2 crowd: standing on the drive cut by 30-50% vs 1.5.0 (honest: reduced, not cleared; 1940 vs 3032 at 23 Nov)");
-            Check(b.StandLast30 > 0 && b.ClearedAt < 0f && v.ClearedAt < 0f, "B2 crowd KNOWN LIMIT: the queue at the moved spots grows back over the drive, never clear within 90 s");
-            Check(b.Cars == 0 && b.CarHeldSteps == v.CarHeldSteps, "B2 crowd KNOWN LIMIT: the SUV still does not get in within 90 s (as 1.5.0)");
+            Check(v.FirstCarAt >= 59f && v.CarHeldSteps > 150, "1.5.0: the SUV is held by the crowd until the bus takes them (the live case: jr_access_person_in_way)");
+            Check(b.ClearedAt >= 0f && b.ClearedAt <= 3f && b.FreeFirst >= 0f && b.FreeFirst <= 6f && b.StandInner == 0,
+                $"B2 crowd: the drive clears within a few seconds (nobody standing on it {B2T(b.ClearedAt)}, nobody in the SUV's way {B2T(b.FreeFirst)})");
+            Check(b.CarWait < 0.5f && b.CarHeldSteps == 0 && b.FirstCarAt <= o.FirstCarAt + 0.3f, "B2 crowd: the SUV is not slowed by the crowd at all (as with nobody there)");
+            Check(b.FirstCarAt >= 0f && b.FirstCarAt <= 15f && b.Cars == 1, $"B2 crowd: the SUV gets in ({B2T(b.FirstCarAt)})");
             Check(b.PushedInWay == 0 && v.PushedInWay == 0 && b.TrappedHolds == 0, "B2 safety: never into a person in the way, nobody held on the drive");
-            Check(b.SpotsMoved == 12 && b.Flips > 0, "B2: every waiter's spot moved off the drive; queue flips used");
-            Check(b.MaxHold <= AccessClear.RoomMaxWaitSeconds + 0.3f, $"F2 crowd: total hold per person at the drive <= {AccessClear.RoomMaxWaitSeconds} s ({b.MaxHold:0.0} s)");
+            Check(b.Boarded == 12 && v.Boarded == 12, $"crowd: everyone boards the bus (B2 {b.Boarded}, 1.5.0 {v.Boarded})");
+            Check(b.SpotsMoved >= 8 && b.NoPlace == 0, $"B2 crowd: the waiters on or near the drive got free places off it ({b.SpotsMoved}), no 'no place'");
 
             // 2. random hour-long runs: waiters every ~12 s, walkers every ~5 s, a car turning in every ~25 s, a bus every 120 s
             B2Result ot = default, vt = default, bt = default;
@@ -453,17 +591,17 @@ namespace JunctionRules.Tests
             Console.WriteLine($"  Fernbrook random ({seeds} x 1800 s): off [{ot}]");
             Console.WriteLine($"                                    1.5.0 [{vt}]");
             Console.WriteLine($"                                    B2 [{bt}]");
-            Check(bt.StandSteps * 100 < vt.StandSteps * 11, "B2: people standing on the drive cut by > 89% vs 1.5.0");
+            Check(bt.StandInner == 0 && bt.StandSteps * 100 < vt.StandSteps * 15, $"B2: nobody stands on the drive past the edge tolerance (1.5.0 {vt.StandInner}); standing at its edge too: cut by > 85%");
             Check(bt.CarHeldSteps * 10 < vt.CarHeldSteps, "B2: car-steps held by a person at the drive cut by > 90% vs 1.5.0");
             Check(bt.Cars >= vt.Cars, "B2: at least as many cars into the drive as 1.5.0");
             Check(bt.PushedInWay == 0 && vt.PushedInWay == 0, "safety floor kept: no car moves over a person standing in its way (1.5.0 and B2)");
             Check(bt.TrappedHolds == 0, "never trap: no B2 hold on a person already on the drive");
-            Check(bt.Boarded * 100 >= vt.Boarded * 95, "B2: stop waiters still board (>= 95% of 1.5.0)");
-            Check(bt.MaxHold <= AccessClear.MaxWaitSeconds + 0.3f, $"F2 random: total hold per person at an access edge within the give-way cap ({bt.MaxHold:0.0} s)");
+            Check(bt.Boarded * 1000 >= vt.Boarded * 995 && bt.Boarded + bt.LeftWaiting >= vt.Boarded, $"B2: boarding not worse than 1.5.0 ({bt.Boarded} + {bt.LeftWaiting} still waiting at the end vs {vt.Boarded})");
+            Check(bt.MaxHold <= AccessClear.MaxWaitSeconds + 0.3f, $"F2 random: total hold per person walking through within the give-way cap ({bt.MaxHold:0.0} s)");
             Check(bt.StopGo == 0, "hysteresis: no hold restarted within the commit time");
             Check(bt.GiveWayHolds > 0, "give-way holds occur in the scene");
 
-            // 3. room: the stop point just past the drive (27.5 m), arrivals from the west only, so the queue grows back onto the drive
+            // 3. queue: the stop point just past the drive (27.5 m), arrivals from the west only (the stock queue grows back onto the drive)
             B2Result vr = default, br = default;
             for (int sd = 0; sd < 10; sd++)
             {
@@ -472,10 +610,10 @@ namespace JunctionRules.Tests
             }
             Console.WriteLine($"  queue past the drive (10 x 1800 s): 1.5.0 [{vr}]");
             Console.WriteLine($"                                      B2 [{br}]");
-            Check(br.RoomHolds > 0 && br.StandSteps * 2 < vr.StandSteps, "B2 room: arrivals wait before the drive, people standing on it more than halved");
-            Check(br.CarHeldSteps * 2 < vr.CarHeldSteps && br.Cars >= vr.Cars, "B2 room: car-steps held by a person more than halved, cars not fewer");
-            Check(br.PushedInWay == 0 && br.TrappedHolds == 0 && br.Boarded * 100 >= vr.Boarded * 90, "B2 room: safety floor, never trap, boarding kept (>= 90%)");
-            Check(br.MaxHold <= AccessClear.RoomMaxWaitSeconds + 0.3f, $"F2 queue: total hold per person at an access edge <= {AccessClear.RoomMaxWaitSeconds} s ({br.MaxHold:0.0} s)");
+            Check(br.StandInner == 0 && br.StandSteps * 10 < vr.StandSteps, "B2 queue: nobody stands on the drive past the edge tolerance, all standing cut by > 90% (the queue skips the drive)");
+            Check(br.CarHeldSteps * 2 < vr.CarHeldSteps && br.Cars >= vr.Cars, "B2 queue: car-steps held by a person more than halved, cars not fewer");
+            Check(br.PushedInWay == 0 && br.TrappedHolds == 0 && br.Boarded * 100 >= vr.Boarded * 99 && br.Boarded + br.LeftWaiting >= vr.Boarded,
+                $"B2 queue: safety floor, never trap, boarding not worse ({br.Boarded} + {br.LeftWaiting} still waiting at the end vs {vr.Boarded} + {vr.LeftWaiting})");
         }
 
         private static void AccessClearBenchTests()
@@ -532,8 +670,13 @@ namespace JunctionRules.Tests
             Check(!sys.Contains("acc.Lanes(") && sys.Contains("SpanLane(ov, k, spans, idx"), "F8: every car lane over the access span is read");
             Check(sys.Contains("if (!m_RuleOn) return false;") && sys.IndexOf("Add(AccessClearCounts.PeopleStanding, 1);") < sys.IndexOf("if (!m_RuleOn) return false;"),
                 "counters run with the setting off (before the rule gate)");
-            Check(sys.Contains("AccessClear.MoveSpot(y * len, p, m, len, AccessClear.SpotMargin, out float ns)") && sys.Contains("m_WaypointData.HasComponent(next) || m_TaxiStandData.HasComponent(next)"),
-                "final spots incl. transit stop / taxi stand waiters move off an access");
+            Check(sys.Contains("AccessClear.WaitingPlace(stop, p, m, len, AccessClear.SpotMargin, gap, ref occ, out float place)") && sys.Contains("m_WaypointData.HasComponent(next) || m_TaxiStandData.HasComponent(next)"),
+                "fix 2: waiters (incl. transit stop / taxi stand) get a free waiting place off every access (Core WaitingPlace)");
+            Check(sys.Contains("stopAt = path[idx - 1].m_TargetDelta.y") && sys.Contains("if (valid && !occ.Taken(y)) return false;"),
+                "fix 2: places measured from the game's stop point; a waiter on a free place keeps it (no churn)");
+            Check(sys.Contains("AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, !final, out AccessClear.Event ev)")
+                && sys.Contains("bool roomShort = !final && AccessClear.RoomShort("), "fix 2: no max wait and no room hold for waiters; caps kept for people walking through");
+            Check(!sys.Contains("QueueFlip") && !File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessClear.cs")).Contains("QueueFlip"), "fix 2: the queue flip is folded into the place rule (one general rule)");
             Check(set.Contains("PeopleKeepAccessesClear = AccessClear.DefaultOn;") && set.Contains("\"People keep building accesses clear\""), "own setting, default from Core, locale");
             Check(api.Contains("AccessClearSystem.Summary()"), "counters readable through the why API notes");
             Check(dev.Contains("JR-T-047 B2"), "DEVIATIONS documents B2");
