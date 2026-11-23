@@ -14,11 +14,11 @@ namespace JunctionRules.Core
     ///   (people walking through; a waiter has no max wait).</item>
     /// <item>Keep it clear (people walking through): a person who would come to rest on the access (the person ahead they queue
     ///   behind stands on it or too close past it) waits before it until there is room past it.</item>
-    /// <item>A waiting queue never occupies a car access (Technical ruling 23 Nov, JR-T-047 fix 2): a WAITING person (transit
-    ///   stop / taxi stand waiter, FindWaitingPosition, any path end on the pavement, and so everyone the game queues behind
-    ///   them) gets the first free waiting place nearest the stop point outside every access (<see cref="WaitingPlace"/>), both
-    ///   sides allowed, on the same pavement lane (the boarding reach); the queue simply skips the drive. A waiter already
-    ///   standing on the access gets a place the same way and walks off (never trapped). No max wait for waiters.</item>
+    /// <item>Only a waiter on an access moves (JR-T-051, owner ruling 23 Nov 2026, replacing the JR-T-047 fix 2 places): a WAITING
+    ///   person (transit stop / taxi stand waiter, FindWaitingPosition, any path end on the pavement, queue and group followers)
+    ///   whose spot lies on a car access (incl. <see cref="SpotMargin"/>) goes to the nearest free place just off it, either side,
+    ///   same pavement lane (<see cref="OffAccessPlace"/>). Every other waiter keeps the game's own spot and bunching. A waiter
+    ///   standing on the access walks off (never trapped). No max wait for waiters.</item>
     /// </list>
     /// Never: hold a person already past the near edge (never trapped), move a person forward, touch zebras (a marked crosswalk
     /// over an access stays a zebra, JR-T-035), crosswalks (G11 / G23), or the car side (the B1 floor: a person in the car's way
@@ -150,56 +150,16 @@ namespace JunctionRules.Core
             return false;
         }
 
-        /// <summary>
-        /// A final spot on an access moves just outside it: to lo - margin or hi + margin (m), on the side nearer the person
-        /// (person = their position along the lane), the other side when that one is off the lane [0, laneLength]. Returns
-        /// false (spot kept) when the spot is not on the access or neither side fits. Same lane: never into the road.
-        /// </summary>
-        public static bool MoveSpot(float spot, float person, float lo, float hi, float laneLength, float margin, out float newSpot)
-        {
-            newSpot = spot;
-            if (!(hi > lo) || !On(spot, lo, hi)) return false;
-            float m = margin > 0f ? margin : 0f;
-            float a = lo - m, b = hi + m;
-            bool aOk = a >= 0f, bOk = b <= laneLength;
-            bool preferA = person <= (lo + hi) * 0.5f;
-            if (preferA ? aOk : !bOk && aOk) { newSpot = a; return true; }
-            if (bOk) { newSpot = b; return true; }
-            return false;
-        }
-
-        /// <summary>
-        /// As <see cref="MoveSpot(float,float,float,float,float,float,out float)"/> over every access of the lane (a spot moved
-        /// onto a neighbouring access moves on, in the same direction). Spans in metres. False when nothing moved or no free side.
-        /// </summary>
-        public static bool MoveSpot(float spot, float person, in Spans spans, float laneLength, float margin, out float newSpot)
-        {
-            newSpot = spot;
-            int hit = spans.IndexOn(spot);
-            if (hit < 0) return false;
-            float lo = spans.Lo(hit), hi = spans.Hi(hit);
-            if (!MoveSpot(spot, person, lo, hi, laneLength, margin, out float s)) return false;
-            bool down = s < spot;
-            for (int k = 0; k < Spans.Capacity; k++)
-            {
-                int j = spans.IndexOn(s);
-                if (j < 0) { newSpot = s; return true; }
-                s = down ? spans.Lo(j) - margin : spans.Hi(j) + margin;
-                if (s < 0f || s > laneLength) return false;
-            }
-            return false;
-        }
-
-        // ---- waiting places (JR-T-047 fix 2, Technical ruling 23 Nov: a waiting queue never occupies a car access) ----
+        // ---- waiting places (JR-T-051, owner ruling 23 Nov 2026: B2 moves ONLY a waiter whose spot lies on a car access) ----
 
         /// <summary>The game's queue area pad: CreatureUtils.GetQueueArea radius = half the body width + 0.25 m.</summary>
         public const float QueuePad = 0.25f;
 
-        /// <summary>Free metres between two neighbouring waiting places' queue areas (so a walker to one place never queues behind the next).</summary>
+        /// <summary>Free metres between two neighbouring moved waiters' queue areas (so a walker to one place never queues behind the next).</summary>
         public const float PlaceSlack = 0.1f;
 
-        /// <summary>Most waiting places tried per person and update (both sides together); none free = no place (counted).</summary>
-        public const int MaxPlaces = 48;
+        /// <summary>Most steps tried per side when looking for a free place past the people already standing there; none = no place (counted).</summary>
+        public const int MaxPlaces = 64;
 
         private const float PlaceEps = 1e-4f;
 
@@ -207,7 +167,12 @@ namespace JunctionRules.Core
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float QueueReach(float halfWidth) => (halfWidth > 0f ? halfWidth : 0f) + QueuePad;
 
-        /// <summary>Distance between waiting places: two queue areas plus <see cref="PlaceSlack"/>, so the areas of neighbours never touch.</summary>
+        /// <summary>
+        /// Distance between two standing waiters' centres when their queue areas just do not meet: two queue areas plus
+        /// <see cref="PlaceSlack"/>. This is the game's own queue density (CreatureCollisionIterator 296-299: a walker queues to a
+        /// stop within its size + the other's half width + 0.5 m = two queue areas) plus 0.1 m: 1.1 m for a 0.5 m wide body.
+        /// Used for the room a group leader reserves (<see cref="GroupReach"/>).
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float PlaceGap(float reach) => 2f * (reach > 0f ? reach : 0f) + PlaceSlack;
 
@@ -218,22 +183,25 @@ namespace JunctionRules.Core
         public static bool IsPlace(float p, in Spans spans, float laneLength, float margin)
         {
             if (!(p >= 0f && p <= laneLength)) return false;
-            for (int i = 0; i < spans.Count; i++)
-                if (p > spans.Lo(i) - margin + PlaceEps && p < spans.Hi(i) + margin - PlaceEps) return false;
-            return true;
+            return NearAccess(p, spans, margin) < 0;
         }
 
-        /// <summary>p, or the first point below it at least margin before every access it is on or near (chained accesses skipped).</summary>
+        /// <summary>The access p lies on or within <paramref name="margin"/> of (the first one), or -1: a spot B2 moves (owner ruling 23 Nov, incl. the margin).</summary>
+        public static int NearAccess(float p, in Spans spans, float margin)
+        {
+            for (int i = 0; i < spans.Count; i++)
+                if (p > spans.Lo(i) - margin + PlaceEps && p < spans.Hi(i) + margin - PlaceEps) return i;
+            return -1;
+        }
+
+        /// <summary>p, or the first point below it at least margin before every access it is on or near (accesses whose margins touch count as one).</summary>
         private static float OffDown(float p, in Spans spans, float margin)
         {
             for (int k = 0; k <= Spans.Capacity; k++)
             {
-                bool moved = false;
-                for (int i = 0; i < spans.Count; i++)
-                {
-                    if (p > spans.Lo(i) - margin + PlaceEps && p < spans.Hi(i) + margin - PlaceEps) { p = spans.Lo(i) - margin; moved = true; }
-                }
-                if (!moved) return p;
+                int i = NearAccess(p, spans, margin);
+                if (i < 0) return p;
+                p = spans.Lo(i) - margin;
             }
             return p;
         }
@@ -243,20 +211,21 @@ namespace JunctionRules.Core
         {
             for (int k = 0; k <= Spans.Capacity; k++)
             {
-                bool moved = false;
-                for (int i = 0; i < spans.Count; i++)
-                {
-                    if (p > spans.Lo(i) - margin + PlaceEps && p < spans.Hi(i) + margin - PlaceEps) { p = spans.Hi(i) + margin; moved = true; }
-                }
-                if (!moved) return p;
+                int i = NearAccess(p, spans, margin);
+                if (i < 0) return p;
+                p = spans.Hi(i) + margin;
             }
             return p;
         }
 
-        /// <summary>Whether a waiting place is taken (the caller's view of the other waiters on the lane).</summary>
+        /// <summary>
+        /// The caller's view of the bodies a moved waiter must not be put on (people standing beside the access, other moved
+        /// waiters' places). Taken: the place's queue area meets one of them; past = the first point in direction dir (-1 / +1)
+        /// where it no longer meets the ones it met (the caller steps there and asks again).
+        /// </summary>
         public interface IPlaceTaken
         {
-            bool Taken(float place);
+            bool Taken(float place, int dir, out float past);
         }
 
         /// <summary>
@@ -268,36 +237,82 @@ namespace JunctionRules.Core
         public static bool Meets(float place, float reach, float centre, float radius) =>
             centre + radius > place - reach + PlaceEps && centre - radius < place + reach - PlaceEps;
 
-        /// <summary>Another waiter's claim on place t (they stand at other, this person at self) holds against this person unless this person is nearer to it.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool ClaimHolds(float t, float other, float self)
+        /// <summary>
+        /// For an <see cref="IPlaceTaken"/>: when place (reach) meets the area (centre, radius), widens past to the first point in dir
+        /// clear of it (+ <see cref="PlaceSlack"/>). Returns whether it met.
+        /// </summary>
+        public static bool MeetsPast(float place, float reach, float centre, float radius, int dir, ref float past)
         {
-            float a = other - t, b = self - t;
-            return a * a <= b * b;
+            if (!Meets(place, reach, centre, radius)) return false;
+            float clear = centre + (dir < 0 ? -1f : 1f) * (radius + reach + PlaceSlack);
+            if (dir < 0 ? clear < past : clear > past) past = clear;
+            return true;
         }
 
         /// <summary>
-        /// The waiting place of a waiting person (transit stop / taxi stand waiter, FindWaitingPosition, any path end on the
-        /// pavement, and so also everyone queued behind them): the first FREE place nearest the stop point <paramref name="stop"/>
-        /// (the game's spot) that lies outside every access by <paramref name="margin"/>, on the lane. Places run from the stop
-        /// point outwards on both sides, <paramref name="gap"/> apart; a place that would fall on or near an access jumps just
-        /// past it (the queue skips the drive: a gap the width of the access + margins). Nearer the stop first; a tie goes to
-        /// the person's side. A side ends at the lane end (never into the road, never off the pavement): then only the other
-        /// side. A person standing INSIDE an access (fix 3, re-review F2) takes the free place nearest to THEM on the side of
-        /// the nearer edge (the shortest way off), unless that side has no free place (then the rule above). Returns false
-        /// when no place within <see cref="MaxPlaces"/> is free on either side (the caller counts it).
+        /// The place where a waiter whose spot lies on an access (or within <paramref name="margin"/> of it) waits instead
+        /// (JR-T-051, owner ruling 23 Nov 2026): the nearest FREE place just off that access, on either side, on the same
+        /// pavement lane (never into the road). Each side starts at the edge + margin (accesses whose margins touch are left as
+        /// one) and steps outwards past the people already standing there and the other moved waiters' places (dense: the
+        /// game's queue spacing, not a grid). A side ends at the lane end or at another access (never on another access).
+        /// The free place nearer the PERSON wins (a waiter standing on the access: the shortest way off; one walking to a spot
+        /// on the drive: their own side, no crossing just to wait); tie: nearer the spot, then the lower side.
+        /// closedSide (-1 / +1, 0 = none): a side the game keeps queueing this waiter towards (the caller's choice; it is used
+        /// only when the other side has no free place). Returns false when the spot is off every access (keep the game's spot).
+        /// free = false: no free place on either side: place = the nearer edge point anyway (counted as "no waiting place"),
+        /// or the spot when neither edge point is on the lane.
         /// </summary>
-        public static bool WaitingPlace<T>(float stop, float person, in Spans spans, float laneLength, float margin, float gap, ref T taken, out float place)
+        public static bool OffAccessPlace<T>(float spot, float person, in Spans spans, float laneLength, float margin, int closedSide, ref T taken, out float place, out bool free)
             where T : struct, IPlaceTaken
         {
-            int inside = spans.IndexOn(person);
-            if (inside >= 0)
+            place = spot;
+            free = true;
+            float m = margin > 0f ? margin : 0f;
+            if (NearAccess(spot, spans, m) < 0) return false;
+            float d0 = OffDown(spot, spans, m), u0 = OffUp(spot, spans, m);
+            bool dOk = SideFree(d0, -1, spans, laneLength, m, ref taken, out float d);
+            bool uOk = SideFree(u0, 1, spans, laneLength, m, ref taken, out float u);
+            if (closedSide < 0 && uOk) dOk = false;
+            if (closedSide > 0 && dOk) uOk = false;
+            if (dOk || uOk)
             {
-                float lo = spans.Lo(inside), hi = spans.Hi(inside);
-                int side = person - lo <= hi - person ? -1 : 1;
-                if (SearchPlace(person, person, spans, laneLength, margin, gap, side, ref taken, out place)) return true;
+                bool down = dOk && (!uOk || Prefer(d, u, person, spot));
+                place = down ? d : u;
+                return true;
             }
-            return SearchPlace(stop, person, spans, laneLength, margin, gap, 0, ref taken, out place);
+            free = false;
+            bool d0In = d0 >= 0f && d0 <= laneLength, u0In = u0 >= 0f && u0 <= laneLength;
+            if (!d0In && !u0In) return true;
+            place = d0In && (!u0In || Prefer(d0, u0, person, spot)) ? d0 : u0;
+            return true;
+        }
+
+        /// <summary>The lower candidate a wins over the upper b: nearer the person; tie nearer the spot; tie the lower.</summary>
+        private static bool Prefer(float a, float b, float person, float spot)
+        {
+            float pa = person - a, pb = b - person;
+            pa = pa < 0f ? -pa : pa; pb = pb < 0f ? -pb : pb;
+            if (pa < pb - PlaceEps) return true;
+            if (pb < pa - PlaceEps) return false;
+            float sa = spot - a, sb = b - spot;
+            sa = sa < 0f ? -sa : sa; sb = sb < 0f ? -sb : sb;
+            return sa <= sb + PlaceEps;
+        }
+
+        /// <summary>From c (already off the access) outwards in dir: the first point the taken view leaves free; false at the lane end or another access.</summary>
+        private static bool SideFree<T>(float c, int dir, in Spans spans, float laneLength, float margin, ref T taken, out float place)
+            where T : struct, IPlaceTaken
+        {
+            place = c;
+            for (int n = 0; n < MaxPlaces; n++)
+            {
+                if (!(c >= 0f && c <= laneLength)) return false;
+                if (NearAccess(c, spans, margin) >= 0) return false;   // the side ends at another access: never on it
+                if (!taken.Taken(c, dir, out float past)) { place = c; return true; }
+                float step = (past - c) * dir;
+                c = step > 0.01f ? past : c + dir * 0.01f;
+            }
+            return false;
         }
 
         /// <summary>
@@ -305,48 +320,12 @@ namespace JunctionRules.Core
         /// (fix 3, re-review F5): the first free place on the person's OWN side of it (before the near edge in the walking
         /// direction), nearest that edge; never on or across the access. False = no free place on that side (keep waiting).
         /// </summary>
-        public static bool OwnSidePlace<T>(float lo, float hi, bool forward, float person, in Spans spans, float laneLength, float margin, float gap, ref T taken, out float place)
+        public static bool OwnSidePlace<T>(float lo, float hi, bool forward, in Spans spans, float laneLength, float margin, ref T taken, out float place)
             where T : struct, IPlaceTaken
         {
-            float edge = forward ? lo : hi;
-            return SearchPlace(edge, person, spans, laneLength, margin, gap, forward ? -1 : 1, ref taken, out place);
-        }
-
-        /// <summary>
-        /// Places from <paramref name="origin"/> outwards (side 0 = both, -1 = down only, +1 = up only), <paramref name="gap"/>
-        /// apart, chained accesses jumped; the first free one, nearer the origin first, a tie to the person's side.
-        /// </summary>
-        private static bool SearchPlace<T>(float origin, float person, in Spans spans, float laneLength, float margin, float gap, int side, ref T taken, out float place)
-            where T : struct, IPlaceTaken
-        {
-            place = origin;
-            float g = gap > 0.05f ? gap : 0.05f;
             float m = margin > 0f ? margin : 0f;
-            float d, u;
-            if (IsPlace(origin, spans, laneLength, m))
-            {
-                if (!taken.Taken(origin)) { place = origin; return true; }
-                d = OffDown(origin - g, spans, m);
-                u = OffUp(origin + g, spans, m);
-            }
-            else
-            {
-                d = OffDown(origin, spans, m);
-                u = OffUp(origin, spans, m);
-            }
-            bool personLow = person <= origin;
-            for (int n = 0; n < MaxPlaces; n++)
-            {
-                bool dOk = side <= 0 && d >= 0f && d <= laneLength, uOk = side >= 0 && u <= laneLength && u >= 0f;
-                if (!dOk && !uOk) return false;
-                float dd = origin - d, du = u - origin;
-                bool down = dOk && (!uOk || dd < du - PlaceEps || (dd <= du + PlaceEps && personLow));
-                float c;
-                if (down) { c = d; d = OffDown(d - g, spans, m); }
-                else { c = u; u = OffUp(u + g, spans, m); }
-                if (!taken.Taken(c)) { place = c; return true; }
-            }
-            return false;
+            float start = forward ? OffDown(lo - m, spans, m) : OffUp(hi + m, spans, m);
+            return SideFree(start, forward ? -1 : 1, spans, laneLength, m, ref taken, out place);
         }
 
         /// <summary>A waiter held at an access edge this long (s, from the first hold of the episode) gives up crossing and waits on their own side (fix 3, re-review F5).</summary>
@@ -631,7 +610,7 @@ namespace JunctionRules.Core
         public const int HeldUpdates = 4;
         /// <summary>Max-wait releases (give-way 20 s or room 60 s ran out: the game's behaviour).</summary>
         public const int MaxWaitReleases = 5;
-        /// <summary>Waiting places given (a waiter's spot on or near an access, or taken by another waiter, set to a free place).</summary>
+        /// <summary>Waiters moved off an access (JR-T-051: only a spot on an access or within its margin; nobody else is moved).</summary>
         public const int SpotsMoved = 6;
         /// <summary>Of <see cref="SpotsMoved"/>: transit stop / taxi stand waiters.</summary>
         public const int StopSpotsMoved = 7;
@@ -641,9 +620,9 @@ namespace JunctionRules.Core
         public const int OverlapReads = 9;
         /// <summary>Car cap hits (more than MaxCars read: the person waits).</summary>
         public const int CapHits = 10;
-        /// <summary>Waiting persons with no free waiting place on either side of the lane (<see cref="AccessClear.WaitingPlace"/> false), once per person (F6).</summary>
+        /// <summary>Waiters on an access with no free place just off it on either side (<see cref="AccessClear.OffAccessPlace"/> free = false: moved to the nearer edge anyway), once per person (F6).</summary>
         public const int NoPlace = 11;
-        /// <summary>Place-check cap hits (person-updates): the other-waiter list was full or the lane had more people than read, so a place may look free (F3).</summary>
+        /// <summary>Place-check cap hits (on-access moves only): the lane had more people than read, so a place may look free (F3).</summary>
         public const int PlaceCapHits = 12;
         /// <summary>Waiters held at an access edge for <see cref="AccessClear.WaiterEdgeSeconds"/> who got a place on their own side instead (F5).</summary>
         public const int OwnSidePlaces = 13;

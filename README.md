@@ -3,7 +3,7 @@
 A Cities: Skylines II mod that makes traffic behave more like real (UK-style) traffic at junctions, crossings and
 building driveways, and adds painted **yellow box junctions** that drivers actually obey.
 
-Status: 1.6.0, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
+Status: 1.6.1, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
 
 **Getting started:** Options → Junction Rules → set **Car driving** to **Junction Rules** (it starts on the game's own
 driving, so nothing changes until you switch); for the whole-junction gap rule also set **Junction gap rule** to
@@ -54,8 +54,9 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
   anyone actually in their way, but not for people standing beside it. A marked zebra across an access stays a zebra.
 - A vehicle turning into a building across oncoming traffic gives way to that traffic.
 - People keep building accesses clear (on by default): people on the pavement wait before a drive, car park
-  entrance or depot gate while a car could reach it, and don't stop on it; people waiting, such as a queue at a bus
-  stop, wait beside it, not on it. Cars still always stop for anyone in their way.
+  entrance or depot gate while a car could reach it, and don't stop on it; a person who would wait on it, such as
+  someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them. Cars
+  still always stop for anyone in their way.
 
 **Unboxed junctions** behave like normal junctions: a turning vehicle may enter and wait inside for space in its
 exit, as long as it isn't standing across moving traffic. Holding cars back for lack of space past the junction is
