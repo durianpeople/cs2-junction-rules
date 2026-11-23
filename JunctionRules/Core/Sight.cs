@@ -296,4 +296,26 @@ namespace JunctionRules.Core
         public bool AllHidden;
         public bool LineClear(float ax, float az, float bx, float bz) => !AllHidden;
     }
+
+    /// <summary>
+    /// JR-T-045 (rulings 6-10 / 15): which give-way reads ask the sight module (one line flips one site; tests read these).
+    /// Physical presence is never asked (a car at / in the conflict, an exit target occupying it or within
+    /// ExitGiveWay.PresentMetres, queued / ahead-first vehicles, collision braking), nor trains / trams, nor anything on a
+    /// pedestrian crossing lane, nor a lane's reservation (item 7).
+    /// </summary>
+    public static class GiveWaySight
+    {
+        /// <summary>S2-10: a car on a conflicting lane counted only because of where it is projected to be (stock 2 s + JR delta).</summary>
+        public const bool ConflictLanes = true;
+        /// <summary>S2-12 FeedingLaneYield: a car on a feeding lane (always a projection).</summary>
+        public const bool FeedingLanes = true;
+        /// <summary>Exit / entry give-way VehiclesBlock: a target before the conflict beyond ExitGiveWay.PresentMetres.</summary>
+        public const bool ExitTargets = true;
+
+        /// <summary>The exit / entry scan asks the module about this target (not physically present: item 8).</summary>
+        public static bool ExitAsks(bool occupies, float gap, float presentMetres) => ExitTargets && !occupies && gap > presentMetres;
+
+        /// <summary>S2-10 asks the module about this conflict-lane car: counted only because of its projection.</summary>
+        public static bool ConflictAsks(bool projected, bool counts, bool train, bool crossingLane) => ConflictLanes && projected && counts && !train && !crossingLane;
+    }
 }

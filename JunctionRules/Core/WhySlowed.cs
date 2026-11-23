@@ -340,6 +340,19 @@ namespace JunctionRules.Core
         public int HiddenVehicles, HiddenBuildings;
         public long Occluder;
 
+        /// <summary>
+        /// JR-T-045 (information only): the give-way targets of this step the driver did not wait for because it did not see
+        /// them (Core SightView): hidden by a vehicle / by a building, beyond sight, and the first vehicle that hid one.
+        /// </summary>
+        public int GiveWayHiddenVehicles, GiveWayHiddenBuildings, GiveWayBeyond;
+        public long GiveWayOccluder;
+
+        /// <summary>JR-T-045: the give-way totals of this step so far (the car's one give-way view: set, never added; idempotent).</summary>
+        public void NoteGiveWay(int byVehicle, int byBuilding, int beyond, long occluder)
+        {
+            GiveWayHiddenVehicles = byVehicle; GiveWayHiddenBuildings = byBuilding; GiveWayBeyond = beyond; GiveWayOccluder = occluder;
+        }
+
         /// <summary>JR-T-040: the box hook's hidden counts (kept when it hid something; the last such hook of the step wins).</summary>
         public void NoteHidden(int byVehicle, int byBuilding, long occluder)
         {
@@ -359,6 +372,7 @@ namespace JunctionRules.Core
             Bound.Extra = float.NaN;
             BeforeSteer = float.NaN;
             HiddenVehicles = 0; HiddenBuildings = 0; Occluder = 0;
+            GiveWayHiddenVehicles = 0; GiveWayHiddenBuildings = 0; GiveWayBeyond = 0; GiveWayOccluder = 0;
         }
 
         public void Bind(WhyRule rule, float limit, long blocker, long lane, float distance, float extra)
@@ -442,7 +456,9 @@ namespace JunctionRules.Core
         public const int Tracked = 0, Seq = 1, Frame = 2, Car = 3, Rule = 4, Blocker = 5, Lane = 6, DistLimit = 7, ExtraSpeed = 8, Pos = 9, FinalGameType = 10, GameBlocker = 11;
         /// <summary>JR-T-040: hidden counts (by vehicle hi / by building lo) and the first occluder (appended: older indices unchanged).</summary>
         public const int Hidden = 12, Occluder = 13;
-        public const int Length = 14;
+        /// <summary>JR-T-045: give-way targets not read (hidden by vehicle hi / by building lo), beyond sight, the first occluder (appended).</summary>
+        public const int GiveWayHidden = 14, GiveWayBeyond = 15, GiveWayOccluder = 16;
+        public const int Length = 17;
 
         /// <summary>NaN / out of range stored as this.</summary>
         public const int NaNFixed = int.MinValue;
@@ -477,6 +493,12 @@ namespace JunctionRules.Core
         public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
             int hiddenByVehicle, int hiddenByBuilding, long occluder)
             where S : struct, IWhySlotStore
+            => Write(ref store, frame, car, in r, speed, x, z, finalLimit, gameBlocker, gameType, hiddenByVehicle, hiddenByBuilding, occluder, 0, 0, 0, 0);
+
+        /// <summary>JR-T-045: as above with the give-way targets not read (hidden by a vehicle / a building, beyond sight) and their first occluder.</summary>
+        public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
+            int hiddenByVehicle, int hiddenByBuilding, long occluder, int gwHiddenByVehicle, int gwHiddenByBuilding, int gwBeyond, long gwOccluder)
+            where S : struct, IWhySlotStore
         {
             long seq = store.Read(Seq);
             if ((seq & 1) == 0) seq++;
@@ -493,6 +515,9 @@ namespace JunctionRules.Core
             store.Write(GameBlocker, gameBlocker);
             store.Write(Hidden, Pack2(hiddenByVehicle, hiddenByBuilding));
             store.Write(Occluder, occluder);
+            store.Write(GiveWayHidden, Pack2(gwHiddenByVehicle, gwHiddenByBuilding));
+            store.Write(GiveWayBeyond, gwBeyond);
+            store.Write(GiveWayOccluder, gwOccluder);
             store.WriteSeq(seq + 1);   // even: done
         }
 
@@ -522,6 +547,11 @@ namespace JunctionRules.Core
             s.HiddenByVehicle = Hi(h);
             s.HiddenByBuilding = Lo(h);
             s.Occluder = store.Read(Occluder);
+            long gh = store.Read(GiveWayHidden);
+            s.GiveWayHiddenByVehicle = Hi(gh);
+            s.GiveWayHiddenByBuilding = Lo(gh);
+            s.GiveWayBeyond = (int)store.Read(GiveWayBeyond);
+            s.GiveWayOccluder = store.Read(GiveWayOccluder);
             return store.Read(Seq) == a;
         }
     }
@@ -553,6 +583,9 @@ namespace JunctionRules.Core
         /// <summary>JR-T-040 (information): vehicles the box look-past did not read, hidden by a vehicle / a building; the first vehicle occluder.</summary>
         public int HiddenByVehicle, HiddenByBuilding;
         public long Occluder;
+        /// <summary>JR-T-045 (information): give-way targets the driver did not see (hidden by a vehicle / a building, beyond sight); the first vehicle occluder.</summary>
+        public int GiveWayHiddenByVehicle, GiveWayHiddenByBuilding, GiveWayBeyond;
+        public long GiveWayOccluder;
         /// <summary>Filled on the main thread (entity components): what the blocker is and where.</summary>
         public WhyKind BlockerKind;
         public float BlockerX, BlockerZ;
@@ -756,6 +789,12 @@ namespace JunctionRules.Core
             if (s.HiddenByVehicle <= 0 && s.HiddenByBuilding <= 0) j.Null();
             else j.BeginObject().Prop("byVehicle", (double)s.HiddenByVehicle, 0).Prop("byBuilding", (double)s.HiddenByBuilding, 0)
                 .Prop("occluder", s.Occluder == 0 ? null : KeyText(s.Occluder)).EndObject();
+            // JR-T-045: the give-way targets not waited for because the driver did not see them (information; null = none)
+            j.Name("giveWayUnseen");
+            if (s.GiveWayHiddenByVehicle <= 0 && s.GiveWayHiddenByBuilding <= 0 && s.GiveWayBeyond <= 0) j.Null();
+            else j.BeginObject().Prop("byVehicle", (double)s.GiveWayHiddenByVehicle, 0).Prop("byBuilding", (double)s.GiveWayHiddenByBuilding, 0)
+                .Prop("beyondSight", (double)s.GiveWayBeyond, 0)
+                .Prop("occluder", s.GiveWayOccluder == 0 ? null : KeyText(s.GiveWayOccluder)).EndObject();
             j.EndObject();
         }
 

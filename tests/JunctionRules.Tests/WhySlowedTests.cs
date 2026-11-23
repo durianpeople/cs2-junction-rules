@@ -151,7 +151,7 @@ namespace JunctionRules.Tests
             store.Data[WhySlot.Seq] = 7;   // a writer that died mid-write
             WhySlot.Write(ref store, 2, WhyCar, in r, 1f, 0f, 0f, 1f, 0, 0);
             Check(store.Data[WhySlot.Seq] == 8, "a write from an odd sequence ends even");
-            Check(writes == 14, "one write = 14 stores (two sequence writes + 12 values; JR-T-040: hidden counts + occluder)");
+            Check(writes == 17, "one write = 17 stores (two sequence writes + 15 values; JR-T-040: hidden counts + occluder; JR-T-045: give-way unseen counts, beyond sight, occluder)");
         }
 
         private static void WhyOffCostTests()
@@ -177,7 +177,7 @@ namespace JunctionRules.Tests
                 long car = JunctionWatch.Key(i, 1);
                 if (WhySlot.ShouldWrite(JunctionWatch.Key(4321, 1), car)) WhySlot.Write(ref store, 1, car, in r, 1f, 0f, 0f, 1f, 0, 0);
             }
-            Check(store.Writes == 14 && store.Data[WhySlot.Car] == JunctionWatch.Key(4321, 1), "one tracked car among 5000: exactly one write, that car");
+            Check(store.Writes == 17 && store.Data[WhySlot.Car] == JunctionWatch.Key(4321, 1), "one tracked car among 5000: exactly one write, that car");
             // tracking choice: the selection wins
             Check(WhyHandoff.Choose(WhyCar, WhyCar2, out string src) == WhyCar && src == "selection", "selected vehicle wins over the API car");
             Check(WhyHandoff.Choose(0, WhyCar2, out src) == WhyCar2 && src == "api", "nothing selected: the API car");
@@ -260,7 +260,7 @@ namespace JunctionRules.Tests
             Check(blk.Get("id").String == "878118:1" && blk.Get("kind").String == "vehicle" && blk.Get("position").Get("x").Number == 1213, "blocker id, kind, position");
             var ck = new List<string>();
             foreach (var m in cur.Members) ck.Add(m.Key);
-            Check(string.Join(",", ck) == "frame,rule,text,jr,limit,speed,distance,extra,extraText,position,blocker,lane,finalLimit,gameBlocker,gameBlockerType,hidden", "reading keys: " + string.Join(",", ck));
+            Check(string.Join(",", ck) == "frame,rule,text,jr,limit,speed,distance,extra,extraText,position,blocker,lane,finalLimit,gameBlocker,gameBlockerType,hidden,giveWayUnseen", "reading keys: " + string.Join(",", ck));
             JsonValue ch = v.Get("changes");
             Check(ch.Array.Count == 2 && ch.Array[0].Get("frame").Number == 11 && ch.Array[1].Get("frame").Number == 10 && ch.Array[1].Get("blocker").Kind == JsonKind.Null
                   && ch.Array[1].Get("extra").Kind == JsonKind.Null && !ch.Array[1].Get("jr").Bool, "changes newest first; no blocker / NaN extra = null");

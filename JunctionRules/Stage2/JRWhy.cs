@@ -49,7 +49,8 @@ namespace JunctionRules.Stage2
             t.Finish(finalLimit, t.BeforeSteer);
             PtrStore s = default;
             s.p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(slot);
-            WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType, t.HiddenVehicles, t.HiddenBuildings, t.Occluder);
+            WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType, t.HiddenVehicles, t.HiddenBuildings, t.Occluder,
+                t.GiveWayHiddenVehicles, t.GiveWayHiddenBuildings, t.GiveWayBeyond, t.GiveWayOccluder);   // JR-T-045
         }
     }
 

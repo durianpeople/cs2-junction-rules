@@ -262,5 +262,47 @@ namespace JunctionRules.Stage2
             float3 f = math.forward(tr.m_Rotation);
             return VehicleBox.At(tr.m_Position.x, tr.m_Position.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
         }
+
+        // ---- JR-T-045: give-way reads (rulings 2 / 3): a conflicting car is read only when the deciding driver sees it ----
+        /// <summary>JR-T-045: the give-way view of this car-update (made on the first question; one eye for every give-way).</summary>
+        private SightView m_GwSight;
+        private bool m_GwSightMade;
+        /// <summary>JR-T-045 (why slowed, tracked car only): give-way targets not read (hidden by a vehicle / a building / beyond sight).</summary>
+        public int WhyGiveWayHiddenVehicles => m_GwSight.HiddenVehicleCount;
+        public int WhyGiveWayHiddenBuildings => m_GwSight.HiddenBuildingCount;
+        public int WhyGiveWayBeyond => m_GwSight.BeyondCount;
+        public long WhyGiveWayOccluder => JunctionWatch.Key(m_GwSight.FirstOccluderIndex, m_GwSight.FirstOccluderVersion);
+
+        /// <summary>
+        /// JR-T-045 (rulings 2 / 3, ruling item 8): does the deciding car <paramref name="self"/> SEE the give-way target (the lane
+        /// object <paramref name="element"/>, named by its controller <paramref name="target"/>)? Asked only for a target that
+        /// counts because of where it is PROJECTED to be (never for one physically at / in the conflict). True = read it (stock).
+        /// The module is signal-blind; callers ask after their existing signal skips. No eye / no sight lookups: true.
+        /// </summary>
+        public unsafe bool GiveWaySees(Entity self, Entity element, Entity target)
+        {
+            if (!m_SightLookups) return true;
+            if (!m_GwSightMade)
+            {
+                m_GwSightMade = true;
+                m_GwSight = SightView.Begin(LookTuning.SightMetres(m_Tuning), LookTuning.AllVehiclesBlock(m_Tuning));
+                m_GwSight.SetSelf(self.Index, self.Version);
+                if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);
+            }
+            if (!m_GwSight.HasEye) return true;
+            VehicleBox box = TransformBox(element);
+            if (!box.Valid) return true;
+            SightWorld world = default;
+            LookSight(ref world);
+            bool seen = m_GwSight.Sees(ref world.Buildings, ref world.Moving, box, target.Index, target.Version);
+            return seen;
+        }
+
+        /// <summary>JR-T-045: the why-slowed give-way note for the tracked car (totals of this car-update; idempotent).</summary>
+        public void WhyGiveWay(ref WhyTrack t)
+        {
+            if (!m_WhyOn || !m_GwSightMade) return;
+            t.NoteGiveWay(m_GwSight.HiddenVehicleCount, m_GwSight.HiddenBuildingCount, m_GwSight.BeyondCount, WhyGiveWayOccluder);
+        }
     }
 }

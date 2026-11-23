@@ -1708,6 +1708,7 @@ public class JRCarNavigationSystem : GameSystemBase
 				// JR-STAGE2 BEGIN S2-35: 0.4.7 vehicles leaving buildings give way, spawn point / parking: a vehicle at a building's spawn location (TransformTarget: the 0.4.6 'other') or in a parking space (building, garage or kerbside) whose next navigation lane is a public road lane waits there while the road lanes it joins / crosses are busy or, at a boxed exit, there is no room past the band (this branch never iterates the road lane)
 				if (jrWhyOn)
 				{
+					laneIterator.m_JR.WhyGiveWay(ref laneIterator.m_Why);   // JR-T-045: give-way targets not seen (information)
 					JunctionRules.Stage2.JRWhy.Settle(ref laneIterator.m_Why, laneIterator.m_MaxSpeed, laneIterator.m_Blocker, laneIterator.m_BlockerType, currentLane.m_Lane);
 					JunctionRules.Stage2.JRWhy.Ref(m_JRWhyScratch) = laneIterator.m_Why;   // JR-T-025
 				}
@@ -1798,6 +1799,7 @@ public class JRCarNavigationSystem : GameSystemBase
 				// JR-STAGE2 BEGIN S2-32: 0.4.5 / 0.4.6 vehicles leaving buildings give way, lot exit: a vehicle on an AREA lane (a building's lot) whose next navigation lane is a public road lane brakes to stop short of the join point while the road lanes it joins / crosses are busy (the area branch never reaches the lane speed iterator)
 				if (jrWhyOn)
 				{
+					laneIterator.m_JR.WhyGiveWay(ref laneIterator.m_Why);   // JR-T-045: give-way targets not seen (information)
 					JunctionRules.Stage2.JRWhy.Settle(ref laneIterator.m_Why, laneIterator.m_MaxSpeed, laneIterator.m_Blocker, laneIterator.m_BlockerType, currentLane.m_Lane);
 					JunctionRules.Stage2.JRWhy.Ref(m_JRWhyScratch) = laneIterator.m_Why;   // JR-T-025
 				}
@@ -1866,6 +1868,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			// JR-STAGE2 BEGIN S2-22: debug counters (only when counting); JR-T-013b: watch-one-junction events; 0.4.7 review: vehicles placed straight onto a road lane; 0.4.8 driveway Go records / trace
 			if (jrWhyOn)
 			{
+				laneIterator.m_JR.WhyGiveWay(ref laneIterator.m_Why);   // JR-T-045: give-way targets not seen (information)
 				JunctionRules.Stage2.JRWhy.Settle(ref laneIterator.m_Why, laneIterator.m_MaxSpeed, laneIterator.m_Blocker, laneIterator.m_BlockerType, currentLane.m_Lane);
 				JunctionRules.Stage2.JRWhy.Ref(m_JRWhyScratch) = laneIterator.m_Why;   // JR-T-025
 			}

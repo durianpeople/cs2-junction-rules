@@ -1563,6 +1563,8 @@ public struct JRCarLaneSpeedIterator
 				// JR-STAGE2 BEGIN S2-10: while crossing (no safety stop): no look-ahead give-way; deciding / re-check: look-ahead 2 s + own arrival time (0.2.3)
 				curvePosition.y = m_JR.AfterProjection(jrInScope, jrY, curvePosition.y, flag2 ? (jrY < @float.w) : (jrY > @float.z), flag2, flag2 ? (@float.w - num3) : (@float.z + num3));
 				bool jrProjected = curvePosition.y != jrY && (flag2 ? (jrY >= @float.w - num3) : (jrY <= @float.z + num3));
+				if (jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected, flag2 ? (curvePosition.y < @float.w - num3) : (curvePosition.y > @float.z + num3), m_TrainData.HasComponent(laneObject.m_LaneObject), m_PedestrianLaneData.HasComponent(m_Lane))
+					&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity)) continue;   // JR-T-045: a projected car the driver does not see is not waited for
 				// JR-STAGE2 END
 				if (flag2)
 				{

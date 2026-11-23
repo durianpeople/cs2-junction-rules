@@ -2048,6 +2048,8 @@ namespace JunctionRules.Stage2
                     }
                     float offset = ArrivalProjection.VirtualOffset(remaining, bd, speed, m_OvDelta, otherLength);
                     if (offset < 0f || !ArrivalProjection.FeedingCarBlocks(offset, num10, otherPriority, num6)) continue;
+                    // JR-T-045 (ruling 6): a feeding car is always a projection: read only when the driver sees it (Core SightView)
+                    if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e)) continue;
                     if (Counting) m_FeedingLaneHit = true;
                     return MathUtils.Clamp(Apply(StretchState.ForPrediction(m_OvPhase), float.MaxValue, car, safeTimeStep, speedRange), speedRange);
                 }
