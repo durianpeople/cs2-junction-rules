@@ -1,0 +1,299 @@
+namespace JunctionRules.Core
+{
+    /// <summary>
+    /// JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): the ONE sight module. Every reader of other vehicles that the driver
+    /// has to SEE asks it one question: "is this target seen from this eye?" The yellow box look-past (Core RoomScan) and every
+    /// give-way decision (the whole-junction gap on conflicting and feeding lanes, building exits / entries) use it; no caller
+    /// keeps sight, radius or occlusion code of its own ("don't make each discretion for each case").
+    ///
+    /// The rule, the same for every caller:
+    /// - The eye is the deciding vehicle's FRONT TIP (owner, 23 Nov: the front centre of its own footprint, <see cref="FrontTip"/>).
+    /// - The driver sees <see cref="Radius"/> metres around the eye (setting A1 "Driver's sight distance", straight line, x / z).
+    /// - A target vehicle is tested with sight lines to its FRONT and to its REAR (ruling 5): SEEN when some end lies within
+    ///   the radius and its line is clear; HIDDEN only when every end within the radius is blocked; BEYOND SIGHT when no end
+    ///   lies within it. Hidden or beyond = not read at all (ruling 3).
+    /// - What blocks a line (ruling 4, "gap"): every vehicle of the blocking class (setting A3: SizeClass Large, or every vehicle)
+    ///   anywhere around the eye, on the car's route or not (the caller's <see cref="IMovingSight"/>: the game's moving-object
+    ///   search tree in the job), the footprints the caller keeps (<see cref="AddBlocker"/>, nearest first) and buildings (the
+    ///   caller's <see cref="ISightTest"/>: the game's static search tree, lot boxes). The eye's own vehicle and the target's own
+    ///   elements (an articulated vehicle, named by one controller) never block; a footprint that holds the eye never blocks
+    ///   (<see cref="SightLine.SightBlocked"/>).
+    /// - Signal-blind (ruling 6): the module knows nothing about lights; callers keep the existing signal facts.
+    /// - No eye: every target counts as seen (the stock reading); the box keeps its path-order fallback (a caller fallback).
+    ///
+    /// Test order per line, cheapest first, stopping at the first hit: kept footprints, the moving tree, buildings. Burst-safe:
+    /// fixed fields, no allocation, generic struct sources.
+    /// </summary>
+    public struct SightView
+    {
+        /// <summary>Most footprints kept per view (nearest the eye first; a farther one is replaced by a nearer one).</summary>
+        public const int MaxBlockers = 8;
+
+        /// <summary>Verdicts (also the why-slowed "hidden" kinds).</summary>
+        public const byte Seen = 0, Beyond = 1, HiddenByVehicle = 2, HiddenByBuilding = 3;
+
+        /// <summary>
+        /// Test switch (no setting): true = the 1.6.0-cap reading, one sight line to the target's REAR only. The digest's "either
+        /// end" verdict flips are measured against it. Default false (ruling 5: front and rear).
+        /// </summary>
+        public bool RearOnly;
+
+        /// <summary>
+        /// Test switch (no setting): true = the 1.6.0-cap footprint cap, the FIRST <see cref="MaxBlockers"/> footprints offered
+        /// are kept (path order); false (default) = the nearest to the eye.
+        /// </summary>
+        public bool KeepFirst;
+
+        /// <summary>The sight radius (m) around the eye (setting A1).</summary>
+        public float Radius;
+
+        /// <summary>Setting A3: every vehicle blocks the view (false = SizeClass Large only).</summary>
+        public bool AllBlock;
+
+        private bool m_Eye;
+        private float m_EyeX, m_EyeZ;
+        private int m_SelfIndex, m_SelfVersion;
+        private BlockerSet m_Blockers;
+
+        // ---- counters (profile, tests, why slowed) ----
+        /// <summary>Targets asked (<see cref="Look{TB,TM}"/>).</summary>
+        public int Asked;
+        /// <summary>Sight lines tested (one per target end within the radius, until one is clear; one per point).</summary>
+        public int Lines;
+        /// <summary>Building line tests asked (only for lines no vehicle blocks).</summary>
+        public int BuildingTests;
+        /// <summary>Moving-object line tests asked (only for lines no kept footprint blocks).</summary>
+        public int MovingTests;
+        /// <summary>Verdicts: not seen because beyond the radius / hidden by a vehicle / hidden by a building.</summary>
+        public int BeyondCount, HiddenVehicleCount, HiddenBuildingCount;
+        /// <summary>Footprints offered with every slot full (the cap acted: one was refused or replaced).</summary>
+        public int BlockerCapHits;
+        /// <summary>The vehicle that hid the first target hidden by a vehicle (0 / 0 = none).</summary>
+        public int FirstOccluderIndex, FirstOccluderVersion;
+
+        /// <summary>A view with the radius and the blocking class; no eye yet (everything seen).</summary>
+        public static SightView Begin(float radius, bool allBlock)
+        {
+            SightView v = default;
+            v.Radius = radius;
+            v.AllBlock = allBlock;
+            return v;
+        }
+
+        /// <summary>The eye (x / z, the deciding vehicle's front tip). From now on targets are judged by sight.</summary>
+        public void SetEye(float x, float z)
+        {
+            m_Eye = true; m_EyeX = x; m_EyeZ = z;
+        }
+
+        /// <summary>The deciding vehicle's name (its controller): it never blocks its own eye.</summary>
+        public void SetSelf(int index, int version)
+        {
+            m_SelfIndex = index; m_SelfVersion = version;
+        }
+
+        public readonly bool HasEye => m_Eye;
+        public readonly float EyeX => m_EyeX;
+        public readonly float EyeZ => m_EyeZ;
+        public readonly int SelfIndex => m_SelfIndex;
+        public readonly int SelfVersion => m_SelfVersion;
+        /// <summary>Footprints kept.</summary>
+        public readonly int Blockers => m_Blockers.Count;
+
+        /// <summary>A vehicle of this class blocks the view (setting A3: SizeClass Large, or every vehicle).</summary>
+        public readonly bool Blocks(bool large) => large || AllBlock;
+
+        /// <summary>
+        /// Owner ruling 23 Nov 2026: the eye = the front tip of the deciding vehicle's own footprint (its Transform position plus
+        /// its forward axis times the front bound of its ObjectGeometryData: the middle of the box's front edge). False = no box.
+        /// </summary>
+        public static bool FrontTip(in VehicleBox own, out float x, out float z)
+        {
+            x = 0f; z = 0f;
+            if (!own.Valid) return false;
+            own.Front(out x, out z);
+            return true;
+        }
+
+        /// <summary>The point lies within the radius of the eye.</summary>
+        public readonly bool Within(float x, float z)
+        {
+            float dx = x - m_EyeX, dz = z - m_EyeZ;
+            return dx * dx + dz * dz <= Radius * Radius;
+        }
+
+        /// <summary>
+        /// Keeps a footprint that blocks lines (the caller decides the class with <see cref="Blocks"/>): while there is room,
+        /// else it replaces the farthest kept one when it is nearer the eye (<see cref="KeepFirst"/>: refused). False = not kept.
+        /// </summary>
+        public bool AddBlocker(in VehicleBox box, int index, int version)
+        {
+            if (!box.Valid) return false;
+            if (m_Blockers.Count < MaxBlockers) { m_Blockers.Add(box, index, version); return true; }
+            BlockerCapHits++;
+            if (KeepFirst || !m_Eye) return false;
+            float d = Dist2(box.X, box.Z);
+            int far = -1;
+            float farD = d;
+            for (int k = 0; k < m_Blockers.Count; k++)
+            {
+                m_Blockers.Get(k, out VehicleBox b, out _, out _);
+                float bd = Dist2(b.X, b.Z);
+                if (bd > farD) { farD = bd; far = k; }
+            }
+            if (far < 0) return false;
+            m_Blockers.Set(far, box, index, version);
+            return true;
+        }
+
+        /// <summary>
+        /// THE question: is the target (footprint <paramref name="target"/>, named <paramref name="index"/> / <paramref name="version"/>:
+        /// its controller) seen from the eye? Returns <see cref="Seen"/>, <see cref="Beyond"/>, <see cref="HiddenByVehicle"/>
+        /// (the occluder named) or <see cref="HiddenByBuilding"/>. No eye or no footprint: <see cref="Seen"/> (read as stock).
+        /// </summary>
+        public byte Look<TB, TM>(ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, out int occluderIndex, out int occluderVersion)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
+            occluderIndex = 0; occluderVersion = 0;
+            if (!m_Eye || !target.Valid) return Seen;
+            Asked++;
+            target.Rear(out float rx, out float rz);
+            target.Front(out float fx, out float fz);
+            bool rearIn = Within(rx, rz), frontIn = !RearOnly && Within(fx, fz);
+            if (!rearIn && !frontIn) { BeyondCount++; return Beyond; }
+            byte why = Seen;
+            if (rearIn)
+            {
+                why = Line(ref buildings, ref moving, rx, rz, index, version, out occluderIndex, out occluderVersion);
+                if (why == Seen) return Seen;
+            }
+            if (frontIn)
+            {
+                byte w2 = Line(ref buildings, ref moving, fx, fz, index, version, out int oi, out int ov);
+                if (w2 == Seen) { occluderIndex = 0; occluderVersion = 0; return Seen; }
+                // both hidden: a vehicle on either line is the one named (a vehicle hides "more" than a wall, for the readout)
+                if (why != HiddenByVehicle) { why = w2; occluderIndex = oi; occluderVersion = ov; }
+            }
+            if (why == HiddenByVehicle)
+            {
+                HiddenVehicleCount++;
+                if (FirstOccluderIndex == 0 && FirstOccluderVersion == 0) { FirstOccluderIndex = occluderIndex; FirstOccluderVersion = occluderVersion; }
+            }
+            else HiddenBuildingCount++;
+            return why;
+        }
+
+        /// <summary>As <see cref="Look{TB,TM}"/> without the occluder: true = seen.</summary>
+        public bool Sees<TB, TM>(ref TB buildings, ref TM moving, in VehicleBox target, int index, int version)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+            => Look(ref buildings, ref moving, target, index, version, out _, out _) == Seen;
+
+        /// <summary>
+        /// A point of the road (not a vehicle: no own elements to skip): is it hidden from the eye by a vehicle (kept
+        /// footprints, the moving tree) or, only when no vehicle hides it, a building? Also tests <paramref name="extra"/> when
+        /// valid (a footprint the caller holds outside the kept cap; JR-T-045 rulings item 5: the capped vehicle's own).
+        /// The radius is the caller's (the box cuts points by path metres). No eye: never hidden.
+        /// </summary>
+        public byte PointLook<TB, TM>(ref TB buildings, ref TM moving, float x, float z, in VehicleBox extra)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
+            if (!m_Eye) return Seen;
+            if (extra.Valid && SightLine.SightBlocked(m_EyeX, m_EyeZ, x, z, extra.X, extra.Z, extra.Fx, extra.Fz, extra.MinX, extra.MaxX, extra.MinZ, extra.MaxZ))
+                return HiddenByVehicle;
+            return Line(ref buildings, ref moving, x, z, 0, 0, out _, out _);
+        }
+
+        /// <summary>
+        /// One sight line eye -> (tx, tz): kept footprints (not the target's own, not the eye's own), then the moving tree
+        /// (likewise), then buildings. Stops at the first hit.
+        /// </summary>
+        private byte Line<TB, TM>(ref TB buildings, ref TM moving, float tx, float tz, int index, int version, out int occluderIndex, out int occluderVersion)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
+            occluderIndex = 0; occluderVersion = 0;
+            Lines++;
+            for (int k = 0; k < m_Blockers.Count; k++)
+            {
+                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
+                if (SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;
+                if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
+                {
+                    occluderIndex = bi; occluderVersion = bv;
+                    return HiddenByVehicle;
+                }
+            }
+            MovingTests++;
+            if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, AllBlock, out occluderIndex, out occluderVersion))
+                return HiddenByVehicle;
+            BuildingTests++;
+            if (!buildings.LineClear(m_EyeX, m_EyeZ, tx, tz)) return HiddenByBuilding;
+            return Seen;
+        }
+
+        /// <summary>Some kept footprint (not the target's own, not the eye's own) blocks the line eye -> (tx, tz) (tests / the 1.6.0 wrappers).</summary>
+        public readonly bool KeptHides(float tx, float tz, int index, int version, out int occluderIndex, out int occluderVersion)
+        {
+            occluderIndex = 0; occluderVersion = 0;
+            if (!m_Eye) return false;
+            for (int k = 0; k < m_Blockers.Count; k++)
+            {
+                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
+                if (SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;
+                if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
+                {
+                    occluderIndex = bi; occluderVersion = bv;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Where a lane span (cubic Bezier a-b-c-d, x / z, curve offsets t0..t1) first leaves the radius around the eye
+        /// (<see cref="SightLine.FirstExit"/>); false = it stays within it. The box's path cut (JR-T-022b).
+        /// </summary>
+        public readonly bool LeavesSight(float ax, float az, float bx, float bz, float cx, float cz, float dx, float dz, float t0, float t1, out float t)
+            => SightLine.FirstExit(ax, az, bx, bz, cx, cz, dx, dz, m_EyeX, m_EyeZ, Radius, t0, t1, out t);
+
+        private readonly float Dist2(float x, float z)
+        {
+            float dx = x - m_EyeX, dz = z - m_EyeZ;
+            return dx * dx + dz * dz;
+        }
+
+        /// <summary>JR-T-022c: two names are the same vehicle; the unnamed 0 / 0 never is.</summary>
+        public static bool SameVehicle(int index, int version, int otherIndex, int otherVersion)
+            => (index != 0 || version != 0) && index == otherIndex && version == otherVersion;
+    }
+
+    /// <summary>
+    /// JR-T-045 (ruling 4): the vehicles around the eye that block sight lines, wherever they drive (the job: a walk of the
+    /// game's moving-object search tree along the line; tests: a list). A vehicle named <paramref name="selfIndex"/> /
+    /// <paramref name="selfVersion"/> (the eye's own, by controller) or <paramref name="targetIndex"/> / <paramref name="targetVersion"/>
+    /// (the target's own elements) never blocks; <paramref name="allBlock"/> = setting A3 (else SizeClass Large only).
+    /// Burst: used only as a generic struct constraint.
+    /// </summary>
+    public interface IMovingSight
+    {
+        bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+            out int occluderIndex, out int occluderVersion);
+    }
+
+    /// <summary>No vehicles beyond the kept footprints (offline scans, the box without the job's tree).</summary>
+    public struct NoMovingSight : IMovingSight
+    {
+        public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+            out int occluderIndex, out int occluderVersion)
+        {
+            occluderIndex = 0; occluderVersion = 0;
+            return false;
+        }
+    }
+
+    /// <summary>No buildings (every line clear), or every line blocked (<see cref="AllHidden"/>: a caller's precomputed verdict).</summary>
+    public struct FlagBuildings : ISightTest
+    {
+        public bool AllHidden;
+        public bool LineClear(float ax, float az, float bx, float bz) => !AllHidden;
+    }
+}

@@ -200,7 +200,9 @@ namespace JunctionRules.Tests
             Check(!qBendBad.HasRoom && qBendBad.BlockerIndex == 5 && qBendBad.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && qBendBad.CapsMade == 1 && qBendBad.CapsJudged == 0,
                 "JR-T-044: a queued lorry with no valid footprint (turn): capped as no-eye (standing in the box: held)");
             // the blocker cap: an 8-element queued object off to the west (fills the 8 footprint slots, one cap, seen carrying on),
-            // then the lorry on the bend (rear 14: standing there leaves too little room past the queued 12 m): 9th blocker = not kept = no-eye; with a slot left (7 elements) it is kept: unchanged
+            // then the lorry on the bend (rear 14: standing there leaves too little room past the queued 12 m). JR-T-044 had the 9th
+            // blocker no-eye; JR-T-045 (rulings item 5): a capped vehicle's own footprint travels with its cap (outside the kept
+            // cap): the 9th sees the road past it on the bend exactly as the 8th
             RoomScan NinthBend(int queuedElements)
             {
                 RoomScan r = EyeScan(4.2f);
@@ -211,9 +213,9 @@ namespace JunctionRules.Tests
                 return r;
             }
             RoomScan ninth = NinthBend(8), eighth = NinthBend(7);
-            Check(ninth.CapsMade == 2 && !ninth.HasRoom && ninth.BlockerIndex == 3 && ninth.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn
+            Check(ninth.CapsMade == 2 && ninth.HasRoom && ninth.CapsJudged == 0
                 && eighth.CapsMade == 2 && eighth.HasRoom && eighth.CapsJudged == 0,
-                "JR-T-044: a capped lorry that is the 9th blocker (its footprint not kept): no-eye (held where it is); the 8th (kept): the road past it is seen on the bend, full carry-on as before");
+                "JR-T-045 (was JR-T-044): a capped lorry that is the 9th blocker keeps its own footprint with the cap: the road past it is seen on the bend, full carry-on as the 8th");
             // JR-T-044 (F5): a capped vehicle judged with the eye sets HeldForMovingQueue as the no-eye path does
             Check(stCarClose.HeldForMovingQueue && !st.HeldForMovingQueue,
                 "JR-T-044: held by a capped lorry's view end: HeldForMovingQueue when its moving credit where it is would have given the room (car X), not when even that is short (artic X)");
@@ -268,7 +270,7 @@ namespace JunctionRules.Tests
                 && wj.Contains("CapPoints(ref scan, capSpan, sight);   // JR-T-042: the previous span, now that this lane's vehicles are read")
                 && wj.Contains("capSpan = PathSpan.Of(navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read);")
                 && wj.Contains("if (hasEye) CapPoints(ref scan, capSpan, sight);   // JR-T-042: the last span read")
-                && wj.Contains("for (int k = 0; k <= n && scan.CapsPending; k++)") && wj.Contains("scan.PathPoint(ref *sight, sAt, p.x, p.z);"),
+                && wj.Contains("for (int k = 0; k <= n && scan.CapsPending; k++)") && wj.Contains("scan.PathPoint(ref sight->Buildings, ref sight->Moving, sAt, p.x, p.z);"),
                 "job: with the eye, the path points of each span read (box lane, then each path lane one lane behind) are fed to the cap while a capped vehicle waits; the last span before the verdict");
         }
     }

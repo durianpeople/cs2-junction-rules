@@ -1651,11 +1651,10 @@ public class JRCarNavigationSystem : GameSystemBase
 				carLaneSpeedIterator.m_JR.SetBoxes(m_JRBoxJunctionData, m_JREdgeLaneData, ref m_JRBoxEdges, m_LaneSignalData, m_CreatureData, blocker.m_Blocker);
 				carLaneSpeedIterator.m_JR.SetRoadArms(m_RoadData, m_JRExitEdges);   // JR-T-030: junction = 3+ road arms
 			}
-			if (carLaneSpeedIterator.m_JR.m_BoxRule)
-			{
-				// JR-T-022d: the look-past's building test (the job's static object search tree, read-only; stock reader dependency)
-				carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings);
-			}
+			// JR-T-022d / JR-T-045: the sight module's sources for the box look-past and every give-way read (the job's static and
+			// moving object search trees, read-only; stock reader dependencies), every car the copy drives
+			carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,
+				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData);
 			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule)
 			{
 				carLaneSpeedIterator.m_JR.SetPath(navigationLanes);

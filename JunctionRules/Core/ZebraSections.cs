@@ -469,11 +469,11 @@ namespace JunctionRules.Core
         /// </summary>
         public float MinSpeed;
 
-        /// <summary>JR-T-040 (setting "Look-ahead distance at a box", A1): the sight radius around the driver (m). Default <see cref="LookPastSightMetres"/>.</summary>
-        public float SightMetres;
+        /// <summary>JR-T-040 / JR-T-045 (setting "Driver's sight distance", A1): the sight radius around the driver (m), the module's. Default <see cref="LookPastSightMetres"/>.</summary>
+        public float SightMetres { readonly get => Sight.Radius; set => Sight.Radius = value; }
 
-        /// <summary>JR-T-040 (setting "What blocks the view", A3): every vehicle blocks the view, not only SizeClass Large.</summary>
-        public bool AllVehiclesBlock;
+        /// <summary>JR-T-040 / JR-T-045 (setting "What blocks the view", A3): every vehicle blocks the view, not only SizeClass Large (the module's).</summary>
+        public bool AllVehiclesBlock { readonly get => Sight.AllBlock; set => Sight.AllBlock = value; }
 
         /// <summary>
         /// JR-T-042 (1.6.0-cap, main 23 Nov 2026, wording binding: "A vehicle ahead is assumed to carry on only through road the
@@ -505,7 +505,8 @@ namespace JunctionRules.Core
         /// road is seen: where the path first leaves the <see cref="LookPastSightMetres"/> radius around the driver
         /// (<see cref="SightLine.FirstExit"/>), cut further by <see cref="LimitSight"/> (the end of the path read; the next
         /// junction only when the driver's position is unknown, JR-T-022d / JR-T-040: buildings are tested on the straight line
-        /// to each vehicle instead, <see cref="BuildingHides{T}"/>). Set by the caller with the look-past; float.MaxValue = no cut found yet.
+        /// to each vehicle instead: JR-T-045 the sight module, <see cref="SightView.Look{TB,TM}"/>). Set by the caller with the look-past;
+        /// float.MaxValue = no cut found yet. JR-T-045: the radius is the module's (<see cref="SightView.Radius"/>, <see cref="SightView.LeavesSight"/>).
         /// </summary>
         public float SightLeft;
 
@@ -576,71 +577,62 @@ namespace JunctionRules.Core
         /// <summary>JR-T-022c (tests / probe): further elements of a vehicle just read, taken as part of it (artic tractors).</summary>
         public int ElementsJoined;
 
-        // ---- JR-T-040: the driver's eye and the blocking footprints (straight-line vehicle occlusion) ----
-        /// <summary>JR-T-040: most blocking footprints kept per scan (the first read, in path order, are kept; further ones do not block).</summary>
-        public const int MaxBlockers = 8;
-        private bool m_Geo;
-        private float m_EyeX, m_EyeZ;
-        private BlockerSet m_Blockers;
+        // ---- JR-T-040 / JR-T-045: the driver's eye and what blocks the view = the Core sight module (SightView) ----
+        /// <summary>JR-T-040 / JR-T-045: most footprints kept per scan (nearest the eye first, Core SightView).</summary>
+        public const int MaxBlockers = SightView.MaxBlockers;
+
+        /// <summary>
+        /// JR-T-045 (1.6.0-gap, owner ruling 1): the look-past's sight: the ONE module every give-way uses too. Holds the eye,
+        /// the radius (A1), who blocks (A3) and the kept footprints; the look-past asks it whether a vehicle is seen
+        /// (<see cref="SightView.Look{TB,TM}"/>) and whether a path point is (<see cref="PathPoint{TB,TM}"/>).
+        /// </summary>
+        public SightView Sight;
 
         /// <summary>JR-T-040: the driver's position is known: vehicles hide by straight-line geometry (else path order).</summary>
-        public readonly bool HasEye => m_Geo;
+        public readonly bool HasEye => Sight.HasEye;
         /// <summary>JR-T-040 (tests / probe): blocking footprints kept.</summary>
-        public readonly int Blockers => m_Blockers.Count;
+        public readonly int Blockers => Sight.Blockers;
 
         /// <summary>
-        /// JR-T-040: the driver's eye (x / z, the game's horizontal plane): from now on a vehicle past the box is read only when
-        /// the straight line to its rear is clear of blocking vehicles and buildings. Call right after <see cref="Begin"/>.
+        /// JR-T-040: the driver's eye (x / z, the game's horizontal plane; JR-T-045: the front tip of the car): from now on a
+        /// vehicle past the box is read only when the sight module sees it. Call right after <see cref="Begin"/>.
         /// </summary>
-        public void SetEye(float x, float z)
-        {
-            m_Geo = true; m_EyeX = x; m_EyeZ = z;
-        }
+        public void SetEye(float x, float z) => Sight.SetEye(x, z);
 
         /// <summary>
-        /// JR-T-040: a blocking vehicle already kept (not the same vehicle: an artic never hides itself) crosses the line from the
-        /// eye to the rear of <paramref name="box"/> (Core <see cref="SightLine.SightBlocked"/>: a footprint holding the eye does
-        /// not count). Names that blocker.
+        /// JR-T-040 (tests; JR-T-045 a wrapper over the module): the footprints kept so far hide <paramref name="box"/> (not
+        /// the same vehicle: an artic never hides itself): its rear line is blocked and, unless <see cref="SightView.RearOnly"/>,
+        /// its front line too. Names the rear line's blocker.
         /// </summary>
         public readonly bool VehicleHides(in VehicleBox box, int index, int version, out int occluderIndex, out int occluderVersion)
         {
             occluderIndex = 0; occluderVersion = 0;
-            if (!m_Geo || !box.Valid) return false;
-            box.Rear(out float tx, out float tz);
-            for (int k = 0; k < m_Blockers.Count; k++)
-            {
-                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
-                if (SameVehicle(index, version, bi, bv)) continue;
-                if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
-                {
-                    occluderIndex = bi; occluderVersion = bv;
-                    return true;
-                }
-            }
+            if (!HasEye || !box.Valid) return false;
+            box.Rear(out float rx, out float rz);
+            if (!Sight.KeptHides(rx, rz, index, version, out occluderIndex, out occluderVersion)) return false;
+            if (Sight.RearOnly) return true;
+            box.Front(out float fx, out float fz);
+            if (Sight.KeptHides(fx, fz, index, version, out _, out _)) return true;
+            occluderIndex = 0; occluderVersion = 0;
             return false;
         }
 
-        /// <summary>JR-T-040: the caller's building test for <paramref name="box"/>: the straight line from the eye to its rear.</summary>
+        /// <summary>
+        /// JR-T-040 (tests; JR-T-045 either end): the building test alone for <paramref name="box"/>: the line to its rear is
+        /// blocked and (unless <see cref="SightView.RearOnly"/>) the line to its front too.
+        /// </summary>
         public readonly bool BuildingHides<T>(ref T buildings, in VehicleBox box) where T : struct, ISightTest
         {
-            if (!m_Geo || !box.Valid) return false;
-            box.Rear(out float tx, out float tz);
-            return !buildings.LineClear(m_EyeX, m_EyeZ, tx, tz);
-        }
-
-        /// <summary>
-        /// JR-T-040: a blocking vehicle's footprint (kept while there is space: the first read, in path order). JR-T-044: false =
-        /// not kept (no space / no valid box): it hides nothing, not even from itself.
-        /// </summary>
-        private bool KeepBlocker(in VehicleBox box, int index, int version)
-        {
-            if (!box.Valid || m_Blockers.Count >= MaxBlockers) return false;
-            m_Blockers.Add(box, index, version);
-            return true;
+            if (!HasEye || !box.Valid) return false;
+            box.Rear(out float rx, out float rz);
+            if (buildings.LineClear(Sight.EyeX, Sight.EyeZ, rx, rz)) return false;
+            if (Sight.RearOnly) return true;
+            box.Front(out float fx, out float fz);
+            return !buildings.LineClear(Sight.EyeX, Sight.EyeZ, fx, fz);
         }
 
         /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
-        private readonly bool Blocks(bool large) => large || AllVehiclesBlock;
+        private readonly bool Blocks(bool large) => Sight.Blocks(large);
 
         // ---- JR-T-042: carry-on credit only through road seen free (the cap) ----
         /// <summary>JR-T-042: most capped vehicles waiting for their view end per scan (as <see cref="MaxBlockers"/>; more = standing where they are).</summary>
@@ -662,42 +654,45 @@ namespace JunctionRules.Core
         {
             get
             {
-                if (!LookPastOn || Blocked || !m_Geo) return false;
+                if (!LookPastOn || Blocked || !HasEye) return false;
                 for (int k = 0; k < m_Caps.Count; k++) if (!m_Caps.Get(k).Resolved) return true;
                 return false;
             }
         }
 
         /// <summary>JR-T-042: a vehicle whose view end is found on the path points past <paramref name="front"/>; false = no slot left.</summary>
-        private bool NewCap(float front, float len, int index, int version, bool queued, float credit = 0f)
+        private bool NewCap(float front, float len, int index, int version, bool queued, float credit, in VehicleBox own)
         {
             if (m_Caps.Count >= MaxCaps) return false;
             CapRecord c = default;
             c.Front = front; c.Len = len; c.LastSeen = front; c.PackN = m_PackN; c.Index = index; c.Version = version; c.Queued = queued;
             c.Credit = credit;
+            c.Own = own;   // JR-T-045 (rulings item 5): its own footprint, tested outside the kept cap
             m_Caps.Add(c);
             return true;
         }
 
         /// <summary>JR-T-042 / 022c: a further element of the capped vehicle just read joined it: the view is taken past the whole object.</summary>
-        private void CapStretch(int index, int version, float front, float len)
+        private void CapStretch(int index, int version, float front, float len, in VehicleBox element)
         {
             int k = m_Caps.Count - 1;
             if (k < 0) return;
             CapRecord c = m_Caps.Get(k);
             if (c.Resolved || c.Queued || !SameVehicle(index, version, c.Index, c.Version)) return;
             c.Front = front; c.Len = len; if (c.LastSeen < front) c.LastSeen = front;
+            if (element.Valid) c.Own2 = element;   // JR-T-045: the joined element's footprint is its own too
             m_Caps.Set(k, c);
         }
 
         /// <summary>JR-T-042 / 022c: a further queued element of the capped vehicle just queued (an artic): one object, longer.</summary>
-        private bool CapJoinQueued(int index, int version, float len)
+        private bool CapJoinQueued(int index, int version, float len, in VehicleBox element)
         {
             int k = m_Caps.Count - 1;
             if (k < 0) return false;
             CapRecord c = m_Caps.Get(k);
             if (c.Resolved || !c.Queued || !SameVehicle(index, version, c.Index, c.Version)) return false;
             c.Len += Spacing + len;
+            if (element.Valid) c.Own2 = element;   // JR-T-045
             m_Caps.Set(k, c);
             return true;
         }
@@ -721,24 +716,31 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-042: the next point of the car's path past the window start (<paramref name="s"/> path metres, in path order, at
         /// <paramref name="x"/> / <paramref name="z"/>), fed by the caller while <see cref="CapsPending"/>. For every capped vehicle
-        /// whose front lies before it: hidden from the eye (by any blocking footprint kept, the vehicle's own included, or a
-        /// building: <paramref name="buildings"/>, asked only when no vehicle hides it) = the vehicle's view ends at the last
-        /// point seen (its front when none) and it is judged standing there; seen = the view reaches on. Beyond the sight nothing.
+        /// whose front lies before it: hidden from the eye = the vehicle's view ends at the last point seen (its front when none)
+        /// and it is judged standing there; seen = the view reaches on. Beyond the sight nothing. JR-T-045: hidden = the capped
+        /// vehicles' own footprints (held with each cap, outside the kept cap), else the sight module's point test (kept
+        /// footprints, every blocking vehicle around: <paramref name="moving"/>, then one building line test: <paramref name="buildings"/>).
         /// </summary>
-        public void PathPoint<T>(ref T buildings, float s, float x, float z) where T : struct, ISightTest
+        public void PathPoint<TB, TM>(ref TB buildings, ref TM moving, float s, float x, float z) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
-            if (!LookPastOn || Blocked || !m_Geo || s > SightLeft) return;
+            if (!LookPastOn || Blocked || !HasEye || s > SightLeft) return;
             bool any = false;
             for (int k = 0; k < m_Caps.Count && !any; k++) { CapRecord c = m_Caps.Get(k); any = !c.Resolved && s > c.Front; }
             if (!any) return;
             CapPoints++;
             bool hidden = false;
-            for (int k = 0; k < m_Blockers.Count && !hidden; k++)
+            float ex = Sight.EyeX, ez = Sight.EyeZ;
+            for (int k = 0; k < m_Caps.Count && !hidden; k++)
             {
-                m_Blockers.Get(k, out VehicleBox b, out _, out _);
-                hidden = SightLine.SightBlocked(m_EyeX, m_EyeZ, x, z, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ);
+                CapRecord c = m_Caps.Get(k);
+                hidden = OwnHides(c.Own, ex, ez, x, z) || OwnHides(c.Own2, ex, ez, x, z);
             }
-            if (!hidden) { CapBuildingTests++; hidden = !buildings.LineClear(m_EyeX, m_EyeZ, x, z); }
+            if (!hidden)
+            {
+                int before = Sight.BuildingTests;
+                hidden = Sight.PointLook(ref buildings, ref moving, x, z, default) != SightView.Seen;
+                CapBuildingTests += Sight.BuildingTests - before;
+            }
             for (int k = 0; k < m_Caps.Count && !Blocked; k++)
             {
                 CapRecord c = m_Caps.Get(k);
@@ -747,6 +749,16 @@ namespace JunctionRules.Core
                 else { c.LastSeen = s; m_Caps.Set(k, c); }
             }
         }
+
+        /// <summary>JR-T-042: as above with no vehicles beyond the kept footprints and the capped ones (offline scans).</summary>
+        public void PathPoint<T>(ref T buildings, float s, float x, float z) where T : struct, ISightTest
+        {
+            NoMovingSight none = default;
+            PathPoint(ref buildings, ref none, s, x, z);
+        }
+
+        private static bool OwnHides(in VehicleBox b, float ex, float ez, float x, float z)
+            => b.Valid && SightLine.SightBlocked(ex, ez, x, z, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ);
 
         /// <summary>JR-T-042 (tests / probe): capped vehicles whose view end was found (judged) so far.</summary>
         public readonly int CapsJudged
@@ -947,7 +959,7 @@ namespace JunctionRules.Core
             r.m_MinPred = float.MaxValue;
             r.SightLeft = float.MaxValue;
             r.MinSpeed = LookPastMinSpeed;
-            r.SightMetres = LookPastSightMetres;
+            r.Sight = SightView.Begin(LookPastSightMetres, false);   // JR-T-045: the sight module (radius A1, A3 set by the caller)
             r.CapCarryOn = true;
             return r;
         }
@@ -966,8 +978,8 @@ namespace JunctionRules.Core
         public void Add(float rear, float length, float credit, int index, int version)
         {
             // JR-T-022: with the look-past on, a vehicle given without its speed (a light's stop line, an unnamed obstacle) is
-            // a standing one: judged free now, as before.
-            if (LookPastOn) { AddLook(rear, length, credit, index, version, 0f, false, true, default); return; }
+            // a standing one: judged free now, as before. JR-T-045 (rulings item 4): never asked to the sight module.
+            if (LookPastOn) { FlagBuildings nb = default; NoMovingSight nm = default; AddLook(rear, length, credit, index, version, 0f, false, true, default, ref nb, ref nm); return; }
             if (Blocked) return;
             float c = credit > 0f ? credit : 0f;
             float room = rear + (FreeNow ? 0f : c) - m_Occupied;
@@ -998,15 +1010,29 @@ namespace JunctionRules.Core
         /// </summary>
         public void Add(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box)
         {
+            // JR-T-045: offline scans: no vehicles beyond the footprints given; box.BuildingHidden = the caller's building verdict
+            FlagBuildings b = default; b.AllHidden = box.BuildingHidden;
+            NoMovingSight m = default;
+            Add(rear, length, credit, index, version, speed, large, box, ref b, ref m);
+        }
+
+        /// <summary>
+        /// JR-T-045: as above with the sight module's sources: <paramref name="buildings"/> (the job: the static search tree) and
+        /// <paramref name="moving"/> (the job: every blocking vehicle around the eye, the moving search tree; ruling 4).
+        /// </summary>
+        public void Add<TB, TM>(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
             if (!LookPastOn) { Add(rear, length, credit, index, version); return; }
-            AddLook(rear, length, credit, index, version, speed, large, false, box);
+            AddLook(rear, length, credit, index, version, speed, large, false, box, ref buildings, ref moving);
         }
 
         /// <summary>
         /// JR-T-022 / 022b / 040 look-past core. <paramref name="fixedObstacle"/> = a call without a speed (a red / amber light's
         /// stop line): never hidden, standing.
         /// </summary>
-        private void AddLook(float rear, float length, float credit, int index, int version, float speed, bool large, bool fixedObstacle, in VehicleBox box)
+        private void AddLook<TB, TM>(float rear, float length, float credit, int index, int version, float speed, bool large, bool fixedObstacle, in VehicleBox box,
+            ref TB buildings, ref TM moving) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             if (Blocked) return;
             float len = length > 0f ? length : 0f;
@@ -1022,31 +1048,33 @@ namespace JunctionRules.Core
                     m_GroupFront = rear + len;
                     m_Occupied = m_GroupOccupied + (m_GroupFront - m_GroupRear) + Spacing;
                     if (m_PackN > 0) SetPackBlock(m_PackN - 1, (m_GroupFront - m_GroupRear) + Spacing);   // JR-T-029: one packed body
-                    CapStretch(index, version, m_GroupFront, m_GroupFront - m_GroupRear);   // JR-T-042: the view past the whole object
+                    CapStretch(index, version, m_GroupFront, m_GroupFront - m_GroupRear, box);   // JR-T-042: the view past the whole object
                 }
                 ElementsJoined++;
-                if (blocks) { if (m_Geo) KeepBlocker(box, index, version); else Hide(index, version); }
+                if (blocks) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
                 return;
             }
-            bool kept = false;   // JR-T-044: its own footprint was kept (with the eye)
             if (!fixedObstacle)
             {
-                if (m_Geo)
+                if (HasEye)
                 {
                     // JR-T-029 (owner rule 1): beyond the sight nothing is read (and nothing further blocks)
                     if (rear > SightLeft) { BeyondSightSkipped++; m_GroupOpen = false; return; }
-                    // JR-T-040 (owner rule B): the straight line from the eye to it crosses a blocking vehicle kept so far
-                    bool byVehicle = VehicleHides(box, index, version, out int oi, out int ov);
-                    if (blocks) kept = KeepBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
-                    if (byVehicle)
+                    // JR-T-040 / JR-T-045: the sight module: seen when the line to its front or its rear (within the radius) is
+                    // clear of the footprints kept so far, every blocking vehicle around and buildings
+                    byte why = Sight.Look(ref buildings, ref moving, box, index, version, out int oi, out int ov);
+                    if (blocks) Sight.AddBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
+                    if (why == SightView.HiddenByVehicle)
                     {
                         HiddenSeen++; HiddenByVehicle++;
                         if (OccluderIndex == 0 && OccluderVersion == 0) { OccluderIndex = oi; OccluderVersion = ov; }
                         m_GroupOpen = false;
                         return;
                     }
-                    // JR-T-040 (owner ruling 4): hidden by a building = not read either (the caller's straight-line test)
-                    if (box.Valid && box.BuildingHidden) { HiddenSeen++; HiddenByBuilding++; m_GroupOpen = false; return; }
+                    // JR-T-040 (owner ruling 4): hidden by a building = not read either
+                    if (why == SightView.HiddenByBuilding) { HiddenSeen++; HiddenByBuilding++; m_GroupOpen = false; return; }
+                    // JR-T-045: both ends beyond the radius (straight line from the eye)
+                    if (why == SightView.Beyond) { BeyondSightSkipped++; m_GroupOpen = false; return; }
                 }
                 else if (HiddenFor(index, version))
                 {
@@ -1070,13 +1098,13 @@ namespace JunctionRules.Core
             bool carriesOn = !fixedObstacle && speed >= MinSpeed;
             // JR-T-042 (main 23 Nov 2026): a blocking vehicle that carries on is credited only through the road seen past it.
             // No eye (path order): the view ends at its own front, so it counts where it is. With the eye: provisionally carries
-            // on; its view end is found on the path points past its front (PathPoint) and it is judged there. JR-T-044: its own
-            // footprint not kept (blocker cap full / no valid box) = it hides nothing from itself: the no-eye path.
+            // on; its view end is found on the path points past its front (PathPoint) and it is judged there. JR-T-045 (rulings
+            // item 5): its own footprint travels with the cap (outside the kept cap); JR-T-044's no-eye path only without a valid box.
             bool capped = false;
             if (carriesOn && blocks && CapCarryOn)
             {
                 CapsMade++;
-                if (!m_Geo || !kept || !NewCap(rear + len, len, index, version, false, c)) { carriesOn = false; capped = true; }
+                if (!HasEye || !box.Valid || !NewCap(rear + len, len, index, version, false, c, box)) { carriesOn = false; capped = true; }
             }
             // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / slow, a red stop line): the vehicles
             // before it pack nose to tail at its back, never in a no-stop zone (zebra, other box, junction)
@@ -1108,7 +1136,7 @@ namespace JunctionRules.Core
             PushPack(len + Spacing);   // JR-T-029: packed behind a blocker further on
             Obstacles++;
             // no eye: path order, everything after a blocking vehicle is not read (stretched to its other elements)
-            if (blocks && !m_Geo) Hide(index, version);
+            if (blocks && !HasEye) Hide(index, version);
         }
 
         /// <summary>
@@ -1130,21 +1158,20 @@ namespace JunctionRules.Core
         {
             if (LookPastOn && !Blocked)
             {
-                bool kept = false;   // JR-T-044: its own footprint was kept (with the eye)
-                if (Blocks(large)) { if (m_Geo) kept = KeepBlocker(box, index, version); else Hide(index, version); }
+                if (Blocks(large)) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
                 if (!m_LookSlow && !(speed >= MinSpeed)) { m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version; }
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
                 // JR-T-042 (main 23 Nov 2026): the car counts on a vehicle it follows through the box carrying on past it; a
                 // blocking one only through the road seen past it. Its front is taken at the window start (it has not left the
-                // box). No eye: the view ends there: it counts as standing in the box (no room past it now). JR-T-044: so too with
-                // the eye when its own footprint was not kept (it would hide nothing from itself).
+                // box). No eye: the view ends there: it counts as standing in the box (no room past it now). JR-T-044 / JR-T-045: so
+                // too with the eye when it has no valid footprint (it would hide nothing from itself).
                 if (Blocks(large) && CapCarryOn)
                 {
                     float qlen = length > 0f ? length : 0f;
-                    if (!(m_Geo && CapJoinQueued(index, version, qlen)))
+                    if (!(HasEye && CapJoinQueued(index, version, qlen, box)))
                     {
                         CapsMade++;
-                        if (!m_Geo || !kept || !NewCap(0f, qlen, index, version, true))
+                        if (!HasEye || !box.Valid || !NewCap(0f, qlen, index, version, true, 0f, box))
                         {
                             Blocked = true; BlockerIndex = index; BlockerVersion = version;
                             Refusal = (byte)LookPastRefusal.HiddenPastCarryOn; CapsHeld++;
@@ -1171,7 +1198,7 @@ namespace JunctionRules.Core
         /// JR-T-022: a cut of the sight <paramref name="at"/> metres past the window start (along the path): where the path
         /// leaves the sight radius (JR-T-022b) or the end of the path read; the next junction on the path only when the
         /// driver's position is not known (JR-T-022d / JR-T-040: otherwise buildings are tested on the straight line to each
-        /// vehicle, <see cref="BuildingHides{T}"/>). The
+        /// vehicle by the sight module, <see cref="SightView.Look{TB,TM}"/>). The
         /// look-past does not count on room beyond it.
         /// </summary>
         public void LimitSight(float at)
@@ -1292,8 +1319,8 @@ namespace JunctionRules.Core
     /// <summary>
     /// JR-T-040: a vehicle's footprint in the horizontal plane: its object bounds (the prefab's ObjectGeometryData, x / z)
     /// placed at (X, Z) with its local +z axis along (Fx, Fz) (the Transform), as SightLine.SegmentHitsBox takes a building's.
-    /// Valid = known (a default box never blocks and is never tested). BuildingHidden = the caller found a building on the line
-    /// from the eye to its rear (<see cref="RoomScan.BuildingHides{T}"/>).
+    /// Valid = known (a default box never blocks and is never tested). BuildingHidden = offline tests' stand-in for a building
+    /// on the sight lines (the non-generic RoomScan.Add; the job asks the sight module with the static search tree instead).
     /// </summary>
     public struct VehicleBox
     {
@@ -1318,6 +1345,17 @@ namespace JunctionRules.Core
             // local +x (right) of a yaw rotation in the game's left-handed frame: (fz, -fx), as SightLine.SegmentHitsBox
             x = X + fx * MinZ + fz * cx;
             z = Z + fz * MinZ - fx * cx;
+        }
+
+        /// <summary>JR-T-045 (ruling 5): the middle of its front edge (the other end a sight line may reach; also the eye of the deciding vehicle).</summary>
+        public readonly void Front(out float x, out float z)
+        {
+            float fx = Fx, fz = Fz, n = fx * fx + fz * fz;
+            if (n > 1e-12f) { n = 1f / (float)System.Math.Sqrt(n); fx *= n; fz *= n; }
+            else { fx = 0f; fz = 1f; }
+            float cx = 0.5f * (MinX + MaxX);
+            x = X + fx * MaxZ + fz * cx;
+            z = Z + fz * MaxZ - fx * cx;
         }
     }
 
@@ -1346,6 +1384,22 @@ namespace JunctionRules.Core
             Count++;
         }
 
+        /// <summary>JR-T-045: replaces slot <paramref name="k"/> (nearest-first cap, Core SightView.AddBlocker).</summary>
+        public void Set(int k, in VehicleBox b, int index, int version)
+        {
+            switch (k)
+            {
+                case 0: m_B0 = b; m_I0 = index; m_V0 = version; break;
+                case 1: m_B1 = b; m_I1 = index; m_V1 = version; break;
+                case 2: m_B2 = b; m_I2 = index; m_V2 = version; break;
+                case 3: m_B3 = b; m_I3 = index; m_V3 = version; break;
+                case 4: m_B4 = b; m_I4 = index; m_V4 = version; break;
+                case 5: m_B5 = b; m_I5 = index; m_V5 = version; break;
+                case 6: m_B6 = b; m_I6 = index; m_V6 = version; break;
+                case 7: m_B7 = b; m_I7 = index; m_V7 = version; break;
+            }
+        }
+
         public readonly void Get(int k, out VehicleBox b, out int index, out int version)
         {
             switch (k)
@@ -1371,6 +1425,8 @@ namespace JunctionRules.Core
         public float Front, Len, LastSeen, Credit;
         public int PackN, Index, Version;
         public bool Queued, Resolved;
+        /// <summary>JR-T-045 (rulings item 5): the capped vehicle's own footprint (and a joined element's), always tested for its view end.</summary>
+        public VehicleBox Own, Own2;
     }
 
     /// <summary>JR-T-042: up to <see cref="RoomScan.MaxCaps"/> capped vehicles (fixed fields, no allocation).</summary>

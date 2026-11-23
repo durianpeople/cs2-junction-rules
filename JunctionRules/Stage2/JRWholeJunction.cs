@@ -950,16 +950,17 @@ namespace JunctionRules.Stage2
             // building query, no hidden-vehicle hold.
             scan.LookPast = freeNow && m_BoxLookPast && lookPast;
             // JR-T-040: the settings (defaults = the 1.5.0 constants)
-            scan.SightMetres = LookTuning.SightMetres(m_Tuning);
+            scan.Sight = SightView.Begin(LookTuning.SightMetres(m_Tuning), LookTuning.AllVehiclesBlock(m_Tuning));   // JR-T-045: the one sight module
+            scan.Sight.SetSelf(self.Index, self.Version);
             scan.MinSpeed = LookTuning.MinSpeed(m_Tuning);
-            scan.AllVehiclesBlock = LookTuning.AllVehiclesBlock(m_Tuning);
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's
             // position unknown: the 50 m along the path fallback (never longer than the radius allows); no distance = nothing seen.
             float2 eye = default;
             bool hasEye = false;
             if (scan.LookPast)
             {
-                hasEye = frontToStart >= 0f && Eye(self, ref laneObjects, ref curves, out eye);
+                // JR-T-045 (owner ruling 23 Nov 2026): the eye = the car's front tip (FrontTipEye); its lane point (Eye) only without it
+                hasEye = frontToStart >= 0f && (FrontTipEye(self, out eye) || Eye(self, ref laneObjects, ref curves, out eye));
                 scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart, scan.SightMetres) : 0f;
                 // JR-T-040 (owner rule B): vehicles hide by straight-line geometry from the eye (else path order)
                 if (hasEye) scan.SetEye(eye.x, eye.y);
@@ -967,9 +968,11 @@ namespace JunctionRules.Stage2
                 // (JR-T-022e: set only here; FurtherBoxes reads it only when scan.LookPast)
                 m_SightEye = hasEye && m_SightLookups;
             }
-            // JR-T-040: the look-past's view (vehicle transforms, building test) with the eye; null = vehicles in path order
-            BuildingSight look = hasEye ? LookSight(ref prefabRefs, ref geometries) : default;
-            BuildingSight* sight = hasEye ? &look : null;
+            // JR-T-040 / JR-T-045: the look-past's view (vehicle transforms, building + moving-vehicle tests) with the eye; null =
+            // vehicles in path order
+            SightWorld look = default;
+            if (hasEye) LookSight(ref look);
+            SightWorld* sight = hasEye ? &look : null;
             m_FreeNowHeld = false;
             m_LastLightLane = Entity.Null;
             bool unsorted = false;
@@ -1004,7 +1007,7 @@ namespace JunctionRules.Stage2
             PathSpan capSpan = default;
             if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))
             {
-                SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f, eye);   // JR-T-022b
+                SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);   // JR-T-022b
                 capSpan = PathSpan.Of(boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);
             }
             ScanLane(ref scan, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f, false, self, safeTimeStep, ref laneObjects, ref curves,
@@ -1033,7 +1036,7 @@ namespace JunctionRules.Stage2
                     // this box must not be inside another box or before a red light
                     if (freeNow && !inBox && m_BoxLookups) FurtherBoxes(ref scan, nav, navInverse, navCurve, read, ref carLanes, ref curves);
                     if (scan.Blocked) break;
-                    if (hasEye && !inBox) SightCut(ref scan, navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read, eye);   // JR-T-022b
+                    if (hasEye && !inBox) SightCut(ref scan, navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read);   // JR-T-022b
                     // JR-T-029 (owner rule 4): where on this lane the queue ahead cannot stand (look-past only)
                     if (!inBox && scan.LookPastOn) NoStopZones(ref scan, nav, navInverse, navCurve, read, span, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes);
                     ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, inBox ? 0f : read, inBox, self, safeTimeStep, ref laneObjects,
@@ -1077,7 +1080,7 @@ namespace JunctionRules.Stage2
         private unsafe void AheadFirst(ref RoomScan scan, Entity lane, bool inverse, float length, float boxEntryD, Entity self, float safeTimeStep,
             ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, BuildingSight* sight = null)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, SightWorld* sight = null)
         {
             if (lane == m_CurrentLane || lane == m_CurrentLane2)
             {
@@ -1453,7 +1456,7 @@ namespace JunctionRules.Stage2
         private static unsafe void ScanLane(ref RoomScan scan, Entity lane, float from, bool inverse, float laneLength, float span, float baseDistance,
             bool queued, Entity self, float safeTimeStep, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false, BuildingSight* sight = null)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false, SightWorld* sight = null)
         {
             if (!laneObjects.TryGetBuffer(lane, out DynamicBuffer<LaneObject> objects) || objects.Length == 0) return;
             bool hasCurve = curves.TryGetComponent(lane, out Curve curve);
@@ -1538,13 +1541,13 @@ namespace JunctionRules.Stage2
                     VehicleBox vb = default;
                     if (sight != null && scan.HasEye)
                     {
-                        // JR-T-040 (owner rule B + ruling 4): its footprint; the building test only when it can still be read
-                        // (within the sight radius and not already hidden by a blocking vehicle): one tree query per vehicle
+                        // JR-T-040 (owner rule B + ruling 4): its footprint
                         vb = Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight);
-                        if (vb.Valid && sight->HasBuildings && !(rear > scan.SightLeft) && !scan.VehicleHides(vb, who.Index, who.Version, out _, out _))
-                            vb.BuildingHidden = scan.BuildingHides(ref *sight, vb);
                     }
-                    scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb);
+                    // JR-T-045: the sight module decides (kept footprints, every blocking vehicle around, buildings; either end)
+                    if (sight != null) scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb,
+                        ref sight->Buildings, ref sight->Moving);
+                    else scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb);
                     continue;
                 }
                 scan.Add(baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version);
@@ -1556,7 +1559,7 @@ namespace JunctionRules.Stage2
         /// job's transform lookup, SetSight), else at its point on the lane curve facing the driving direction. Not known =
         /// default (never blocks, never hidden).
         /// </summary>
-        private static unsafe VehicleBox Footprint(Entity e, float curvePosition, bool inverse, bool hasCurve, Curve curve, ObjectGeometryData g, BuildingSight* sight)
+        private static unsafe VehicleBox Footprint(Entity e, float curvePosition, bool inverse, bool hasCurve, Curve curve, ObjectGeometryData g, SightWorld* sight)
         {
             float3 p, f;
             if (sight != null && sight->Transforms != null && sight->Transforms->TryGetComponent(e, out Transform tr))
@@ -1585,6 +1588,7 @@ namespace JunctionRules.Stage2
         /// <summary>
         /// JR-T-022b: the driver's position (x / z) for the sight radius: the car's own point on its current lane (its LaneObject
         /// curve position, the vehicle's reference point; a little behind the driver: conservative). False = not known.
+        /// JR-T-045: the fallback only (no Transform / geometry): the eye is the front tip (JRSight FrontTipEye, owner 23 Nov).
         /// </summary>
         private bool Eye(Entity self, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, out float2 eye)
         {
@@ -1598,13 +1602,13 @@ namespace JunctionRules.Stage2
         /// <summary>
         /// JR-T-022b: where the path span of <paramref name="c"/> from <paramref name="tFrom"/> to <paramref name="tTo"/> (game
         /// curve offsets; it starts <paramref name="baseDistance"/> metres past the window start) first leaves the sight radius
-        /// around <paramref name="eye"/> (Core SightLine), cut the scan's sight there. Nothing to do past an earlier cut.
+        /// around the eye (Core SightView.LeavesSight), cut the scan's sight there. Nothing to do past an earlier cut.
         /// </summary>
-        private static void SightCut(ref RoomScan scan, Curve c, float tFrom, float tTo, float length, float baseDistance, float2 eye)
+        private static void SightCut(ref RoomScan scan, Curve c, float tFrom, float tTo, float length, float baseDistance)
         {
             if (!(scan.SightLeft > baseDistance)) return;
             Bezier4x3 b = c.m_Bezier;
-            if (SightLine.FirstExit(b.a.x, b.a.z, b.b.x, b.b.z, b.c.x, b.c.z, b.d.x, b.d.z, eye.x, eye.y, scan.SightMetres, tFrom, tTo, out float t))
+            if (scan.Sight.LeavesSight(b.a.x, b.a.z, b.b.x, b.b.z, b.c.x, b.c.z, b.d.x, b.d.z, tFrom, tTo, out float t))   // JR-T-045: the module's radius
                 scan.LimitSight(baseDistance + math.abs(t - tFrom) * length);
         }
 
@@ -1629,7 +1633,7 @@ namespace JunctionRules.Stage2
         /// RoomScan.CapSampleStep metres (and its end), in path order, are tested from the eye (Core RoomScan.PathPoint: blocking
         /// footprints, then one building line test for a point no vehicle hides). Stops at the sight edge or once nothing waits.
         /// </summary>
-        private static unsafe void CapPoints(ref RoomScan scan, PathSpan span, BuildingSight* sight)
+        private static unsafe void CapPoints(ref RoomScan scan, PathSpan span, SightWorld* sight)
         {
             if (!span.Valid || sight == null) return;
             float len = math.abs(span.To - span.From) * span.Length;
@@ -1641,7 +1645,7 @@ namespace JunctionRules.Stage2
                 if (sAt > scan.SightLeft) break;
                 float t = len > 0f ? span.From + (span.To - span.From) * (ds / len) : span.From;
                 float3 p = MathUtils.Position(span.Bez, t);
-                scan.PathPoint(ref *sight, sAt, p.x, p.z);
+                scan.PathPoint(ref sight->Buildings, ref sight->Moving, sAt, p.x, p.z);
             }
         }
 

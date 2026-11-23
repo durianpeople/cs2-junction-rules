@@ -213,14 +213,25 @@ namespace JunctionRules.Tests
             pArtic.Add(19.2f, 6f, 10f, 5, 1, 10f, true);
             Check(pArtic.HiddenSeen == 0 && pArtic.ElementsJoined == 1 && pArtic.HasRoom, "no eye: an artic never hides its own elements");
 
-            // ======== the blocker buffer: at most 8, the first read (nearest) kept
+            // ======== the blocker buffer: at most 8; JR-T-045 (ruling 4): the NEAREST the eye kept (a nearer one replaces the farthest)
             RoomScan cap = EyeScan(4.2f);
             for (int i = 0; i < 10; i++) cap.AddQueued(12f, 10f, 10 + i, 1, true, VehicleBox.At(-30f + 6f * i, 5f, 0f, 1f, -1f, 1f, -1f, 1f));
             Check(cap.Blockers == RoomScan.MaxBlockers && RoomScan.MaxBlockers == 8, "blockers: at most 8 footprints kept per scan");
             RoomScan beyondCap = EyeScan(4.2f);
             for (int i = 0; i < 8; i++) beyondCap.AddQueued(4.2f, 10f, 10 + i, 1, true, VehicleBox.At(-30f, 5f + i, 0f, 1f, -1f, 1f, -0.4f, 0.4f));
-            beyondCap.AddQueued(4.2f, 10f, 30, 1, true, VehicleBox.At(0f, 5f, 0f, 1f, -1.25f, 1.25f, -2f, 2f));   // the 9th: on the line, not kept
-            Check(!beyondCap.VehicleHides(OnRoad(14f, 4.2f), 4, 1, out _, out _), "blockers: a 9th blocking vehicle is not kept (bounded cost; stated cap)");
+            beyondCap.AddQueued(4.2f, 10f, 30, 1, true, VehicleBox.At(0f, 5f, 0f, 1f, -1.25f, 1.25f, -2f, 2f));   // the 9th: on the line, nearer than all
+            Check(beyondCap.VehicleHides(OnRoad(14f, 4.2f), 4, 1, out int capOcc, out _) && capOcc == 30 && beyondCap.Blockers == 8 && beyondCap.Sight.BlockerCapHits == 1,
+                "JR-T-045 blockers: a 9th blocking vehicle nearer the eye replaces the farthest kept (bounded: still 8; the cap hit counted)");
+            RoomScan firstCap = EyeScan(4.2f);
+            firstCap.Sight.KeepFirst = true;   // the 1.6.0-cap switch: the first 8 read are kept
+            for (int i = 0; i < 8; i++) firstCap.AddQueued(4.2f, 10f, 10 + i, 1, true, VehicleBox.At(-30f, 5f + i, 0f, 1f, -1f, 1f, -0.4f, 0.4f));
+            firstCap.AddQueued(4.2f, 10f, 30, 1, true, VehicleBox.At(0f, 5f, 0f, 1f, -1.25f, 1.25f, -2f, 2f));
+            Check(!firstCap.VehicleHides(OnRoad(14f, 4.2f), 4, 1, out _, out _), "JR-T-045 switch KeepFirst (1.6.0-cap): a 9th blocking vehicle is not kept");
+            RoomScan farCap = EyeScan(4.2f);
+            for (int i = 0; i < 8; i++) farCap.AddQueued(4.2f, 10f, 10 + i, 1, true, VehicleBox.At(-3f, 5f + i, 0f, 1f, -1f, 1f, -0.4f, 0.4f));
+            farCap.AddQueued(4.2f, 10f, 30, 1, true, VehicleBox.At(60f, 50f, 0f, 1f, -1.25f, 1.25f, -2f, 2f));   // the 9th: farther than all: refused
+            Check(farCap.Blockers == 8 && farCap.Sight.BlockerCapHits == 1 && !farCap.VehicleHides(VehicleBox.At(80f, 90f, 0f, 1f, -1f, 1f, -2f, 2f), 4, 1, out _, out _),
+                "JR-T-045 blockers: a 9th farther than every kept one is refused");
 
             // ======== setting off / lookPast off: no geometry at all
             RoomScan off = RoomScan.Begin(4.2f, 1f);
@@ -280,22 +291,23 @@ namespace JunctionRules.Tests
             string wj = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRWholeJunction.cs"));
             string nav = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             Check(js.Contains("Tree->Iterate(ref it);") && js.Contains("!Buildings->HasComponent(item)") && js.Contains("SightLine.SightBlocked(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,")
-                && js.Contains("g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z") && js.Contains("public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && OnLine(bounds);")
-                && js.Contains("if (Hit || !OnLine(bounds) || !Buildings->HasComponent(item)) return;")
-                && js.Contains("&& SightLine.SegmentHitsAabb(A.x, A.y, B.x, B.y, b.min.x - Pad, b.max.x + Pad, b.min.z - Pad, b.max.z + Pad);")
-                && js.Contains("public bool LineClear(float ax, float az, float bx, float bz)") && js.Contains("if (!m_BoxLookPast) return;")
+                && js.Contains("g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z") && js.Contains("public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && SightOnLine(bounds, A, B, Box);")
+                && js.Contains("if (Hit || !SightOnLine(bounds, A, B, Box) || !Buildings->HasComponent(item)) return;")
+                && js.Contains("&& SightLine.SegmentHitsAabb(a.x, a.y, b.x, b.y, c.min.x - pad, c.max.x + pad, c.min.z - pad, c.max.z + pad);")
+                && js.Contains("public bool LineClear(float ax, float az, float bx, float bz)") && !js.Contains("if (!m_BoxLookPast) return;")
                 && !js.Contains("FinishSight") && !js.Contains("NoteSpan"),
                 "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; one line test per vehicle read");
             Check(wj.Contains("if (hasEye) scan.SetEye(eye.x, eye.y);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")
-                && wj.Contains("if (vb.Valid && sight->HasBuildings && !(rear > scan.SightLeft) && !scan.VehicleHides(vb, who.Index, who.Version, out _, out _))")
-                && wj.Contains("vb.BuildingHidden = scan.BuildingHides(ref *sight, vb);")
+                && wj.Contains("if (sight != null) scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb,")
+                && wj.Contains("ref sight->Buildings, ref sight->Moving);") && !wj.Contains("scan.BuildingHides(") && !wj.Contains("scan.VehicleHides(")
                 && wj.Contains("BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
                 && !wj.Contains("BuildingSightCheck") && !wj.Contains("GuaranteedTravel"),
-                "job: the eye set on the scan, each vehicle past the box gets its footprint and (when still readable) one building test at read time; queued vehicles pass their footprints");
-            Check(nav.Contains("carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings);")
+                "job: the eye set on the scan, each vehicle past the box gets its footprint and the sight module decides at read time (JR-T-045: one Add with both sources); queued vehicles pass their footprints");
+            Check(nav.Contains("carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,")
+                && nav.Contains("ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData);")
                 && nav.Contains("jobData.m_StaticObjectSearchTree = m_ObjectSearchSystem.GetStaticSearchTree(readOnly: true, out var dependencies3);")
                 && nav.Contains("m_ObjectSearchSystem.AddStaticSearchTreeReader(jobHandle);"),
-                "job: the stock static search tree (read-only, the stock system's reader dependency) is handed to the iterator in block S2-26");
+                "job: the stock static and moving search trees (read-only, the stock system's reader dependencies) are handed to the iterator in block S2-26 (JR-T-045: every car)");
         }
     }
 }

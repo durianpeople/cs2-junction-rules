@@ -556,7 +556,7 @@ namespace JunctionRules.Tests
             Check(wj.Contains("scan.LookPast = freeNow && m_BoxLookPast && lookPast;") && wj.Contains("j.m_BoxLookPast = (mode & Stage2Mode.BoxLookPast) != 0;")
                 && wj.Contains("if (hasEye) scan.LimitSight(read);") && wj.Contains("scan.FinishLookPast();")
                 && wj.Contains("scan.SightLeft = hasEye ? float.MaxValue : frontToStart >= 0f ? RoomScan.SightPast(frontToStart, scan.SightMetres) : 0f;")
-                && wj.Contains("hasEye = frontToStart >= 0f && Eye(self, ref laneObjects, ref curves, out eye);"),
+                && wj.Contains("hasEye = frontToStart >= 0f && (FrontTipEye(self, out eye) || Eye(self, ref laneObjects, ref curves, out eye));"),
                 "job: the look-past runs only in box room tests with the setting on (one flag guards every new call)");
             // JR-T-022b: the sight radius is cut lane by lane only when the driver's position is known (hasEye, set only with the look-past)
             // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints

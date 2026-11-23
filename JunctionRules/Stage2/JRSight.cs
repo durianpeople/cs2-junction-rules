@@ -4,6 +4,7 @@ using Game.Common;
 using Game.Net;
 using Game.Objects;
 using Game.Prefabs;
+using Game.Vehicles;
 using JunctionRules.Core;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -13,45 +14,71 @@ using Unity.Mathematics;
 namespace JunctionRules.Stage2
 {
     /// <summary>
-    /// JR-T-022d (owner ruling 2, 19 Nov 2026: "building = blocked"; "the building is a box and higher than the car"; "just
-    /// calculate the straight-line geometry"), JR-T-040 (1.6.0, owner ruling 4, 22 Nov 2026: buildings hide exactly as blocking
-    /// vehicles do, one occlusion path at read time): job side of the look-past's building test. No precomputed cuts, no eye
-    /// heights, no stored data: when the look-past room scan reads a vehicle past the box (ScanLane, with the driver's position
-    /// known), the 2D segment from the driver (RoomScan.SetEye) to the vehicle's rear (Core VehicleBox) is tested against the
-    /// footprints of the buildings near it: the game's static object search tree (the navigation job's own
-    /// m_StaticObjectSearchTree, whose reader dependency the stock system already handles: GetStaticSearchTree(readOnly)
-    /// before scheduling, AddStaticSearchTreeReader after), only tree cells meeting the segment's bounding box, only entities
-    /// with a Building component; footprint = the prefab's ObjectGeometryData bounds (x / z) placed by the building's
-    /// Transform: the LOT box for ordinary buildings, the mesh bounds for standing ones (BuildingInitializeSystem). A footprint
-    /// that contains the eye does not block (JR-T-022e, review F2: a car leaving its own building or in a car park lot stands
-    /// inside its lot box); Core SightLine.SightBlocked. Tree cells and items are pruned by the segment itself, not only its
-    /// bounding box (SightLine.SegmentHitsAabb, review F5). A vehicle hidden by a building is NOT READ (RoomScan.AddLook); the
-    /// end of the room relied on is never tested (1.3.0 rule 2). With the driver's position known this test replaces the
-    /// next-junction cut, which lives in FurtherBoxes (kept only without the eye). Fields live in JRWholeJunction.cs; set by
-    /// block S2-26 (SetSight). Burst-safe: pointers to the job's fields (as m_BoxEdges: no copy per car), struct iterators, no
-    /// allocations. Cost: one tree query per vehicle read past the box within the sight radius not already hidden by a vehicle.
+    /// JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): the job side of the ONE sight module (Core SightView). The yellow box
+    /// look-past (HasRoomPast / ScanLane / CapPoints) and every give-way read of another vehicle (S2-10 conflicting-lane cars,
+    /// S2-12 FeedingLaneYield, the building exit / entry scan VehiclesBlock) ask Core SightView whether a target is seen; this
+    /// file supplies what the module needs from the game, and nothing decides here:
+    /// - the eye: the deciding vehicle's FRONT TIP (owner ruling 23 Nov: Transform position + rotated forward x the front bound
+    ///   of its ObjectGeometryData, the box Core VehicleBox builds; <see cref="FrontTipEye"/>). 1.6.0-cap's eye was the car's
+    ///   LaneObject m_CurvePosition.x on its current lane (its reference point on the lane, where stock keeps its Transform),
+    ///   not its nose.
+    /// - buildings (<see cref="BuildingSight"/>, JR-T-022d): the navigation job's static object search tree, Building entities
+    ///   only, footprint = the prefab's ObjectGeometryData bounds at the Transform (the LOT box for growables, -0.4 m; the
+    ///   mesh bounds for standing ones: BuildingInitializeSystem.InitializeLotSize); a footprint holding the eye never blocks.
+    /// - every blocking vehicle around (<see cref="MovingSight"/>, ruling 4, "gap"): a walk of the job's own moving-object search
+    ///   tree (m_MovingObjectSearchTree, read-only, the reader dependency stock already registers) along the sight line: cars
+    ///   (PrefabRef -> CarData) of the blocking class (A3: SizeClass Large, or every car), named by their controller (an artic's
+    ///   elements are one vehicle; the eye's own and the target's own never block), footprint = bounds at the Transform. Trams
+    ///   and trains have no CarData: no shadow (as 1.6.0). Bounded: at most <see cref="MovingItemBudget"/> tree items visited per
+    ///   car-update; over budget = the line counts as clear (the car then waits as before: the cautious side).
+    /// Pointers to the job's fields (valid while its Execute runs; the job struct does not move), struct iterators, no
+    /// allocations: Burst-safe. Set by block S2-26 for every car the copy drives (SetSight).
     /// </summary>
     public partial struct JRWholeJunction
     {
+        /// <summary>JR-T-045: most moving-tree items visited per car-update (cells pruned along the line first; profile in the digest).</summary>
+        public const int MovingItemBudget = 2048;
+
+        private unsafe NativeQuadTree<Entity, QuadTreeBoundsXZ>* m_SightMovingTree;
+        private unsafe ComponentLookup<PrefabRef>* m_SightPrefabRefs;
+        private unsafe ComponentLookup<ObjectGeometryData>* m_SightGeometries;
+        private unsafe ComponentLookup<CarData>* m_SightCars;
+        private unsafe ComponentLookup<Controller>* m_SightControllers;
+        /// <summary>JR-T-045: moving-tree items visited this car-update (the budget), and the times the budget ran out.</summary>
+        private int m_SightItems, m_SightBudgetHits;
+
         /// <summary>
-        /// JR-T-022d (block S2-26, only with the box rule): the navigation job's static object search tree, Transform and
-        /// Building lookups, by reference (pointers to the job's own fields: valid while its Execute runs).
+        /// JR-T-022d / JR-T-045 (block S2-26, every car the copy drives): the navigation job's static and moving object search
+        /// trees and the lookups the sight module reads, by reference (pointers to the job's own fields).
         /// </summary>
-        public unsafe void SetSight(ref NativeQuadTree<Entity, QuadTreeBoundsXZ> staticTree, ref ComponentLookup<Transform> transforms,
-            ref ComponentLookup<Game.Buildings.Building> buildings)
+        public unsafe void SetSight(ref NativeQuadTree<Entity, QuadTreeBoundsXZ> staticTree, ref NativeQuadTree<Entity, QuadTreeBoundsXZ> movingTree,
+            ref ComponentLookup<Transform> transforms, ref ComponentLookup<Game.Buildings.Building> buildings, ref ComponentLookup<PrefabRef> prefabRefs,
+            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, ref ComponentLookup<Controller> controllers)
         {
-            if (!m_BoxLookPast) return;
             m_SightTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref staticTree);
+            m_SightMovingTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref movingTree);
             m_SightTransforms = (ComponentLookup<Transform>*)UnsafeUtility.AddressOf(ref transforms);
             m_SightBuildings = (ComponentLookup<Game.Buildings.Building>*)UnsafeUtility.AddressOf(ref buildings);
+            m_SightPrefabRefs = (ComponentLookup<PrefabRef>*)UnsafeUtility.AddressOf(ref prefabRefs);
+            m_SightGeometries = (ComponentLookup<ObjectGeometryData>*)UnsafeUtility.AddressOf(ref geometries);
+            m_SightCars = (ComponentLookup<CarData>*)UnsafeUtility.AddressOf(ref prefabCars);
+            m_SightControllers = (ComponentLookup<Controller>*)UnsafeUtility.AddressOf(ref controllers);
             m_SightLookups = true;
         }
 
         /// <summary>
-        /// JR-T-040: the look-past's view of the world for one room scan: the transforms (vehicle footprints, Core VehicleBox)
-        /// and, with SetSight, the building test (Core ISightTest: the straight line from the eye crosses no building
-        /// footprint). Pointers null = not known (vehicles then placed on their lane curve; no building test).
+        /// JR-T-040 / JR-T-045: what the sight module reads in the game for one view: the transforms (vehicle footprints, Core
+        /// VehicleBox), the building test (Core ISightTest) and the moving-vehicle test (Core IMovingSight). Pointers null = not
+        /// known (vehicles then placed on their lane curve; no building / moving test).
         /// </summary>
+        private unsafe struct SightWorld
+        {
+            public ComponentLookup<Transform>* Transforms;
+            public BuildingSight Buildings;
+            public MovingSight Moving;
+        }
+
+        /// <summary>JR-T-022d: buildings on the sight line (the static search tree).</summary>
         private unsafe struct BuildingSight : ISightTest
         {
             public NativeQuadTree<Entity, QuadTreeBoundsXZ>* Tree;
@@ -93,41 +120,147 @@ namespace JunctionRules.Stage2
             /// <summary>JR-T-022e (review F5): float slack on the tree bounds before the segment test (they hold the footprint).</summary>
             public const float Pad = 0.05f;
 
-            public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && OnLine(bounds);
+            public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && SightOnLine(bounds, A, B, Box);
 
             public void Iterate(QuadTreeBoundsXZ bounds, Entity item)
             {
-                if (Hit || !OnLine(bounds) || !Buildings->HasComponent(item)) return;
+                if (Hit || !SightOnLine(bounds, A, B, Box) || !Buildings->HasComponent(item)) return;
                 if (!Transforms->TryGetComponent(item, out Transform tr) || !PrefabRefs->TryGetComponent(item, out PrefabRef pr)
                     || !Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
                 float3 f = math.mul(tr.m_Rotation, new float3(0f, 0f, 1f));
                 if (SightLine.SightBlocked(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,
                     g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z)) Hit = true;
             }
+        }
 
-            /// <summary>JR-T-022e (review F5): the line's bounding box first (cheap), then the segment itself vs the cell / item box.</summary>
-            private bool OnLine(QuadTreeBoundsXZ bounds)
+        /// <summary>JR-T-022e (review F5): the line's bounding box first (cheap), then the segment itself vs the cell / item box.</summary>
+        private static bool SightOnLine(QuadTreeBoundsXZ bounds, float2 a, float2 b, Bounds2 box)
+        {
+            Bounds3 c = bounds.m_Bounds;
+            const float pad = BuildingOnLine.Pad;
+            return MathUtils.Intersect(c.xz, box)
+                && SightLine.SegmentHitsAabb(a.x, a.y, b.x, b.y, c.min.x - pad, c.max.x + pad, c.min.z - pad, c.max.z + pad);
+        }
+
+        /// <summary>
+        /// JR-T-045 (ruling 4): every blocking vehicle around on the sight line (the moving search tree). Items visited count
+        /// against the car-update's budget (<see cref="MovingItemBudget"/>, shared through <see cref="Items"/>).
+        /// </summary>
+        private unsafe struct MovingSight : IMovingSight
+        {
+            public NativeQuadTree<Entity, QuadTreeBoundsXZ>* Tree;
+            public ComponentLookup<Transform>* Transforms;
+            public ComponentLookup<PrefabRef>* PrefabRefs;
+            public ComponentLookup<ObjectGeometryData>* Geometries;
+            public ComponentLookup<CarData>* Cars;
+            public ComponentLookup<Controller>* Controllers;
+            /// <summary>The car-update's item counter and budget hits (pointers to the JR struct's fields).</summary>
+            public int* Items, BudgetHits;
+
+            public bool Valid => Tree != null && Transforms != null && PrefabRefs != null && Geometries != null && Cars != null && Controllers != null && Items != null;
+
+            public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+                out int occluderIndex, out int occluderVersion)
             {
-                Bounds3 b = bounds.m_Bounds;
-                return MathUtils.Intersect(b.xz, Box)
-                    && SightLine.SegmentHitsAabb(A.x, A.y, B.x, B.y, b.min.x - Pad, b.max.x + Pad, b.min.z - Pad, b.max.z + Pad);
+                occluderIndex = 0; occluderVersion = 0;
+                if (!Valid) return false;
+                if (*Items >= MovingItemBudget) { (*BudgetHits)++; return false; }
+                float2 a = new float2(ax, az), b = new float2(bx, bz);
+                var it = new MovingOnLine
+                {
+                    A = a, B = b, Box = new Bounds2(math.min(a, b), math.max(a, b)),
+                    SelfIndex = selfIndex, SelfVersion = selfVersion, TargetIndex = targetIndex, TargetVersion = targetVersion, AllBlock = allBlock,
+                    Transforms = Transforms, PrefabRefs = PrefabRefs, Geometries = Geometries, Cars = Cars, Controllers = Controllers, Items = Items,
+                };
+                Tree->Iterate(ref it);
+                if (*Items >= MovingItemBudget && !it.Hit) (*BudgetHits)++;
+                occluderIndex = it.OccIndex; occluderVersion = it.OccVersion;
+                return it.Hit;
+            }
+        }
+
+        /// <summary>JR-T-045: the moving search tree walk for one sight line: stops at the first blocking vehicle it crosses.</summary>
+        private unsafe struct MovingOnLine : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>, IUnsafeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
+        {
+            public float2 A, B;
+            public Bounds2 Box;
+            public bool Hit, AllBlock;
+            public int SelfIndex, SelfVersion, TargetIndex, TargetVersion, OccIndex, OccVersion;
+            public ComponentLookup<Transform>* Transforms;
+            public ComponentLookup<PrefabRef>* PrefabRefs;
+            public ComponentLookup<ObjectGeometryData>* Geometries;
+            public ComponentLookup<CarData>* Cars;
+            public ComponentLookup<Controller>* Controllers;
+            public int* Items;
+
+            public bool Intersect(QuadTreeBoundsXZ bounds) => !Hit && *Items < MovingItemBudget && SightOnLine(bounds, A, B, Box);
+
+            public void Iterate(QuadTreeBoundsXZ bounds, Entity item)
+            {
+                if (Hit || *Items >= MovingItemBudget || !SightOnLine(bounds, A, B, Box)) return;
+                (*Items)++;
+                if (!PrefabRefs->TryGetComponent(item, out PrefabRef pr) || !Cars->TryGetComponent(pr.m_Prefab, out CarData cd)) return;   // people, trams, trains: no shadow
+                if (!AllBlock && !RoomScan.BlocksView((int)cd.m_SizeClass)) return;
+                Entity who = Controllers->TryGetComponent(item, out Controller c) && c.m_Controller != Entity.Null ? c.m_Controller : item;
+                if (SightView.SameVehicle(who.Index, who.Version, SelfIndex, SelfVersion) || SightView.SameVehicle(who.Index, who.Version, TargetIndex, TargetVersion)) return;
+                if (!Transforms->TryGetComponent(item, out Transform tr) || !Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
+                float3 f = math.forward(tr.m_Rotation);
+                if (SightLine.SightBlocked(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,
+                    g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z))
+                {
+                    Hit = true; OccIndex = who.Index; OccVersion = who.Version;
+                }
             }
         }
 
         /// <summary>
-        /// JR-T-040: the sight of one look-past room scan with the driver's position known: transforms always (when SetSight ran),
-        /// the building tree too. Without SetSight: nothing (vehicles placed on their lane curve, no building test).
+        /// JR-T-040 / JR-T-045: the sight sources of one view (box scan or give-way) with SetSight; without it: nothing (vehicles
+        /// placed on their lane curve, no building / moving test). <paramref name="world"/> must outlive every use (a local of
+        /// the caller): the moving test writes the car-update's item budget through pointers to this struct's fields.
         /// </summary>
-        private unsafe BuildingSight LookSight(ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries)
+        private unsafe void LookSight(ref SightWorld world)
         {
-            BuildingSight s = default;
-            if (!m_SightLookups) return s;
-            s.Tree = m_SightTree;
-            s.Transforms = m_SightTransforms;
-            s.Buildings = m_SightBuildings;
-            s.PrefabRefs = (ComponentLookup<PrefabRef>*)UnsafeUtility.AddressOf(ref prefabRefs);
-            s.Geometries = (ComponentLookup<ObjectGeometryData>*)UnsafeUtility.AddressOf(ref geometries);
-            return s;
+            world = default;
+            if (!m_SightLookups) return;
+            world.Transforms = m_SightTransforms;
+            world.Buildings.Tree = m_SightTree;
+            world.Buildings.Transforms = m_SightTransforms;
+            world.Buildings.Buildings = m_SightBuildings;
+            world.Buildings.PrefabRefs = m_SightPrefabRefs;
+            world.Buildings.Geometries = m_SightGeometries;
+            world.Moving.Tree = m_SightMovingTree;
+            world.Moving.Transforms = m_SightTransforms;
+            world.Moving.PrefabRefs = m_SightPrefabRefs;
+            world.Moving.Geometries = m_SightGeometries;
+            world.Moving.Cars = m_SightCars;
+            world.Moving.Controllers = m_SightControllers;
+            world.Moving.Items = (int*)UnsafeUtility.AddressOf(ref m_SightItems);
+            world.Moving.BudgetHits = (int*)UnsafeUtility.AddressOf(ref m_SightBudgetHits);
+        }
+
+        /// <summary>
+        /// JR-T-045 (owner ruling 23 Nov 2026): the eye = the front tip of <paramref name="self"/>'s own footprint (Transform +
+        /// ObjectGeometryData bounds, Core VehicleBox.Front). False = not known (no SetSight, no Transform or geometry).
+        /// </summary>
+        private unsafe bool FrontTipEye(Entity self, out float2 eye)
+        {
+            eye = default;
+            if (!m_SightLookups || !m_SightTransforms->TryGetComponent(self, out Transform tr) || !m_SightPrefabRefs->TryGetComponent(self, out PrefabRef pr)
+                || !m_SightGeometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return false;
+            float3 f = math.forward(tr.m_Rotation);
+            VehicleBox own = VehicleBox.At(tr.m_Position.x, tr.m_Position.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
+            if (!SightView.FrontTip(own, out float x, out float z)) return false;
+            eye = new float2(x, z);
+            return true;
+        }
+
+        /// <summary>A vehicle's footprint at its Transform (the sight lookups); default = not known.</summary>
+        private unsafe VehicleBox TransformBox(Entity e)
+        {
+            if (!m_SightLookups || !m_SightTransforms->TryGetComponent(e, out Transform tr) || !m_SightPrefabRefs->TryGetComponent(e, out PrefabRef pr)
+                || !m_SightGeometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return default;
+            float3 f = math.forward(tr.m_Rotation);
+            return VehicleBox.At(tr.m_Position.x, tr.m_Position.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
         }
     }
 }
