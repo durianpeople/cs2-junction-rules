@@ -587,6 +587,60 @@ namespace JunctionRules.Core
             return w;
         }
 
+        /// <summary>
+        /// JR-T-051c (Technical, within main's 23 Nov ruling): the widening (<see cref="Widened"/>) is for WHERE PEOPLE STAND (places,
+        /// standing counters, room); give-way is judged on the game's own (unwidened) car span. The next car span ahead of p
+        /// (<paramref name="game"/>, metres) decides "never trap": a person past its near edge (incl. the edge tolerance) is never held,
+        /// a person in the widened strip but not yet on it is still judged like one before the access. Returns that game span's index
+        /// (-1 = none ahead or already on it). Out: [lo, hi] = the span the person is held / judged at: the widened span over the car
+        /// span while the person is still before it (they stop off the drive), else the car span itself (held at its edge inside the
+        /// strip); [wlo, whi] = the widened span over the car span (room past the access, own-side places); beforeWide = the person is
+        /// still before the widened span ([lo, hi] = [wlo, whi]).
+        /// </summary>
+        public static int GiveWaySpan(float p, bool forward, in Spans game, in Spans wide, out float lo, out float hi, out float wlo, out float whi, out bool beforeWide)
+        {
+            lo = hi = wlo = whi = 0f;
+            beforeWide = false;
+            int j = game.NextAhead(p, forward, EdgeTolerance);
+            if (j < 0) return -1;
+            float glo = game.Lo(j), ghi = game.Hi(j);
+            if (!BeforeAccess(p, glo, ghi, forward)) return -1;
+            wlo = glo; whi = ghi;
+            for (int k = 0; k < wide.Count; k++)
+            {
+                if (wide.Lo(k) > glo || wide.Hi(k) < ghi) continue;
+                wlo = wide.Lo(k); whi = wide.Hi(k);
+                break;
+            }
+            beforeWide = BeforeAccess(p, wlo, whi, forward);
+            if (beforeWide) { lo = wlo; hi = whi; }
+            else { lo = glo; hi = ghi; }
+            return j;
+        }
+
+        /// <summary>
+        /// JR-T-051c: a moving car on the access's own car span (m along the car lane: its front past the overlap start, its rear
+        /// not past the overlap end). The game's clamp (CheckOverlapLane) stops a person at the car span's edge for it, which is
+        /// inside the widened strip; a person still before the widened span is held at the widened edge for it instead (B2
+        /// give-way). A standing car is left to the people pass (as <see cref="CarBlocks"/>).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CarOnSpan(float front, float rear, float start, float end, float speed) =>
+            (speed >= StandingSpeed || speed <= -StandingSpeed) && front >= start && rear <= end;
+
+        /// <summary>
+        /// JR-T-051c: the queue flip (closedSide of <see cref="OffAccessPlace"/>) applies only to a waiter the game queues ON the car
+        /// span (<paramref name="game"/>, m). One queued in the widened strip off the car span (people now stop at the car span's
+        /// edge inside the strip) leaves by the side nearer to them: flipping them across the car span fought the own-side place
+        /// (F5) and swapped their side every update. Returns the side to close (-1 / +1, 0 = none).
+        /// </summary>
+        public static int ClosedSide(bool queued, float target, float person, float queueAhead, in Spans wide, in Spans game, float laneLength)
+        {
+            if (!queued || !IsPlace(target, wide, laneLength, SpotMargin)) return 0;
+            if (NearAccess(person, game, 0f) < 0) return 0;
+            return queueAhead > person ? 1 : -1;
+        }
+
         /// <summary>JR-T-051b: per access span (index as <see cref="Spans"/>), half its car lane's width in metres (the widest lane over it).</summary>
         public struct HalfWidths
         {

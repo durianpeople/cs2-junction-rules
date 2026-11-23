@@ -198,6 +198,46 @@ namespace JunctionRules.Tests
                 Check(rm.Count == 2 && rm.Lo(1) == 5f && rm.Hi(1) == 6f, "spans: remove moves the later ones down");
             }
 
+            // JR-T-051c: give-way judged on the game's car span; the widened span is where people stand
+            {
+                var g = default(AccessClear.Spans); g.Add(10f, 12.7f);
+                var hw = default(AccessClear.HalfWidths); hw.Max(0, 1.5f);
+                var w = AccessClear.Widened(g, hw, 1f, 40f);   // 8.5 .. 14.2
+                float gLo, gHi, wlo, whi; bool bw;
+                int j = AccessClear.GiveWaySpan(5f, true, g, w, out gLo, out gHi, out wlo, out whi, out bw);
+                Check(j == 0 && bw && gLo == 8.5f && gHi == 14.2f && wlo == 8.5f && whi == 14.2f, "give-way: before the widened span: held at its edge, judged across it");
+                j = AccessClear.GiveWaySpan(9.2f, true, g, w, out gLo, out gHi, out wlo, out whi, out bw);
+                Check(j == 0 && !bw && gLo == 10f && gHi == 12.7f && wlo == 8.5f && whi == 14.2f, "give-way: in the widened strip, not yet on the car span: still judged, held at the car span's edge");
+                j = AccessClear.GiveWaySpan(10.2f, true, g, w, out gLo, out gHi, out _, out _, out _);
+                Check(j == 0 && gLo == 10f, "give-way: within the edge tolerance of the car span: still held at its edge");
+                Check(AccessClear.GiveWaySpan(11f, true, g, w, out _, out _, out _, out _, out _) < 0 && AccessClear.GiveWaySpan(13.5f, true, g, w, out _, out _, out _, out _, out _) < 0,
+                    "give-way: never trap: on the car span or past it (in the far strip) = not held");
+                j = AccessClear.GiveWaySpan(13.5f, false, g, w, out gLo, out gHi, out _, out _, out bw);
+                Check(j == 0 && !bw && gLo == 10f && gHi == 12.7f, "give-way: walking back from the far strip: held at the car span's far edge");
+                Check(AccessClear.GiveWaySpan(15f, false, g, w, out gLo, out gHi, out _, out _, out bw) == 0 && bw && gHi == 14.2f, "give-way: walking back from past the widened span: held at its edge");
+                // two drives merged by the widening: judged per car span, held at the merged span's edge while before it
+                var g2 = default(AccessClear.Spans); g2.Add(10f, 12.7f); g2.Add(15.2f, 17.9f);
+                var h2 = default(AccessClear.HalfWidths); h2.Max(0, 1.5f); h2.Max(1, 1.5f);
+                var w2 = AccessClear.Widened(g2, h2, 1f, 40f);
+                j = AccessClear.GiveWaySpan(5f, true, g2, w2, out gLo, out gHi, out wlo, out whi, out bw);
+                Check(w2.Count == 1 && j == 0 && bw && gLo == 8.5f && gHi == 19.4f, "give-way: merged drives, before them: the first car span, held at the merged edge");
+                j = AccessClear.GiveWaySpan(14f, true, g2, w2, out gLo, out gHi, out _, out _, out bw);
+                Check(j == 1 && !bw && gLo == 15.2f && gHi == 17.9f, "give-way: between merged drives: the next car span, held at its own edge");
+                // width unread: widened = game span, same as before the widening
+                j = AccessClear.GiveWaySpan(5f, true, g, g, out gLo, out gHi, out _, out _, out bw);
+                Check(j == 0 && bw && gLo == 10f && gHi == 12.7f, "give-way: no widening: the game's span");
+                // a car on the span (front past the overlap start, rear not past its end, moving)
+                Check(AccessClear.CarOnSpan(5f, 0.5f, 4f, 6f, 3f) && AccessClear.CarOnSpan(7f, 2.5f, 4f, 6f, -2f) && !AccessClear.CarOnSpan(3.9f, -0.6f, 4f, 6f, 3f)
+                    && !AccessClear.CarOnSpan(11f, 6.5f, 4f, 6f, 3f) && !AccessClear.CarOnSpan(5f, 0.5f, 4f, 6f, 0.05f),
+                    "car on the span: moving with its body over the overlap (not before it, not past it, not standing)");
+                // the queue flip only on the car span
+                Check(AccessClear.ClosedSide(true, 7f, 11f, 10.5f, w, g, 40f) == -1 && AccessClear.ClosedSide(true, 15f, 11f, 11.5f, w, g, 40f) == 1,
+                    "flip: queued on the car span after a move: that side closed");
+                Check(AccessClear.ClosedSide(true, 7f, 9.2f, 8.9f, w, g, 40f) == 0, "flip: queued in the widened strip: no flip (the nearer side)");
+                Check(AccessClear.ClosedSide(false, 7f, 11f, 10.5f, w, g, 40f) == 0 && AccessClear.ClosedSide(true, 11f, 11f, 10.5f, w, g, 40f) == 0,
+                    "flip: not queued, or target still on the drive: none");
+            }
+
             // JR-T-051 (owner ruling 23 Nov): only a waiter whose spot lies on an access (incl. the margin) moves, to the nearest
             // free place just off it, either side, same lane; nobody else
             {
@@ -312,13 +352,39 @@ namespace JunctionRules.Tests
         // (983.5, 753.7) in the SUV's way (B1 floor, jr_access_person_in_way). The live overlap bounds could not be read (no
         // lane reader in the bridge; the game closed during the job): ESTIMATE = the turning SUV's sweep over the 3.5 m pavement
         // plus lane widths, 7 m, with the stop point 0.5 m inside its west end (the child, at the stop, was in the car's way).
+        // FbLo / FbHi: the old 7 m estimate, kept as the core checks' fixture span and as the scenes' "7 m" geometry (JR-T-051c).
         private const float FbLane = 40f, FbLo = 19.5f, FbHi = 26.5f, FbStop = 20.0f, FbChild = 20.1f;
-        private const float FbWayA = 19.9f, FbWayB = 26.1f;   // the SUV's range on the pavement (PersonInWay range)
         /// <summary>JR-T-051b: half the drive's car lane width ("Invisible Car Twoway Lane 3", NetLaneData.m_Width 3 m, live check 23 Nov).</summary>
         private const float FbHalf = 1.5f;
-        /// <summary>Stops placed relative to B2's widened span (JR-T-051b): 1 m past its east edge (was 27.5 m = 1 m past the game's
-        /// span), and 1.4 m past its east margin (was 28.5 m).</summary>
-        private const float FbPast = FbHi + FbHalf + 1f, FbBeside = FbHi + FbHalf + AccessClear.SpotMargin + 1.4f;
+
+        /// <summary>
+        /// The drive's car span on the Fernbrook pavement (the game's LaneOverlap range, m) as the model's geometry. The SUV's own
+        /// range (B1 PersonInWay) = the span less 0.4 m per side (the car body inside the overlap tube, as the 7 m estimate had).
+        /// </summary>
+        internal sealed class FbGeo
+        {
+            public readonly string Name;
+            public readonly float Lo, Hi;
+            public FbGeo(string name, float lo, float hi) { Name = name; Lo = lo; Hi = hi; }
+            public float WayA => Lo + 0.4f;
+            public float WayB => Hi - 0.4f;
+            /// <summary>Stop 1 m / 2 m past the game span's east edge (the 7 m geometry's 27.5 / 28.5 m).</summary>
+            public float PastGame => Hi + 1f;
+            public float BesideGame => Hi + 2f;
+            /// <summary>Stops placed relative to B2's widened span (JR-T-051b): 1 m past its east edge, 1.4 m past its east margin.</summary>
+            public float Past => Hi + FbHalf + 1f;
+            public float Beside => Hi + FbHalf + AccessClear.SpotMargin + 1.4f;
+        }
+
+        /// <summary>The old estimate: the turning SUV's sweep, 7 m, stop point 0.5 m inside its west end (JR-T-051 / 051b numbers).</summary>
+        internal static readonly FbGeo Fb7m = new FbGeo("7 m estimate", FbLo, FbHi);
+        /// <summary>
+        /// JR-T-051c: the live geometry (JR-T-051_width_check.md, JR-T-051_span_model.py): a 3 m access lane over the 2 m pavement
+        /// makes a ~2.7 m game span (+-1.36 m about the drive centre), the stop point 0.66 m from the drive centre; widened by
+        /// half the lane (1.5 m per side) = ~5.7 m.
+        /// </summary>
+        internal static readonly FbGeo FbLive = new FbGeo("live 2.7 m", FbStop + 0.66f - 1.36f, FbStop + 0.66f + 1.36f);
+        private static readonly float FbPast = FbLive.Past, FbBeside = FbLive.Beside;
 
         internal enum B2Policy { Off, V150, B2 }
 
@@ -367,19 +433,20 @@ namespace JunctionRules.Tests
             }
         }
 
-        private static AccessClear.Spans FbSpans()
+        private static AccessClear.Spans FbSpans(FbGeo geo = null)
         {
             var sp = default(AccessClear.Spans);
-            sp.Add(FbLo, FbHi);
+            if (geo == null) sp.Add(FbLo, FbHi);
+            else sp.Add(geo.Lo, geo.Hi);
             return sp;
         }
 
         /// <summary>The Fernbrook drive span as B2 reads it (JR-T-051b: widened by <paramref name="half"/> per side, Core Widened).</summary>
-        private static AccessClear.Spans FbWide(float half = FbHalf)
+        private static AccessClear.Spans FbWide(float half = FbHalf, FbGeo geo = null)
         {
             var hw = default(AccessClear.HalfWidths);
             hw.Max(0, half);
-            return AccessClear.Widened(FbSpans(), hw, 1f, FbLane);
+            return AccessClear.Widened(FbSpans(geo ?? FbLive), hw, 1f, FbLane);
         }
 
         /// <summary>
@@ -396,8 +463,12 @@ namespace JunctionRules.Tests
         /// drive = false: the same pavement with no access at all (no drive, no car).
         /// widen = JR-T-051b: B2 reads the drive span widened by this per side (half the car lane width; 0 = the game's span, 1.6.1 before
         /// the widening). The game's own clamp, the car and the "standing on the drive" counts keep the game's span.
-        internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf)
+        /// geo = the drive's game span (default the live 2.7 m, JR-T-051c); gateOnWide = the 21889af give-way gate (judged on the
+        /// widened span; comparison only).
+        internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf, FbGeo geo = null, bool gateOnWide = false)
         {
+            geo ??= FbLive;
+            float gLo = geo.Lo, gHi = geo.Hi, wayA = geo.WayA, wayB = geo.WayB;   // the game's car span, the SUV's range
             var rng = new Random(seed);
             var people = new List<B2Person>();
             var res = default(B2Result);
@@ -406,8 +477,8 @@ namespace JunctionRules.Tests
             float carX = 0f, carV = 0f, carStood = 0f;
             bool car = false;
             const float carLen = 4.5f, pave = 3.5f;
-            AccessClear.Spans spans = drive ? FbWide(widen) : default;
-            float wLo = drive ? spans.Lo(0) : FbLo, wHi = drive ? spans.Hi(0) : FbHi;   // B2's span (widened)
+            AccessClear.Spans spans = drive ? FbWide(widen, geo) : default, game = drive ? FbSpans(geo) : default;
+            float wLo = drive ? spans.Lo(0) : gLo, wHi = drive ? spans.Hi(0) : gHi;   // B2's span (widened)
             float gap = AccessClear.PlaceGap(B2Reach), R = B2Reach;
             var all = new List<B2Person>();
             for (int c = 0; c < crowd; c++)
@@ -497,7 +568,10 @@ namespace JunctionRules.Tests
                         if (AccessClear.NearAccess(spot, spans, AccessClear.SpotMargin) >= 0)
                         {
                             BuildOcc(p);
-                            int closed = queuedNow && AccessClear.IsPlace(p.Spot, spans, FbLane, AccessClear.SpotMargin) ? (p.QueueAhead > p.Pos ? 1 : -1) : 0;
+                            // JR-T-051c: the flip only for one queued on the car span (gateOnWide: the 21889af flip, comparison only)
+                            int closed = gateOnWide
+                                ? (queuedNow && AccessClear.IsPlace(p.Spot, spans, FbLane, AccessClear.SpotMargin) ? (p.QueueAhead > p.Pos ? 1 : -1) : 0)
+                                : AccessClear.ClosedSide(queuedNow, p.Spot, p.Pos, p.QueueAhead, spans, game, FbLane);
                             if (AccessClear.OffAccessPlace(spot, p.Pos, spans, FbLane, AccessClear.SpotMargin, closed, ref occ, out float place, out bool free))
                             {
                                 if (!free && !p.NoPlaceCounted) { p.NoPlaceCounted = true; res.NoPlace++; }   // F6: once per person
@@ -559,8 +633,8 @@ namespace JunctionRules.Tests
                         }
                     }
                     p.QueuedBehind = queued;
-                    float edge = forward ? FbLo : FbHi, wEdge = forward ? wLo : wHi;
-                    bool before0 = AccessClear.BeforeAccess(p.Pos, FbLo, FbHi, forward), beforeW = AccessClear.BeforeAccess(p.Pos, wLo, wHi, forward);
+                    float edge = forward ? gLo : gHi;
+                    bool before0 = AccessClear.BeforeAccess(p.Pos, gLo, gHi, forward);
                     bool entering = before0 && (forward ? next > edge : next < edge);
                     // stock: the game's clamp at the drive edge while a car covers it; JR people pass after 2 s of a standing car on it
                     uint key = AccessClear.EdgeKey(0, 0, 0, forward);
@@ -575,12 +649,24 @@ namespace JunctionRules.Tests
                         else { next = edge; p.HeldFor += B2Dt; res.PersonWait += B2Dt; p.StockHeld = true; }
                     }
                     else { p.HeldFor = 0f; p.StockHeld = false; }
-                    // B2: give way / room, only before the near edge with the target past it
-                    if (pol == B2Policy.B2 && drive && beforeW && AccessClear.TargetPast(next + dir * 1f, wLo, wHi, forward) && !p.StockHeld)
+                    // B2: give way / room, only before the near edge with the target past it. JR-T-051c: judged on the game's car span
+                    // (never trap = nobody on it is held); in the widened strip but not yet on it = judged like before it; [jLo, jHi] =
+                    // where they are held (the widened span while still before it, else the car span), [rLo, rHi] = widened (room)
+                    float jLo = 0f, jHi = 0f, rLo = 0f, rHi = 0f;
+                    bool beforeW = false;
+                    int gj = drive ? AccessClear.GiveWaySpan(p.Pos, forward, game, spans, out jLo, out jHi, out rLo, out rHi, out beforeW) : -1;
+                    // gateOnWide = the 21889af gate (comparison only): judged on the widened span, nobody inside it judged
+                    if (gateOnWide && drive) { gj = AccessClear.BeforeAccess(p.Pos, wLo, wHi, forward) ? 0 : -1; jLo = rLo = wLo; jHi = rHi = wHi; beforeW = false; }
+                    float wEdge = forward ? jLo : jHi;
+                    if (pol == B2Policy.B2 && gj >= 0 && AccessClear.TargetPast(next + dir * 1f, jLo, jHi, forward) && !p.StockHeld)
                     {
-                        float clear = AccessClear.ClearTime(p.Pos, wLo, wHi, forward, B2Walk);
+                        float clear = AccessClear.ClearTime(p.Pos, jLo, jHi, forward, B2Walk);
                         bool busy = car && !carOn && carX < 0f && AccessClear.CarBlocks(-carX, carV, carV * carV / 10f, clear);
-                        bool room = !p.Waiter && AccessClear.RoomShort(forward, wLo, wHi, false, 0f, aheadStanding, ahead, B2Radius);
+                        // JR-T-051c: still before the widened span: a moving car on the drive holds them at the widened edge (the game's
+                        // clamp would stop them at the car span's edge, inside the strip); the car's front past the pavement start,
+                        // its rear not past the pavement end (Core CarOnSpan, the car lane in m from the pavement's near side)
+                        if (beforeW && car && AccessClear.CarOnSpan(carX, carX - carLen, 0f, pave, carV)) busy = true;
+                        bool room = !p.Waiter && AccessClear.RoomShort(forward, rLo, rHi, false, 0f, aheadStanding, ahead, B2Radius);
                         bool fresh = AccessClear.Fresh(p.HasSt, p.St, frame);
                         bool hold = AccessClear.Step(ref p.St, fresh, key, busy, room, frame, !p.Waiter, out var ev);
                         p.HasSt = true;
@@ -594,7 +680,8 @@ namespace JunctionRules.Tests
                         if (hold && p.Waiter) GiveUp(p, forward);   // F5: still kept at the edge this step, never onto the drive
                         if (hold)
                         {
-                            if (AccessClear.On(p.Pos, wLo + AccessClear.EdgeTolerance, wHi - AccessClear.EdgeTolerance)) res.TrappedHolds++;
+                            // never trap (JR-T-051c): a B2 hold on a person already on the game's car span
+                            if (AccessClear.On(p.Pos, gLo + AccessClear.EdgeTolerance, gHi - AccessClear.EdgeTolerance)) res.TrappedHolds++;
                             if (forward ? next > wEdge : next < wEdge) next = forward ? Math.Max(p.Pos, Math.Min(next, wEdge)) : Math.Min(p.Pos, Math.Max(next, wEdge));
                             // longest hold = the person's TOTAL B2 hold at this access edge (all holds of the episode, F2)
                             if (p.HoldKey != key) { p.HoldKey = key; p.HoldRun = 0f; }
@@ -617,11 +704,11 @@ namespace JunctionRules.Tests
                 foreach (var p in people)
                 {
                     // in the SUV's way (walking or standing): the drive is not free
-                    if (AccessCrossing.PersonInWay(p.Pos / FbLane, FbWayA / FbLane, FbWayB / FbLane, FbLane)) anyOnDrive++;
+                    if (AccessCrossing.PersonInWay(p.Pos / FbLane, wayA / FbLane, wayB / FbLane, FbLane)) anyOnDrive++;
                     if (drive && p.Standing && !p.StockHeld && AccessClear.On(p.Pos, wLo + AccessClear.EdgeTolerance, wHi - AccessClear.EdgeTolerance)) res.StandWide++;
-                    if (!AccessClear.On(p.Pos, FbLo, FbHi) || !p.Standing) continue;
+                    if (!AccessClear.On(p.Pos, gLo, gHi) || !p.Standing) continue;
                     onDrive++;
-                    if (AccessClear.On(p.Pos, FbLo + AccessClear.EdgeTolerance, FbHi - AccessClear.EdgeTolerance)) { inner++; if (fam.Contains(p) && t > 5f) res.FamilyStandInner++; }
+                    if (AccessClear.On(p.Pos, gLo + AccessClear.EdgeTolerance, gHi - AccessClear.EdgeTolerance)) { inner++; if (fam.Contains(p) && t > 5f) res.FamilyStandInner++; }
                 }
                 res.StandSteps += onDrive;
                 res.StandInner += inner;
@@ -641,8 +728,8 @@ namespace JunctionRules.Tests
                 {
                     foreach (var p in people)
                     {
-                        bool inWay = AccessCrossing.PersonInWay(p.Pos / FbLane, FbWayA / FbLane, FbWayB / FbLane, FbLane);
-                        bool beside = AccessClear.On(p.Pos, FbLo - 0.5f, FbHi + 0.5f);
+                        bool inWay = AccessCrossing.PersonInWay(p.Pos / FbLane, wayA / FbLane, wayB / FbLane, FbLane);
+                        bool beside = AccessClear.On(p.Pos, gLo - 0.5f, gHi + 0.5f);
                         if (!inWay && !beside) continue;
                         if (-carX > 25f) continue;
                         float vStop = carX < -0.5f ? (float)Math.Sqrt(2f * 5f * Math.Max(0f, -0.5f - carX)) : 0f;
@@ -717,7 +804,8 @@ namespace JunctionRules.Tests
                     float at = FbStop + (k % 2 == 0 ? 1 : -1) * 0.4f * (k / 2) + 0.1f;
                     bool on = AccessClear.NearAccess(at, sp, AccessClear.SpotMargin) >= 0;
                     if (on) onDrive++;
-                    if (on ? b0.Moved[k] && AccessClear.IsPlace(b0.Final[k], sp, FbLane, AccessClear.SpotMargin) : !b0.Moved[k] && b0.Final[k] == o0.Final[k]) ok++;
+                    // at their place within the model's arrival tolerance (0.05 m: a waiter stands once that close to the target)
+                    if (on ? b0.Moved[k] && AccessClear.IsPlace(b0.Final[k], sp, FbLane, AccessClear.SpotMargin - 0.05f) : !b0.Moved[k] && b0.Final[k] == o0.Final[k]) ok++;
                 }
                 Check(ok == 12 && onDrive >= 8 && onDrive <= 12 && b0.SpotsMoved <= 2 * onDrive && b0.NoPlace == 0 && b0.CapHits == 0,
                     $"JR-T-051 crowd: the {onDrive} on the drive move off it, the {12 - onDrive} beside it keep their stock spots exactly (moves {b0.SpotsMoved}, ok {ok}/12, no place {b0.NoPlace})");
@@ -769,9 +857,15 @@ namespace JunctionRules.Tests
             // 1c. fix 3 (F5): waiters whose place lies across a busy drive (stop east of it, arrivals from the west, cars one after
             //     another) give up crossing after 20 s at the edge and wait on their own side; never onto the drive
             B2Result busy = default;
-            // JR-T-051b: the F5 mechanism is checked on the game's span (widen 0, stop 27.5 m): with the widened span the waiters in this
-            // scene are no longer kept at the edge for 20 s (longest waiter hold ~6 s, 0 own-side places; AccessClearWidenTests)
-            for (int sd = 0; sd < 5; sd++) busy = B2Sum(busy, B2Run(1300 + sd, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, 27.5f, true, widen: 0f));
+            // JR-T-051b/c: the F5 mechanism is checked on the game's span of the 7 m geometry (widen 0, stop 1 m past it): with the live
+            // 2.7 m span (5.7 m widened) no waiter in this scene is kept at an edge for 20 s, so F5 never fires there (longest waiter
+            // hold printed below; AccessClearWidenTests: 0 own-side places in every live scene)
+            for (int sd = 0; sd < 5; sd++) busy = B2Sum(busy, B2Run(1300 + sd, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, Fb7m.PastGame, true, widen: 0f, geo: Fb7m));
+            B2Result busyLive = default;
+            for (int sd = 0; sd < 5; sd++) busyLive = B2Sum(busyLive, B2Run(1300 + sd, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, FbLive.PastGame, true));
+            Console.WriteLine($"  busy drive, live geometry widened: longest waiter hold {busyLive.MaxHoldWaiter:0.0} s, own-side places {busyLive.OwnSide}");
+            Check(busyLive.OwnSide == 0 && busyLive.MaxHoldWaiter < AccessClear.WaiterEdgeSeconds && busyLive.CarHeldSteps == 0 && busyLive.StandInner == 0,
+                $"F5 live: no waiter kept at an edge for {AccessClear.WaiterEdgeSeconds} s with the widened live span ({busyLive.MaxHoldWaiter:0.0} s), no car held, nobody on the drive");
             Console.WriteLine($"  busy drive, stop across it (5 x 600 s): B2 [{busy}]");
             Check(busy.OwnSide > 0 && busy.StandInner == 0 && busy.TrappedHolds == 0 && busy.PushedInWay == 0,
                 $"F5: waiters held at the edge get own-side places ({busy.OwnSide}); nobody stands on the drive, never trapped");
@@ -785,7 +879,7 @@ namespace JunctionRules.Tests
                 ot = B2Sum(ot, B2Run(500 + sd, B2Policy.Off, 1800f, 12f, 5f, 25f, 120f, 0));
                 vt = B2Sum(vt, B2Run(500 + sd, B2Policy.V150, 1800f, 12f, 5f, 25f, 120f, 0));
                 bt = B2Sum(bt, B2Run(500 + sd, B2Policy.B2, 1800f, 12f, 5f, 25f, 120f, 0));
-                bt0 = B2Sum(bt0, B2Run(500 + sd, B2Policy.B2, 1800f, 12f, 5f, 25f, 120f, 0, widen: 0f));
+                bt0 = B2Sum(bt0, B2Run(500 + sd, B2Policy.B2, 1800f, 12f, 5f, 25f, 120f, 0, widen: 0f, gateOnWide: true));
             }
             Console.WriteLine($"  Fernbrook random ({seeds} x 1800 s): off [{ot}]");
             Console.WriteLine($"                                    1.5.0 [{vt}]");
@@ -797,32 +891,31 @@ namespace JunctionRules.Tests
             Check(bt.TrappedHolds == 0, "never trap: no B2 hold on a person already on the drive");
             // JR-T-051: compared as the share of all waiters who boarded (the car timings draw from the arrivals' random stream, so
             // each policy sees a slightly different number of waiters: 1.5.0 {vt.Boarded + vt.LeftWaiting}, B2 {bt.Boarded + bt.LeftWaiting})
-            // JR-T-051b: checked on the game's span (B2 logic); the widened span puts waiters 1.5 m further from a stop on the drive, and
-            // the scene's bus takes only waiters within 15 m (a model reach, not the game's): printed, open point in the digest
+            // JR-T-051c: checked on the real (widened) build at the live drive width again (JR-T-051b had moved it to the game span)
             double shareV = vt.Boarded / (double)(vt.Boarded + vt.LeftWaiting), shareB = bt0.Boarded / (double)(bt0.Boarded + bt0.LeftWaiting), shareW = bt.Boarded / (double)(bt.Boarded + bt.LeftWaiting);
-            Console.WriteLine($"  boarding share: 1.5.0 {shareV:P2}, B2 game span {shareB:P2}, B2 widened {shareW:P2}");
-            Check(shareB >= shareV * 0.995, $"B2: boarding share not worse than 1.5.0 ({shareB:P2} of {bt0.Boarded + bt0.LeftWaiting} vs {shareV:P2} of {vt.Boarded + vt.LeftWaiting})");
+            Console.WriteLine($"  boarding share: 1.5.0 {shareV:P2}, B2 game span (c4e7000) {shareB:P2}, B2 widened {shareW:P2}");
+            Check(shareW >= shareV * 0.995, $"B2: boarding share not worse than 1.5.0 ({shareW:P2} of {bt.Boarded + bt.LeftWaiting} vs {shareV:P2} of {vt.Boarded + vt.LeftWaiting})");
+            Check(bt.CarHeldSteps == 0, $"JR-T-051c random: no car-step held by a person ({bt.CarHeldSteps})");
             Check(bt.MaxHold <= AccessClear.MaxWaitSeconds + 0.3f, $"F2 random: total hold per person walking through within the give-way cap ({bt.MaxHold:0.0} s)");
             Check(bt.StopGo == 0, "hysteresis: no hold restarted within the commit time");
             Check(bt.GiveWayHolds > 0, "give-way holds occur in the scene");
 
             // 3. queue: the stop point just past the drive (1 m past B2's widened span, FbPast), arrivals from the west only (the stock queue grows back onto the drive)
-            B2Result vr = default, br = default, br0 = default;
+            B2Result vr = default, br = default;
             for (int sd = 0; sd < 10; sd++)
             {
                 vr = B2Sum(vr, B2Run(900 + sd, B2Policy.V150, 1800f, 15f, 1e9f, 25f, 90f, 0, FbPast, true));
                 br = B2Sum(br, B2Run(900 + sd, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, FbPast, true));
-                br0 = B2Sum(br0, B2Run(900 + sd, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, 27.5f, true, widen: 0f));
             }
             Console.WriteLine($"  queue past the drive (10 x 1800 s): 1.5.0 [{vr}]");
             Console.WriteLine($"                                      B2 [{br}]");
             Check(br.StandInner == 0 && br.StandSteps * 10 < vr.StandSteps, "B2 queue: nobody stands on the drive past the edge tolerance, all standing cut by > 90% (the queue skips the drive)");
             Check(br.CarHeldSteps * 2 < vr.CarHeldSteps && br.Cars >= vr.Cars, "B2 queue: car-steps held by a person more than halved, cars not fewer");
-            Check(br.PushedInWay == 0 && br.TrappedHolds == 0 && br.Boarded + br.LeftWaiting >= vr.Boarded,
-                $"B2 queue (widened): safety floor, never trap, nobody lost ({br.Boarded} + {br.LeftWaiting} still waiting at the end vs {vr.Boarded} + {vr.LeftWaiting})");
-            // JR-T-051b: boarding checked on the game's span (see the random scene); widened printed above
-            Check(br0.Boarded * 100 >= vr.Boarded * 99 && br0.Boarded + br0.LeftWaiting >= vr.Boarded,
-                $"B2 queue (game span): boarding not worse ({br0.Boarded} + {br0.LeftWaiting} vs {vr.Boarded} + {vr.LeftWaiting})");
+            Check(br.PushedInWay == 0 && br.TrappedHolds == 0 && br.CarHeldSteps == 0,
+                $"B2 queue (widened): safety floor, never trap, no car-step held by a person ({br.CarHeldSteps})");
+            // JR-T-051c: boarding checked on the real (widened) build at the live drive width again
+            Check(br.Boarded * 100 >= vr.Boarded * 99 && br.Boarded + br.LeftWaiting >= vr.Boarded,
+                $"B2 queue (widened): boarding not worse ({br.Boarded} + {br.LeftWaiting} vs {vr.Boarded} + {vr.LeftWaiting})");
         }
 
         /// <summary>
@@ -832,30 +925,40 @@ namespace JunctionRules.Tests
         /// </summary>
         private static void AccessClearWidenTests()
         {
-            B2Result Sum(int n, Func<int, float, B2Result> run, float w) { B2Result r = default; for (int k = 0; k < n; k++) r = B2Sum(r, run(k, w)); return r; }
-            string Row(B2Result r) => $"moved {r.SpotsMoved} (+{r.OwnSide} own-side) | cap {r.CapHits} | no place {r.NoPlace} | on drive {r.StandSteps} ({r.StandInner}) | B2-placed on widened {r.StandWide} | car-steps held {r.CarHeldSteps} | cars {r.Cars} | give-way {r.GiveWayHolds} | wait {r.PersonWait:0} s | boarded {r.Boarded} (+{r.LeftWaiting})";
-            var scenes = new (string Name, int N, Func<int, float, B2Result> Run)[]
+            B2Result Sum(int n, Func<int, float, FbGeo, bool, B2Result> run, float w, FbGeo g, bool gate) { B2Result r = default; for (int k = 0; k < n; k++) r = B2Sum(r, run(k, w, g, gate)); return r; }
+            string Row(B2Result r) => $"moved {r.SpotsMoved} (+{r.OwnSide} own-side) | cap {r.CapHits} | no place {r.NoPlace} | on drive {r.StandSteps} ({r.StandInner}) | B2-placed on widened {r.StandWide} | car-steps held {r.CarHeldSteps} | into in-way {r.PushedInWay} | held inside {r.TrappedHolds} | cars {r.Cars} | give-way {r.GiveWayHolds} | wait {r.PersonWait:0} s | boarded {r.Boarded} (+{r.LeftWaiting})";
+            // stops relative to the geometry: PastGame / BesideGame = the 7 m geometry's 27.5 / 28.5 m; Past / Beside = off the widened span
+            var scenes = new (string Name, int N, Func<int, float, FbGeo, bool, B2Result> Run)[]
             {
-                ("crowd 12 over the drive", 1, (k, w) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 12, widen: w)),
-                ("family of 3 alone", 1, (k, w) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 0, family: 3, widen: w)),
-                ("family in crowd", 1, (k, w) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 12, family: 3, widen: w)),
-                ("busy drive 5x600 s, stop 27.5", 5, (k, w) => B2Run(1300 + k, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, 27.5f, true, widen: w)),
-                ("busy drive 5x600 s, stop FbPast", 5, (k, w) => B2Run(1300 + k, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, FbPast, true, widen: w)),
-                ("random 30x1800 s", 30, (k, w) => B2Run(500 + k, B2Policy.B2, 1800f, 12f, 5f, 25f, 120f, 0, widen: w)),
-                ("queue 10x1800 s, stop 27.5", 10, (k, w) => B2Run(900 + k, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, 27.5f, true, widen: w)),
-                ("queue 10x1800 s, stop FbPast", 10, (k, w) => B2Run(900 + k, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, FbPast, true, widen: w)),
-                ("crowd beside, stop 28.5", 1, (k, w) => B2Run(11, B2Policy.B2, 120f, 1e9f, 1e9f, 1e9f, 1e9f, 12, 28.5f, widen: w)),
-                ("crowd beside, stop FbBeside", 1, (k, w) => B2Run(11, B2Policy.B2, 120f, 1e9f, 1e9f, 1e9f, 1e9f, 12, FbBeside, widen: w)),
+                ("crowd 12 over the drive", 1, (k, w, g, x) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 12, widen: w, geo: g, gateOnWide: x)),
+                ("family of 3 alone", 1, (k, w, g, x) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 0, family: 3, widen: w, geo: g, gateOnWide: x)),
+                ("family in crowd", 1, (k, w, g, x) => B2Run(7, B2Policy.B2, 90f, 1e9f, 1e9f, 1e9f, 60f, 12, family: 3, widen: w, geo: g, gateOnWide: x)),
+                ("busy drive 5x600 s, stop past game span", 5, (k, w, g, x) => B2Run(1300 + k, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, g.PastGame, true, widen: w, geo: g, gateOnWide: x)),
+                ("busy drive 5x600 s, stop past widened", 5, (k, w, g, x) => B2Run(1300 + k, B2Policy.B2, 600f, 15f, 1e9f, 0.2f, 90f, 0, g.Past, true, widen: w, geo: g, gateOnWide: x)),
+                ("random 30x1800 s", 30, (k, w, g, x) => B2Run(500 + k, B2Policy.B2, 1800f, 12f, 5f, 25f, 120f, 0, widen: w, geo: g, gateOnWide: x)),
+                ("queue 10x1800 s, stop past game span", 10, (k, w, g, x) => B2Run(900 + k, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, g.PastGame, true, widen: w, geo: g, gateOnWide: x)),
+                ("queue 10x1800 s, stop past widened", 10, (k, w, g, x) => B2Run(900 + k, B2Policy.B2, 1800f, 15f, 1e9f, 25f, 90f, 0, g.Past, true, widen: w, geo: g, gateOnWide: x)),
+                ("crowd beside game span", 1, (k, w, g, x) => B2Run(11, B2Policy.B2, 120f, 1e9f, 1e9f, 1e9f, 1e9f, 12, g.BesideGame, widen: w, geo: g, gateOnWide: x)),
+                ("crowd beside widened", 1, (k, w, g, x) => B2Run(11, B2Policy.B2, 120f, 1e9f, 1e9f, 1e9f, 1e9f, 12, g.Beside, widen: w, geo: g, gateOnWide: x)),
             };
-            foreach (var sc in scenes)
+            foreach (var geo in new[] { FbLive, Fb7m })
             {
-                B2Result before = Sum(sc.N, sc.Run, 0f), after = Sum(sc.N, sc.Run, FbHalf);
-                Console.WriteLine($"  WIDEN {sc.Name}: before [{Row(before)}]");
-                Console.WriteLine($"  WIDEN {sc.Name}: after  [{Row(after)}]");
-                Check(after.StandInner == 0 && after.StandWide == 0 && after.PushedInWay == 0 && after.TrappedHolds == 0 && after.CapHits == 0 && after.NoPlace == 0,
-                    $"JR-T-051b {sc.Name}: nobody stands on the widened drive, never into a person in the way, never trapped, no cap hit, no 'no place'");
-                Check(after.StandSteps <= before.StandSteps,
-                    $"JR-T-051b {sc.Name}: standing at the drive not worse than before the widening ({before.StandSteps} -> {after.StandSteps})");
+                foreach (var sc in scenes)
+                {
+                    // c4e7000 = B2 on the game span (widen 0); 21889af = widened, give-way gate on the widened span; 051c = widened, give-way on the game span
+                    B2Result before = Sum(sc.N, sc.Run, 0f, geo, true), old = Sum(sc.N, sc.Run, FbHalf, geo, true), after = Sum(sc.N, sc.Run, FbHalf, geo, false);
+                    Console.WriteLine($"  WIDEN [{geo.Name}] {sc.Name}: c4e7000 [{Row(before)}]");
+                    Console.WriteLine($"  WIDEN [{geo.Name}] {sc.Name}: 21889af [{Row(old)}]");
+                    Console.WriteLine($"  WIDEN [{geo.Name}] {sc.Name}: 051c    [{Row(after)}]");
+                    Check(after.StandInner == 0 && after.PushedInWay == 0 && after.TrappedHolds == 0 && after.CapHits == 0 && after.NoPlace == 0,
+                        $"JR-T-051c [{geo.Name}] {sc.Name}: nobody stands on the car span, never into a person in the way, never trapped, no cap hit, no 'no place'");
+                    if (geo != FbLive) continue;   // the 7 m estimate: printed for comparison (digest), safety checked above
+                    Check(after.CarHeldSteps == 0, $"JR-T-051c [{geo.Name}] {sc.Name}: no car-step held by a person (21889af {old.CarHeldSteps}, now {after.CarHeldSteps})");
+                    // standing on the drive: near the 21889af numbers (at most one short hold of one person, 30 person-steps = 8 s, above the
+                    // larger of c4e7000 / 21889af: a waiter held at the car span's edge for the SUV instead of walking in front of it)
+                    Check(after.StandSteps <= Math.Max(before.StandSteps, old.StandSteps) + 30,
+                        $"JR-T-051c [{geo.Name}] {sc.Name}: standing at the drive near c4e7000 / 21889af ({before.StandSteps} / {old.StandSteps} -> {after.StandSteps})");
+                }
             }
             // no drive: still identical to stock with the widening on
             B2Result on = B2Run(13, B2Policy.Off, 600f, 12f, 1e9f, 1e9f, 1e9f, 12, drive: false), bn = B2Run(13, B2Policy.B2, 600f, 12f, 1e9f, 1e9f, 1e9f, 12, drive: false, widen: FbHalf);
@@ -906,8 +1009,10 @@ namespace JunctionRules.Tests
             Check(mod.Contains("updateSystem.UpdateAfter<AccessClearSystem, HumanNavigationSystem>(SystemUpdatePhase.GameSimulation);"), "registered after the game's HumanNavigationSystem (post-pass)");
             Check(!Directory.GetFiles(Path.Combine(root, "JunctionRules", "Vanilla")).Any(f2 => Path.GetFileName(f2).Contains("Human")), "no copy of HumanNavigationSystem");
             Check(sys.Contains("if (!AccessClear.PavementLane((int)ped.m_Flags)) continue;"), "zebras / crosswalks untouched (pavement lanes only)");
-            Check(sys.Contains("if (!AccessClear.BeforeAccess(p, lo, hi, forward)) return changed;") && sys.Contains("if (!AccessClear.TargetPast(x * len, lo, hi, forward))")
-                && sys.IndexOf("if (!AccessClear.BeforeAccess(p, lo, hi, forward)) return changed;") < sys.IndexOf("AccessClear.Step(ref st"), "holds only before the near edge (never trap)");
+            // JR-T-051c: judged on the game's own car span (Core GiveWaySpan: -1 once the person is past its near edge)
+            string giveWay = "int j = AccessClear.GiveWaySpan(p, forward, Metres(acc.Game, len), m, out float lo, out float hi, out float wlo, out float whi, out bool beforeWide);";
+            Check(sys.Contains(giveWay) && sys.Contains("if (j < 0) return changed;") && sys.Contains("if (!AccessClear.TargetPast(x * len, lo, hi, forward))")
+                && sys.IndexOf(giveWay) < sys.IndexOf("AccessClear.Step(ref st"), "holds only before the near edge of the game's car span (never trap)");
             // F6: defined order after HumanNavigationSystem = registration order (UpdateSystem sorts the reference list by add index): people pass, G11, B2
             int iPass = mod.IndexOf("UpdateAfter<PeoplePassSystem, HumanNavigationSystem>"), iG11 = mod.IndexOf("UpdateAfter<UnmarkedCrossingSystem, HumanNavigationSystem>"),
                 iB2 = mod.IndexOf("UpdateAfter<AccessClearSystem, HumanNavigationSystem>");
@@ -945,6 +1050,14 @@ namespace JunctionRules.Tests
             Check(sys.Contains("acc.Add(lo, hi, AccessHalfWidth(ov[j].m_Other));") && sys.Contains("acc.Spans = AccessClear.Widened(acc.Spans, acc.Half, len, 1f);")
                 && sys.Contains("math.max(0f, nl.m_Width) * 0.5f") && sys.IndexOf("if (!m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve)") < sys.IndexOf("if (!ReadAccesses(ov, curve.m_Length, out Accesses acc)) continue;"),
                 "JR-T-051b: access spans widened by half the access car lane's own width (NetLaneData), read once per lane");
+            // JR-T-051c: give-way on the game's span (Busy reads its car lanes), a car on the span counts only before the widened span,
+            // the queue flip only on the car span; places / counters / room keep the widened span
+            Check(sys.Contains("acc.Game = acc.Spans;") && sys.Contains("bool busy = Busy(ov, acc.Game, j, clear, beforeWide);")
+                && sys.Contains("onSpanCounts && AccessClear.CarOnSpan(x + front, x + back, at, atEnd, speed)")
+                && sys.Contains("int closed = AccessClear.ClosedSide(queued, y, p, qb, m, game, len);")
+                && sys.Contains("AccessClear.RoomShort(forward, wlo, whi, false,") && sys.Contains("OwnSide(person, ref lane, curve, m, geometry, wlo, whi, forward)")
+                && sys.Contains("int onIdx = m.IndexOn(p);"),
+                "JR-T-051c: give-way on the game's car span; places, standing counters, room and own-side places on the widened span");
             Check(set.Contains("the whole width of the drive") && File.ReadAllText(Path.Combine(root, "JunctionRules", "Properties", "PublishConfiguration.xml")).Contains("the whole drive is now kept clear")
                 && dev.Contains("JR-T-051b"), "JR-T-051b: locale, changelog and DEVIATIONS mention the widened drive");
         }

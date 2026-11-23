@@ -36,7 +36,9 @@ namespace JunctionRules.Systems
     /// <item>still before the access with the game's target past its near edge: held at the edge (target pulled back as the
     ///   game's own clamp, speed capped to the braking speed) while a car could reach the access within the person's clear
     ///   time + 1 s (give-way, max 20 s; no max for waiters), or while there is no room past it for a person walking through who
-    ///   would stop (room, 60 s guard).</item>
+    ///   would stop (room, 60 s guard). JR-T-051c: give-way is judged on the game's own car span (never trap = nobody on it is
+    ///   held; in the widened strip but not on it = still judged, held at its edge); before the widened span they are held at
+    ///   its edge, also while a moving car is on the car span.</item>
     /// </list>
     /// Always on, with the setting off too (counting only): people standing on an access overlap, car-updates held by such a
     /// person, holds, max-wait releases, spots moved. Read by the why API notes and a periodic log line.
@@ -198,7 +200,10 @@ namespace JunctionRules.Systems
         /// again from the overlap buffer (every lane over the span, review F8), so none are kept here.</summary>
         private struct Accesses
         {
+            /// <summary>Widened spans (JR-T-051b): where people stand (places, standing counters, room).</summary>
             public AccessClear.Spans Spans;
+            /// <summary>JR-T-051c: the game's own (unwidened) car spans, merged per drive: give-way is judged on these.</summary>
+            public AccessClear.Spans Game;
             /// <summary>JR-T-051b: per span, half the widest access car lane width over it (m).</summary>
             public AccessClear.HalfWidths Half;
 
@@ -292,7 +297,8 @@ namespace JunctionRules.Systems
 
             /// <summary>
             /// The lane's access spans (curve deltas), each widened by half its car lane's width per side (JR-T-051b, main ruling
-            /// 23 Nov: the drive itself is kept clear, Core AccessClear.Widened); every consumer below reads the widened spans.
+            /// 23 Nov: the drive itself is kept clear, Core AccessClear.Widened): places, standing counters, room and own-side places
+            /// read these; give-way reads the game's own spans (acc.Game, JR-T-051c).
             /// </summary>
             private bool ReadAccesses(DynamicBuffer<LaneOverlap> ov, float len, out Accesses acc)
             {
@@ -302,6 +308,7 @@ namespace JunctionRules.Systems
                     if (!IsAccess(ov[j], out float lo, out float hi, out _)) continue;
                     acc.Add(lo, hi, AccessHalfWidth(ov[j].m_Other));
                 }
+                acc.Game = acc.Spans;
                 acc.Spans = AccessClear.Widened(acc.Spans, acc.Half, len, 1f);
                 return acc.Spans.Count > 0;
             }
@@ -314,9 +321,12 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>One overlap is a building access (road crossing of a SideConnection car lane): its range on this lane and the overlap start on the car lane (curve deltas).</summary>
-            private bool IsAccess(LaneOverlap o, out float lo, out float hi, out float otherStart)
+            private bool IsAccess(LaneOverlap o, out float lo, out float hi, out float otherStart) => IsAccess(o, out lo, out hi, out otherStart, out _);
+
+            /// <summary>As above, with the overlap end on the car lane (curve delta; JR-T-051c: a car on the span).</summary>
+            private bool IsAccess(LaneOverlap o, out float lo, out float hi, out float otherStart, out float otherEnd)
             {
-                lo = hi = otherStart = 0f;
+                lo = hi = otherStart = otherEnd = 0f;
                 bool roadOrTrack = (o.m_Flags & (OverlapFlags.Road | OverlapFlags.Track)) != 0;
                 bool merge = (o.m_Flags & (OverlapFlags.MergeStart | OverlapFlags.MergeEnd | OverlapFlags.MergeMiddleStart | OverlapFlags.MergeMiddleEnd)) != 0;
                 if (!roadOrTrack || merge) return false;
@@ -325,14 +335,19 @@ namespace JunctionRules.Systems
                 lo = math.min((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
                 hi = math.max((float)o.m_ThisStart, o.m_ThisEnd) * (1f / 255f);
                 otherStart = math.min((float)o.m_OtherStart, o.m_OtherEnd) * (1f / 255f);
+                otherEnd = math.max((float)o.m_OtherStart, o.m_OtherEnd) * (1f / 255f);
                 return true;
             }
 
             /// <summary>Overlap k of the buffer is an access over span idx (curve deltas): the car lane and where the overlap starts on it.</summary>
-            private bool SpanLane(DynamicBuffer<LaneOverlap> ov, int k, in AccessClear.Spans spans, int idx, out Entity lane, out float otherStart)
+            private bool SpanLane(DynamicBuffer<LaneOverlap> ov, int k, in AccessClear.Spans spans, int idx, out Entity lane, out float otherStart) =>
+                SpanLane(ov, k, spans, idx, out lane, out otherStart, out _);
+
+            /// <summary>As above, with the overlap end on the car lane (curve delta).</summary>
+            private bool SpanLane(DynamicBuffer<LaneOverlap> ov, int k, in AccessClear.Spans spans, int idx, out Entity lane, out float otherStart, out float otherEnd)
             {
                 lane = Entity.Null;
-                if (!IsAccess(ov[k], out float lo, out float hi, out otherStart)) return false;
+                if (!IsAccess(ov[k], out float lo, out float hi, out otherStart, out otherEnd)) return false;
                 if (lo > spans.Hi(idx) || hi < spans.Lo(idx)) return false;
                 lane = ov[k].m_Other;
                 return true;
@@ -370,7 +385,7 @@ namespace JunctionRules.Systems
                     : FinalSpot(person, lane.m_Lane, out stopWaiter, out _);
                 float x = lane.m_CurvePosition.x, y = lane.m_CurvePosition.y;
                 bool noPlace = false;
-                if (final && !follower && Place(person, ref lane, blockers[i], curve, m, p, speed, geometry, out noPlace))
+                if (final && !follower && Place(person, ref lane, blockers[i], curve, m, Metres(acc.Game, len), p, speed, geometry, out noPlace))
                 {
                     y = lane.m_CurvePosition.y;
                     changed = true;
@@ -385,13 +400,14 @@ namespace JunctionRules.Systems
                     m_States[person] = ns;
                 }
 
-                // 2. give way / room, only before the next access in the walking direction, target past its near edge
+                // 2. give way / room, only before the next access in the walking direction, target past its near edge.
+                //    JR-T-051c: judged on the game's own car span (never trap = nobody on the car span is held); a person in the
+                //    widened strip but not yet on the car span is judged like one before it. [lo, hi] = where they are held: the
+                //    widened span while still before it, else the car span; [wlo, whi] = the widened span (room, own side).
                 if (x == y || (lane.m_Flags & CreatureLaneFlags.EndReached) != 0) return changed;
                 bool forward = y > x;
-                int j = m.NextAhead(p, forward, AccessClear.EdgeTolerance);
+                int j = AccessClear.GiveWaySpan(p, forward, Metres(acc.Game, len), m, out float lo, out float hi, out float wlo, out float whi, out bool beforeWide);
                 if (j < 0) return changed;
-                float lo = m.Lo(j), hi = m.Hi(j);
-                if (!AccessClear.BeforeAccess(p, lo, hi, forward)) return changed;
                 uint key = AccessClear.EdgeKey(lane.m_Lane.Index, lane.m_Lane.Version, j, forward);
                 Blocker b = blockers[i];
                 // F6: held by a standing vehicle (the game's crossing clamp): the people pass (PeoplePassSystem, registered and
@@ -411,7 +427,7 @@ namespace JunctionRules.Systems
                     {
                         m_States[person] = ts;
                         // F5: a waiter kept at the edge too long waits on their own side instead
-                        if (final && !follower && AccessClear.WaiterGivesUp(ts, m_Frame) && OwnSide(person, ref lane, curve, m, geometry, lo, hi, forward))
+                        if (final && !follower && AccessClear.WaiterGivesUp(ts, m_Frame) && OwnSide(person, ref lane, curve, m, geometry, wlo, whi, forward))
                             return true;
                     }
                     return changed;
@@ -419,11 +435,13 @@ namespace JunctionRules.Systems
 
                 float clear = AccessClear.ClearTime(p, lo, hi, forward, hd.m_WalkSpeed);
                 m_HitCar = Entity.Null;
-                bool busy = Busy(ov, acc.Spans, j, clear);
+                // JR-T-051c: still before the widened span: a moving car on the car span also holds them at the widened edge (the
+                // game's own clamp would stop them at the car span's edge, inside the strip)
+                bool busy = Busy(ov, acc.Game, j, clear, beforeWide);
                 bool aheadStanding = AheadStanding(b, curve, out float ahead);
                 // a waiter's place is free and off every access by construction: no room hold, and no max wait (they wait anyway);
                 // people walking through keep the room hold and the 20 s / 60 s caps
-                bool roomShort = !final && AccessClear.RoomShort(forward, lo, hi, false, 0f, aheadStanding, ahead, radius);
+                bool roomShort = !final && AccessClear.RoomShort(forward, wlo, whi, false, 0f, aheadStanding, ahead, radius);
 
                 bool has = m_States.TryGetValue(person, out AccessClear.State st);
                 bool hold = AccessClear.Step(ref st, AccessClear.Fresh(has, st, m_Frame), key, busy, roomShort, m_Frame, !final, out AccessClear.Event ev);
@@ -433,7 +451,7 @@ namespace JunctionRules.Systems
                 if (!hold) return changed;
                 // F5: a waiter held at the near edge for WaiterEdgeSeconds (to cross to a place past the access) gets a place on
                 // their own side instead: never onto the access; no hold now (their target is no longer past the edge)
-                if (final && !follower && AccessClear.WaiterGivesUp(st, m_Frame) && OwnSide(person, ref lane, curve, m, geometry, lo, hi, forward))
+                if (final && !follower && AccessClear.WaiterGivesUp(st, m_Frame) && OwnSide(person, ref lane, curve, m, geometry, wlo, whi, forward))
                     return true;
 
                 Hold(ref lane, navs, blockers, i, transform, prefab, curve, (forward ? lo : hi) / len, forward, hd, geometry, radius,
@@ -581,7 +599,7 @@ namespace JunctionRules.Systems
             /// target already off it, a standing person ahead) leaves by the other side when that has room (the old queue flip,
             /// now only as a fallback). Returns whether the target changed; noPlace = no free place on either side.
             /// </summary>
-            private bool Place(Entity person, ref HumanCurrentLane lane, Blocker blocker, Curve curve, in AccessClear.Spans m, float p, float speed,
+            private bool Place(Entity person, ref HumanCurrentLane lane, Blocker blocker, Curve curve, in AccessClear.Spans m, in AccessClear.Spans game, float p, float speed,
                 ObjectGeometryData geometry, out bool noPlace)
             {
                 noPlace = false;
@@ -595,7 +613,8 @@ namespace JunctionRules.Systems
                 bool queued = standing && AheadStanding(blocker, curve, out qb);
                 float spot = queued || (standing && (lane.m_Flags & CreatureLaneFlags.EndReached) != 0) ? p : y;
                 if (AccessClear.NearAccess(spot, m, AccessClear.SpotMargin) < 0) return false;
-                int closed = queued && AccessClear.IsPlace(y, m, len, AccessClear.SpotMargin) ? (qb > p ? 1 : -1) : 0;
+                // JR-T-051c: the flip only for one queued on the car span (in the widened strip: the nearer side)
+                int closed = AccessClear.ClosedSide(queued, y, p, qb, m, game, len);
                 Occupancy occ = Others(person, lane.m_Lane, curve, m, geometry);
                 if (!AccessClear.OffAccessPlace(spot, p, m, len, AccessClear.SpotMargin, closed, ref occ, out float place, out bool free)) return false;
                 noPlace = !free;
@@ -662,13 +681,13 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>Any car that could reach the access before the person is across + 1 s (Core AccessClear.CarBlocks).</summary>
-            private bool Busy(DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx, float clear)
+            private bool Busy(DynamicBuffer<LaneOverlap> ov, in AccessClear.Spans spans, int idx, float clear, bool onSpanCounts)
             {
                 m_CarsRead = 0;
                 for (int k = 0; k < ov.Length; k++)
                 {
-                    if (!SpanLane(ov, k, spans, idx, out Entity lane, out float start) || SeenBefore(ov, k, lane)) continue;
-                    if (LaneBusy(lane, start, clear)) return true;
+                    if (!SpanLane(ov, k, spans, idx, out Entity lane, out float start, out float end) || SeenBefore(ov, k, lane)) continue;
+                    if (LaneBusy(lane, start, end, clear, onSpanCounts)) return true;
                 }
                 if (m_CarsRead > AccessClear.MaxCars)
                 {
@@ -678,20 +697,29 @@ namespace JunctionRules.Systems
                 return false;
             }
 
-            /// <summary>Cars on the access lane before its overlap with the pavement, then (a way in) road cars that turn into it.</summary>
-            private bool LaneBusy(Entity accessLane, float otherStart, float clear)
+            /// <summary>
+            /// Cars on the access lane before its overlap with the pavement, then (a way in) road cars that turn into it. onSpanCounts
+            /// (JR-T-051c, person still before the widened span): a moving car on the overlap itself counts too.
+            /// </summary>
+            private bool LaneBusy(Entity accessLane, float otherStart, float otherEnd, float clear, bool onSpanCounts)
             {
                 if (accessLane == Entity.Null || !m_CurveData.TryGetComponent(accessLane, out Curve ac)) return false;
-                float at = otherStart * ac.m_Length;
+                float at = otherStart * ac.m_Length, atEnd = otherEnd * ac.m_Length;
                 if (m_LaneObjects.TryGetBuffer(accessLane, out DynamicBuffer<LaneObject> objects))
                 {
                     for (int k = 0; k < objects.Length; k++)
                     {
                         LaneObject o = objects[k];
-                        if (!Candidate(o.m_LaneObject, out CarData data, out float front)) continue;
+                        if (!Candidate(o.m_LaneObject, out CarData data, out float front, out float back)) continue;
                         if (++m_CarsRead > AccessClear.MaxCars) return false;
                         float speed = Speed(o.m_LaneObject, ac, o.m_CurvePosition.x);
-                        float gap = at - o.m_CurvePosition.x * ac.m_Length - front;
+                        float x = o.m_CurvePosition.x * ac.m_Length;
+                        if (onSpanCounts && AccessClear.CarOnSpan(x + front, x + back, at, atEnd, speed))
+                        {
+                            m_HitCar = o.m_LaneObject;
+                            return true;
+                        }
+                        float gap = at - x - front;
                         if (Blocks(o.m_LaneObject, data, gap, speed, clear)) return true;
                     }
                 }
@@ -709,7 +737,7 @@ namespace JunctionRules.Systems
                     {
                         LaneObject o = roadObjects[k];
                         if (o.m_CurvePosition.x >= t2) continue;
-                        if (!Candidate(o.m_LaneObject, out CarData data, out float front)) continue;
+                        if (!Candidate(o.m_LaneObject, out CarData data, out float front, out _)) continue;
                         if (++m_CarsRead > AccessClear.MaxCars) return false;
                         if (!AccessClear.RoadCarCounts(Takes(o.m_LaneObject, accessLane))) continue;
                         float speed = Speed(o.m_LaneObject, rcv, o.m_CurvePosition.x);
@@ -730,14 +758,14 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>A car (its controller; trailers skipped) with its prefab data and front offset (as G11).</summary>
-            private bool Candidate(Entity e, out CarData data, out float front)
+            private bool Candidate(Entity e, out CarData data, out float front, out float back)
             {
                 data = default;
-                front = 0f;
+                front = back = 0f;
                 if (m_ControllerData.TryGetComponent(e, out Controller c) && c.m_Controller != Entity.Null && c.m_Controller != e) return false;
                 if (!m_CarData.HasComponent(e)) return false;
                 if (!m_PrefabRefData.TryGetComponent(e, out PrefabRef pr) || !m_PrefabCarData.TryGetComponent(pr.m_Prefab, out data)) return false;
-                if (m_GeometryData.TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) front = g.m_Bounds.max.z;
+                if (m_GeometryData.TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) { front = g.m_Bounds.max.z; back = g.m_Bounds.min.z; }
                 return true;
             }
 
