@@ -141,12 +141,25 @@ namespace JunctionRules.Tests
                 }
             }
 
-            // 4. never a different shape where 0.4.7 had one: the same live node without conflict points / zebras built in
-            //    0.4.7; with the game data present it is the identical ring (the game corners are only a fallback)
+            // 4. the same live node without conflict points / zebras builds in 0.4.7 (one kerb, one inset); 0.4.8-1.5.0 kept that
+            //    ring with the game data present too. 1.6.0 (JR-T-046): its one-kerb corners put the 5 m / 3 m footway on the
+            //    Alleys' 4 m halves (own footway 1 m: the kerb on or near the Alley's centre line), so with the game data the
+            //    corners are drawn the game's way: a larger box, still on the asphalt
             {
                 var plain = CW.BuildStraight(G5bInputs(false, out _), centre, null, 0.5, null, false);
                 var withData = CW.BuildStraight(G5bInputs(true, out _), centre, null, 0.5, null, false);
-                Check(plain.Outline != null && SameRing(plain.Outline, withData.Outline) && withData.GameCorners == 0, $"{tag}, no zebras / conflict points: 0.4.7 box identical with the game data present ({plain.Failure})");
+                Check(plain.Outline != null && plain.GameCorners == 0, $"{tag}, no zebras / conflict points: 0.4.7 box without the game data ({plain.Failure})");
+                double ap = plain.Outline == null ? 0 : Math.Abs(G.SignedArea(plain.Outline)), aw = withData.Outline == null ? 0 : Math.Abs(G.SignedArea(withData.Outline));
+                Check(withData.Outline != null && withData.GameCorners == 4 && aw > ap + 1 && withData.Notes.Exists(n => n.Contains("one-kerb corner inset swallows most of an arm's own carriageway half at 4 corner(s)")),
+                    $"{tag}, no zebras / conflict points: 1.6.0 with the game data: corners the game's way, larger box ({ap:0.0} -> {aw:0.0} m2, game corners {withData.GameCorners}; {withData.Failure})");
+                if (withData.Outline != null)
+                {
+                    var refArms = G5bInputs(true, out _);
+                    var kerbs = new List<ArmSlice>();
+                    for (int i = 0; i < refArms.Count; i++) kerbs.Add(new ArmSlice(refArms[i].RemapA.KerbLine(refArms[i].InsetA, refArms[i].HalfA), refArms[i].RemapB.KerbLine(refArms[i].InsetB, refArms[i].HalfB)));
+                    double worst = WorstOutside(withData.Outline, G.ToXZ(G.BuildOutline(kerbs, centre, 0, out _)));
+                    Check(worst <= StraightBox.KerbTolerance + 1e-6, $"{tag}, no zebras / conflict points: 1.6.0 box on the asphalt (worst {worst:0.000} m over the game's kerb)");
+                }
                 // ShareJoinedInsets without gameCorners: as 0.4.7 (larger inset everywhere)
                 CW.ShareJoinedInsets(G5bInputs(true, out _), CW.JoinTolerance, out double[] ia, out double[] ib);
                 Check(ia[0] == 5 && ib[0] == 5 && ia[1] == 5 && ib[1] == 3 && ia[2] == 3 && ib[2] == 5 && ia[3] == 3 && ib[3] == 3, $"{tag}: one kerb, one inset unchanged by default ({string.Join(",", ia)} | {string.Join(",", ib)})");

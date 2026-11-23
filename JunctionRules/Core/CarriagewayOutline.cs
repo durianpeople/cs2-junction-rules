@@ -397,7 +397,23 @@ namespace JunctionRules.Core
         /// centre line and no box could fit. gamePairs = how many pairs would be drawn the game's way.
         /// </summary>
         public static void ShareJoinedInsets(IList<ArmInput> arms, double tol, bool gameCorners, out double[] insetA, out double[] insetB, out bool[] remapA, out bool[] remapB, out int gamePairs, List<string> notes = null)
+            => ShareJoinedInsets(arms, tol, gameCorners, out insetA, out insetB, out remapA, out remapB, out gamePairs, out _, notes);
+
+        /// <summary>
+        /// 1.6.0 (JR-T-046): most of an arm's own carriageway half the 0.4.0 "one kerb" inset may take at a CORNER before
+        /// that kerb counts as swallowed (fraction of half width minus own footway). Past it the "kerb" lies on or past the
+        /// middle of the arm's own driving half (an Alley's 1 m footway next to a 3.5 m or 5 m one: the shared inset puts
+        /// the Alley's kerb 0.5 m from, or on, its centre line), and the box shrinks to a sliver along that arm.
+        /// </summary>
+        public const double SwallowedCarriagewayFraction = 0.5;
+
+        /// <summary>
+        /// 1.6.0 (JR-T-046): as above; swallowedPairs = joined CORNER pairs that carry the game's corner data (so could be
+        /// drawn the game's way) whose one-kerb inset swallows a half (SwallowedKerb), counted in either mode.
+        /// </summary>
+        public static void ShareJoinedInsets(IList<ArmInput> arms, double tol, bool gameCorners, out double[] insetA, out double[] insetB, out bool[] remapA, out bool[] remapB, out int gamePairs, out int swallowedPairs, List<string> notes = null)
         {
+            swallowedPairs = 0;
             int n = arms.Count;
             var ra = new bool[n];
             var rb = new bool[n];
@@ -435,6 +451,12 @@ namespace JunctionRules.Core
                 KerbRemap Rm(int c) => (c & 1) == 0 ? arms[c / 2].RemapA : arms[c / 2].RemapB;
                 if (Rm(k) != null && Rm(q) != null && Rm(k).IsValid && Rm(q).IsValid && IsCorner(arms[k / 2], arms[q / 2], end[k]))
                 {
+                    double mx = Math.Max(a, b);
+                    if (SwallowedKerb(HalfOf(arms, k), a, mx) || SwallowedKerb(HalfOf(arms, q), b, mx))
+                    {
+                        swallowedPairs++;
+                        if (!gameCorners) notes?.Add($"kerb between arm {k / 2 + 1}{((k & 1) == 0 ? "A" : "B")} and arm {q / 2 + 1}{((q & 1) == 0 ? "A" : "B")}: one kerb at {mx:0.00} m would take most of the narrower arm's own carriageway half (footways {a:0.00}|{b:0.00}, halves {HalfOf(arms, k):0.00}|{HalfOf(arms, q):0.00} m)");
+                    }
                     if (gameCorners)
                     {
                         gamePairs++;
@@ -450,6 +472,21 @@ namespace JunctionRules.Core
                 Set(q, m);
                 notes?.Add($"kerb between arm {k / 2 + 1}{((k & 1) == 0 ? "A" : "B")} and arm {q / 2 + 1}{((q & 1) == 0 ? "A" : "B")}: one kerb, inset {m:0.00} m (halves were {a:0.00}|{b:0.00})");
             }
+        }
+
+        /// <summary>Measured half width (outer to inner curve at the mouth) of curve k (arm k / 2, side A even / B odd); 0 when unknown.</summary>
+        private static double HalfOf(IList<ArmInput> arms, int k) => (k & 1) == 0 ? arms[k / 2].HalfA : arms[k / 2].HalfB;
+
+        /// <summary>
+        /// 1.6.0 (JR-T-046): true when a corner kerb half with its own footway 'own' on a node half 'half' wide (measured at the
+        /// mouth) given the shared one-kerb inset 'shared' keeps less than SwallowedCarriagewayFraction of its own carriageway
+        /// half (half - own). False when the half is unknown (0: tests, roundabouts) or has no carriageway.
+        /// </summary>
+        public static bool SwallowedKerb(double half, double own, double shared)
+        {
+            double carriage = half - own;
+            if (!(half > 1e-6) || !(carriage > 1e-6) || shared <= own + 1e-9) return false;
+            return half - shared < SwallowedCarriagewayFraction * carriage - 1e-9;
         }
 
         /// <summary>
@@ -597,15 +634,23 @@ namespace JunctionRules.Core
             // Order keeps every box that covers none of them exactly as before: (1) the 0.4.7 shape, taken only when no zebra /
             // stop / give-way line lies past an arm's kerb lines (held == 0); (2) the 0.4.8 way (game corners + held mouths) when there are game corners;
             // (3) plain corners with the held mouths; else no box (never one on a marking).
-            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld);
-            if (first.Outline != null && held == 0) return first;
+            // 1.6.0 (JR-T-046, Bellwood Lane x Fernbrook Street, owner 23 Nov: "why is the yellow box here so narrow"): the
+            // 0.4.7 shape is also not taken when a CORNER kerb's one-kerb inset swallows most of an arm's own carriageway half
+            // (SwallowedKerb: an Alley's 1 m footway next to a 5 m one puts the Alley's kerb on its centre line) and the game's
+            // corner data is there: that shape still builds, but only as a sliver along the swallowed arm (23 m2 there, the
+            // priority mouths slid 4.6 / 5.5 m onto it). Such a node goes the 0.4.8 way (corner kerbs as the game draws them);
+            // if that is refused too, the 0.4.7 shape stays (a box on the asphalt). Nodes without such a corner are unchanged.
+            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld, out int swallowed);
+            if (first.Outline != null && held == 0 && swallowed == 0) return first;
             if (first.Outline == null && gamePairs == 0 && held == 0) return first;
-            string why = first.Outline != null ? $"the 0.4.7 shape would cover a zebra / stop / give-way line past the kerb lines on {held} arm(s) (G24: never on one; {zebraHeld} of them zebra arm(s))" : $"the 0.4.7 shape was refused ({first.Failure})";
+            string why = first.Outline == null ? $"the 0.4.7 shape was refused ({first.Failure})"
+                : held > 0 ? $"the 0.4.7 shape would cover a zebra / stop / give-way line past the kerb lines on {held} arm(s) (G24: never on one; {zebraHeld} of them zebra arm(s))"
+                : $"the 0.4.7 shape's one-kerb corner inset swallows most of an arm's own carriageway half at {swallowed} corner(s) ({Math.Abs(BoxPaintGeometry.SignedArea(first.Outline)):0.0} m2 sliver)";
             CarriagewayResult game = null;
             string holdFailure = null;
             if (gamePairs > 0)
             {
-                game = Straight(arms, centre, ok, margin, conflictPoints, signals, true, true, res.Notes, out _, out _, out _);
+                game = Straight(arms, centre, ok, margin, conflictPoints, signals, true, true, res.Notes, out _, out _, out _, out _);
                 if (game.Outline != null)
                 {
                     game.GameCorners = gamePairs;
@@ -615,7 +660,7 @@ namespace JunctionRules.Core
             }
             if (held > 0)
             {
-                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, false, true, res.Notes, out _, out _, out _);
+                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, false, true, res.Notes, out _, out _, out _, out _);
                 holdFailure = hold.Failure;
                 if (hold.Outline != null)
                 {
@@ -643,7 +688,7 @@ namespace JunctionRules.Core
         /// (BoxMouth.MinShift) instead of left at the mouth, on the marking. gamePairs / held: how many such corners /
         /// arms there are (counted in either mode).
         /// </summary>
-        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld)
+        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld, out int swallowed)
         {
             zebraHeld = 0;
             var res = new CarriagewayResult();
@@ -651,7 +696,7 @@ namespace JunctionRules.Core
             bool gameCorners = gameCornersOn;
             bool fix048 = holdMarkings;
             held = 0;
-            ShareJoinedInsets(arms, JoinTolerance, gameCorners, out double[] insetA, out double[] insetB, out bool[] remapA, out bool[] remapB, out gamePairs, res.Notes);
+            ShareJoinedInsets(arms, JoinTolerance, gameCorners, out double[] insetA, out double[] insetB, out bool[] remapA, out bool[] remapB, out gamePairs, out swallowed, res.Notes);
             var kerbs = new List<ArmSlice>(arms.Count);
             for (int i = 0; i < arms.Count; i++)
             {
