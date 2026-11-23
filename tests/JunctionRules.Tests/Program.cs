@@ -207,6 +207,7 @@ namespace JunctionRules.Tests
             ("AccessCrossingRepoTests", AccessCrossingRepoTests),
             ("AccessClearCoreTests", AccessClearCoreTests),
             ("AccessClearSceneTests", AccessClearSceneTests),
+            ("AccessClearWidenTests", AccessClearWidenTests),
             ("AccessClearBenchTests", AccessClearBenchTests),
             ("AccessClearRepoTests", AccessClearRepoTests),
             ("ChainTests", ChainTests),

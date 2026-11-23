@@ -199,29 +199,21 @@ namespace JunctionRules.Systems
         private struct Accesses
         {
             public AccessClear.Spans Spans;
+            /// <summary>JR-T-051b: per span, half the widest access car lane width over it (m).</summary>
+            public AccessClear.HalfWidths Half;
 
             /// <summary>Adds one access overlap; an overlap that meets an existing span widens it (the same access, other direction).</summary>
-            public void Add(float lo, float hi)
+            public void Add(float lo, float hi, float halfWidth)
             {
                 for (int i = 0; i < Spans.Count; i++)
                 {
                     float l = Spans.Lo(i), h = Spans.Hi(i);
                     if (lo > h || hi < l) continue;
-                    Widen(i, math.min(lo, l), math.max(hi, h));
+                    Spans.Set(i, math.min(lo, l), math.max(hi, h));
+                    Half.Max(i, halfWidth);
                     return;
                 }
-                Spans.Add(lo, hi);
-            }
-
-            private void Widen(int i, float lo, float hi)
-            {
-                switch (i)
-                {
-                    case 0: Spans.Lo0 = lo; Spans.Hi0 = hi; break;
-                    case 1: Spans.Lo1 = lo; Spans.Hi1 = hi; break;
-                    case 2: Spans.Lo2 = lo; Spans.Hi2 = hi; break;
-                    default: Spans.Lo3 = lo; Spans.Hi3 = hi; break;
-                }
+                if (Spans.Add(lo, hi)) Half.Max(Spans.Count - 1, halfWidth);
             }
         }
 
@@ -289,8 +281,8 @@ namespace JunctionRules.Systems
                     if (!AccessClear.PavementLane((int)ped.m_Flags)) continue;
                     if (!m_LaneOverlaps.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneOverlap> ov) || ov.Length == 0) continue;
                     Add(AccessClearCounts.OverlapReads, 1);
-                    if (!ReadAccesses(ov, out Accesses acc)) continue;
                     if (!m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) || !(curve.m_Length > 0.01f)) continue;
+                    if (!ReadAccesses(ov, curve.m_Length, out Accesses acc)) continue;
                     Add(AccessClearCounts.PeopleOnAccessLanes, 1);
                     if (Person(entities[i], ref lane, navs, blockers, i, transforms[i], prefabs[i], acc, ov, curve)) lanes[i] = lane;
                 }
@@ -298,15 +290,27 @@ namespace JunctionRules.Systems
 
             private void Add(int slot, long v) => m_Counts[slot] = m_Counts[slot] + v;
 
-            private bool ReadAccesses(DynamicBuffer<LaneOverlap> ov, out Accesses acc)
+            /// <summary>
+            /// The lane's access spans (curve deltas), each widened by half its car lane's width per side (JR-T-051b, main ruling
+            /// 23 Nov: the drive itself is kept clear, Core AccessClear.Widened); every consumer below reads the widened spans.
+            /// </summary>
+            private bool ReadAccesses(DynamicBuffer<LaneOverlap> ov, float len, out Accesses acc)
             {
                 acc = default;
                 for (int j = 0; j < ov.Length; j++)
                 {
                     if (!IsAccess(ov[j], out float lo, out float hi, out _)) continue;
-                    acc.Add(lo, hi);
+                    acc.Add(lo, hi, AccessHalfWidth(ov[j].m_Other));
                 }
+                acc.Spans = AccessClear.Widened(acc.Spans, acc.Half, len, 1f);
                 return acc.Spans.Count > 0;
+            }
+
+            /// <summary>Half the access car lane's own width (NetLaneData.m_Width of its prefab), 0 when unread.</summary>
+            private float AccessHalfWidth(Entity carLane)
+            {
+                if (!m_PrefabRefData.TryGetComponent(carLane, out PrefabRef pr) || !m_NetLaneData.TryGetComponent(pr.m_Prefab, out NetLaneData nl)) return 0f;
+                return math.max(0f, nl.m_Width) * 0.5f;
             }
 
             /// <summary>One overlap is a building access (road crossing of a SideConnection car lane): its range on this lane and the overlap start on the car lane (curve deltas).</summary>

@@ -54,7 +54,7 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
   anyone actually in their way, but not for people standing beside it. A marked zebra across an access stays a zebra.
 - A vehicle turning into a building across oncoming traffic gives way to that traffic.
 - People keep building accesses clear (on by default): people on the pavement wait before a drive, car park
-  entrance or depot gate while a car could reach it, and don't stop on it; a person who would wait on it, such as
+  entrance or depot gate (its whole width) while a car could reach it, and don't stop on it; a person who would wait on it, such as
   someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them. Cars
   still always stop for anyone in their way.
 

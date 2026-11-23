@@ -544,6 +544,70 @@ namespace JunctionRules.Core
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool Fresh(bool has, in State s, uint frame) => has && unchecked(frame - s.Last) <= StaleFrames;
 
+        /// <summary>
+        /// JR-T-051b (main ruling 23 Nov 2026, JR 1.6.1): the drive itself is kept clear, not only the game's overlap. The game's
+        /// overlap (LaneOverlapSystem.FindOverlapRange) shrinks each lane to a 0.4 x width tube, so a 3 m drive covers ~2.7 m of a
+        /// 2 m pavement. Every access span is widened on each side by half its car lane's own width (NetLaneData.m_Width; the in
+        /// and out lane of one drive: the wider), clamped to the lane [0, len]; spans that then touch or overlap merge into one
+        /// (union). Any span unit: curve deltas (metresPerUnit = lane length, end = 1) or metres (1, lane length). Read by
+        /// every consumer (places, give-way, room, counters); the B1 car side reads its own car range and is not changed.
+        /// </summary>
+        /// <param name="spans">Raw spans (merged per drive).</param>
+        /// <param name="halfWidths">Per span: half the access car lane width (m); index as <paramref name="spans"/>.</param>
+        /// <param name="metresPerUnit">Metres per span unit (the lane length for curve deltas; 1 for metres).</param>
+        /// <param name="end">The lane end in span units (1 for curve deltas; the lane length for metres).</param>
+        public static Spans Widened(in Spans spans, in HalfWidths halfWidths, float metresPerUnit, float end)
+        {
+            var w = default(Spans);
+            if (!(metresPerUnit > 0f)) return spans;
+            for (int i = 0; i < spans.Count; i++)
+            {
+                float pad = halfWidths.Get(i) > 0f ? halfWidths.Get(i) / metresPerUnit : 0f;
+                float lo = spans.Lo(i) - pad, hi = spans.Hi(i) + pad;
+                if (lo < 0f) lo = 0f;
+                if (hi > end) hi = end;
+                if (!(hi > lo)) continue;
+                // union with every widened span it now meets (it may bridge two)
+                bool merged = true;
+                while (merged)
+                {
+                    merged = false;
+                    for (int k = 0; k < w.Count; k++)
+                    {
+                        if (lo > w.Hi(k) || hi < w.Lo(k)) continue;
+                        if (w.Lo(k) < lo) lo = w.Lo(k);
+                        if (w.Hi(k) > hi) hi = w.Hi(k);
+                        w.RemoveAt(k);
+                        merged = true;
+                        break;
+                    }
+                }
+                w.Add(lo, hi);
+            }
+            return w;
+        }
+
+        /// <summary>JR-T-051b: per access span (index as <see cref="Spans"/>), half its car lane's width in metres (the widest lane over it).</summary>
+        public struct HalfWidths
+        {
+            public float W0, W1, W2, W3;
+
+            public float Get(int i) => i == 0 ? W0 : i == 1 ? W1 : i == 2 ? W2 : W3;
+
+            /// <summary>Keeps the wider of the stored half width and <paramref name="w"/> for span i.</summary>
+            public void Max(int i, float w)
+            {
+                if (!(w > Get(i))) return;
+                switch (i)
+                {
+                    case 0: W0 = w; break;
+                    case 1: W1 = w; break;
+                    case 2: W2 = w; break;
+                    default: W3 = w; break;
+                }
+            }
+        }
+
         /// <summary>Up to <see cref="Capacity"/> access spans of one lane (lo &lt; hi, any unit), plain fields (Burst).</summary>
         public struct Spans
         {
@@ -563,6 +627,26 @@ namespace JunctionRules.Core
                 }
                 Count++;
                 return true;
+            }
+
+            /// <summary>Sets span i (i &lt; Count).</summary>
+            public void Set(int i, float lo, float hi)
+            {
+                switch (i)
+                {
+                    case 0: Lo0 = lo; Hi0 = hi; break;
+                    case 1: Lo1 = lo; Hi1 = hi; break;
+                    case 2: Lo2 = lo; Hi2 = hi; break;
+                    default: Lo3 = lo; Hi3 = hi; break;
+                }
+            }
+
+            /// <summary>Removes span i (the later ones move down one).</summary>
+            public void RemoveAt(int i)
+            {
+                if (i < 0 || i >= Count) return;
+                for (int k = i; k < Count - 1; k++) Set(k, Lo(k + 1), Hi(k + 1));
+                Count--;
             }
 
             public float Lo(int i) => i == 0 ? Lo0 : i == 1 ? Lo1 : i == 2 ? Lo2 : Lo3;
