@@ -434,6 +434,8 @@ namespace JunctionRules.Tests
             public float Speed = B2Walk, GateS, Waited;
             public bool Gate, Pet, CHas, MOutside, CHeldOnce;
             public AccessCorridor.WalkerState CSt;
+            /// <summary>JR-T-053c: the last corridor hold place (pavement m / gate path s), kept for the hysteresis updates (as the system's HoldLimit).</summary>
+            public float HoldEdgeP = float.NaN, HoldEdgeG = float.NaN;
         }
 
         private const float B2Dt = 16f / 60f;   // one person / car update (16 frames), as the game's slices
@@ -493,7 +495,8 @@ namespace JunctionRules.Tests
         /// car waits at the pavement edge for road traffic (G7: binding reason a vehicle, not people).
         internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf, FbGeo geo = null, bool gateOnWide = false,
             float carOut = 0f, bool waitCar = true, float outSeen = 1.5f, float roadHold = 0f,
-            bool corridor = false, float gateGap = 0f, float petShare = 0f, float lotOver = 0f, float wayHalf = 0f, bool corrCore = true)
+            bool corridor = false, float gateGap = 0f, float petShare = 0f, float lotOver = 0f, float wayHalf = 0f, bool corrCore = true,
+            float b1Extra = 0f, bool wayFix = false)
         {
             geo ??= FbLive;
             float gLo = geo.Lo, gHi = geo.Hi, wayA = geo.WayA, wayB = geo.WayB;   // the game's car span, the SUV's range
@@ -514,6 +517,15 @@ namespace JunctionRules.Tests
             // JR-T-053b: the core (the car's body path) on the pavement; corrCore = false: the 6420abb first cut (the whole corridor is "inside")
             float kLo = cc + cg.CoreLo, kHi = cc + cg.CoreHi;
             B2Person carBlocker = null;
+            // JR-T-053c (re-review R1) b1Extra: the car's B1 full stop also takes any walker within the core + b1Extra m (pavement AND
+            // gate path; live school gate: 24 of 79 B1 blockers stood outside the core, q95 +0.90 m); 0 = the span less 0.4 m only.
+            // The car's test (InWayP / InWayG) is the one the 1.6.3c corridor reads (wayFix: never held in it, held before it).
+            WayGeo wg = b1Extra > 0f ? CorrWay(b1Extra) : null;
+            float vLo = wg != null ? cc + wg.PaveLo : 0f, vHi = wg != null ? cc + wg.PaveHi : -1f;
+            float sLo = wayA + AccessCrossing.InWayShrinkMetres, sHi = wayB - AccessCrossing.InWayShrinkMetres;   // PersonInWay's own span
+            float bLo = vHi >= vLo ? Math.Min(sLo, vLo) : sLo, bHi = vHi >= vLo ? Math.Max(sHi, vHi) : sHi;
+            bool InWayP(float pos) => AccessCrossing.PersonInWay(pos / FbLane, wayA / FbLane, wayB / FbLane, FbLane) || (vHi >= vLo && pos >= vLo && pos <= vHi);
+            bool InWayG(float s) => wg != null && wg.GateLo >= 0f && s >= wg.GateLo && s <= wg.GateHi;
             uint corrKey = AccessCorridor.Key(1, 1);
             float carX = 0f, carV = 0f, carStood = 0f, roadLeft = 0f;
             bool car = false, leaving = false, carHeldByPerson = false;
@@ -637,13 +649,21 @@ namespace JunctionRules.Tests
                             float coreDist = cg.GateCoreLo >= 0f && p.GateS > cg.GateCoreHi ? p.GateS - cg.GateCoreHi
                                 : p.Dir > 0f ? p.GateS + Math.Max(0f, kLo - gJoin) : float.PositiveInfinity;
                             bool blk = corrCore && carHeldByPerson && carBlocker == p;
-                            var v = !corrClosed ? AccessCorridor.Verdict.None : AccessCorridor.Judge(true, true, insideG, coreG, coreDist, entry, blk);
+                            // JR-T-053c: the car's own stop span on the gate path (wayFix): in it = never held, else held before it
+                            bool inWayG = wayFix && InWayG(p.GateS);
+                            float wayDist = wayFix && wg != null && wg.GateLo >= 0f && p.GateS > wg.GateHi ? p.GateS - wg.GateHi : float.PositiveInfinity;
+                            bool atWayG = false;
+                            var v = !corrClosed ? AccessCorridor.Verdict.None : AccessCorridor.JudgeWay(true, true, insideG, coreG, coreDist, entry, blk || inWayG, wayDist, out atWayG);
                             bool hold = CorrStep(p, v, corrKey, frame, ref res, corrCore, carHeldByPerson);
                             if (hold && v == AccessCorridor.Verdict.HoldHere) res.MarginHolds++;
+                            if (atWayG) gEdge = wg.GateHi + AccessCorridor.BackOff;
+                            if (v == AccessCorridor.Verdict.Hold) p.HoldEdgeG = gEdge;
+                            else if (v == AccessCorridor.Verdict.None && wayFix && !float.IsNaN(p.HoldEdgeG)) gEdge = p.HoldEdgeG;
                             // held: in the margin where they stand, else at the edge; never moved forward
                             if (hold) gNext = insideG ? p.GateS : Math.Max(gNext, Math.Min(p.GateS, gEdge));
                         }
                         float moved = p.GateS - gNext;
+                        p.Standing = moved < 0.01f;   // JR-T-053c: the car's B1 reads it (b1Extra)
                         if (moved < 0.01f) { p.Waited += B2Dt; res.PersonWait += B2Dt; }
                         p.GateS = gNext;
                         if (p.GateS <= 0f) p.Gate = false;   // on the pavement at the join point next step
@@ -760,8 +780,17 @@ namespace JunctionRules.Tests
                             bool toCore = forward ? p.Pos < kLo && target > kLo : p.Pos > kHi && target < kHi;
                             float coreDist = toCore ? (forward ? kLo - p.Pos : p.Pos - kHi) : float.PositiveInfinity;
                             bool blk = corrCore && carHeldByPerson && carBlocker == p;
+                            // JR-T-053c (wayFix): the car's own stop span (B1, as InWayP): in it = never held; ahead = held before it
+                            bool inWayP = false;
+                            float wayDist = wayFix ? AccessCorridor.WayAhead(p.Pos, target, bLo, bHi, out inWayP) : float.PositiveInfinity;
+                            if (wayFix) inWayP = InWayP(p.Pos);
+                            bool atWayP = false;
                             var v = !corrClosed ? AccessCorridor.Verdict.None
-                                : insideP || ahead2 ? AccessCorridor.Judge(true, true, insideP, coreP, coreDist, entry, blk) : AccessCorridor.Verdict.None;
+                                : insideP || ahead2 || wayDist < float.PositiveInfinity
+                                    ? AccessCorridor.JudgeWay(true, insideP || ahead2, insideP, coreP, coreDist, entry, blk || inWayP, wayDist, out atWayP) : AccessCorridor.Verdict.None;
+                            if (atWayP) { cEdge = forward ? bLo - AccessCorridor.BackOff : bHi + AccessCorridor.BackOff; }
+                            if (v == AccessCorridor.Verdict.Hold) p.HoldEdgeP = cEdge;
+                            else if (v == AccessCorridor.Verdict.None && wayFix && !float.IsNaN(p.HoldEdgeP)) cEdge = p.HoldEdgeP;
                             bool active = p.CHas && p.CSt.Hold.Kind != AccessClear.KindNone && AccessClear.Fresh(true, p.CSt.Hold, frame);
                             corrDecides = v != AccessCorridor.Verdict.None || active;
                             if (corrDecides && CorrStep(p, v, corrKey, frame, ref res, corrCore, carHeldByPerson))
@@ -884,9 +913,10 @@ namespace JunctionRules.Tests
                 {
                     foreach (var p in people)
                     {
-                        if (p.Gate) continue;   // JR-T-053: beside the car on the gate path, not in its way
-                        bool inWay = AccessCrossing.PersonInWay(p.Pos / FbLane, wayA / FbLane, wayB / FbLane, FbLane);
-                        bool beside = AccessClear.On(p.Pos, gLo - 0.5f, gHi + 0.5f);
+                        // JR-T-053: beside the car on the gate path, not in its way (JR-T-053c b1Extra: within the core + b1Extra it is)
+                        if (p.Gate && !InWayG(p.GateS)) continue;
+                        bool inWay = p.Gate || InWayP(p.Pos);
+                        bool beside = !p.Gate && AccessClear.On(p.Pos, gLo - 0.5f, gHi + 0.5f);
                         if (!inWay && !beside) continue;
                         if (-carX > 25f) continue;
                         float vStop = carX < -0.5f ? (float)Math.Sqrt(2f * 5f * Math.Max(0f, -0.5f - carX)) : 0f;

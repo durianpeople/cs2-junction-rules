@@ -301,12 +301,18 @@ namespace JunctionRules.Systems
             public byte Closed;
             public byte ForWalkers;
             public CorridorPts Pts;
+            /// <summary>JR-T-053c (re-review R1): the car's own lanes (current + navigation, at most 7): its pedestrian test stops it for walkers in their overlap ranges.</summary>
+            public FixedList64Bytes<Entity> Lanes;
         }
 
         /// <summary>JR-T-053b (review F2): the accesses a proximity search found near one walking lane this frame (at most 7).</summary>
         private struct NearAccesses
         {
+            /// <summary>JR-T-053c (re-review L1): the frame of the last search (Searched != 0); its result is reused for <see cref="AccessCorridor.NearCacheFrames"/> frames.</summary>
             public uint Frame;
+            public byte Searched;
+            /// <summary>JR-T-053c (re-review L1): pre-gate, static geometry kept until the sweep: 0 = not read, 1 = no access lane within reach of this walking lane (never searched), 2 = one is (search).</summary>
+            public byte Gate;
             public FixedList64Bytes<Entity> Accs;
         }
 
@@ -649,7 +655,7 @@ namespace JunctionRules.Systems
                 // whose path takes an access), once per lane and frame
                 if (accs.Length == 0 && NearLane(lane.m_Lane, pedFlags))
                 {
-                    NearAccessLanes(lane.m_Lane, c, ref accs);
+                    NearAccessLanes(lane.m_Lane, c, pedFlags, ref accs);
                     if (accs.Length > 0) Add(AccessClearCounts.CorridorNearFound, 1);
                 }
                 if (accs.Length == 0) return j;
@@ -708,10 +714,16 @@ namespace JunctionRules.Systems
                 {
                     Entity access = accs[k];
                     if (!GetCorridor(access, out Corridor cor) || cor.Closed == 0) continue;
-                    if (!AccessCorridor.Entry(ref cor.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _)) continue;
-                    AccessCorridor.Verdict v = AccessCorridor.Judge(true, true, insideNow, inCore, coreD, entryD, cor.CarBlocker == person);
+                    bool enters = AccessCorridor.Entry(ref cor.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _);
+                    // JR-T-053c (re-review R1): the span the car's own pedestrian test stops it for on this lane: a walker in it is never
+                    // held (the car waits for them), and nobody steps into it (held at its edge when that comes first)
+                    float wayD = CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref cor, out bool inWayNow, out float wayLimit);
+                    if (!enters && !(wayD < float.PositiveInfinity)) continue;
+                    AccessCorridor.Verdict v = AccessCorridor.JudgeWay(true, enters, insideNow, inCore, coreD, entryD, cor.CarBlocker == person || inWayNow, wayD, out bool atWay);
+                    if (inWayNow && v == AccessCorridor.Verdict.Inside) Add(AccessClearCounts.CorridorStopSpanFree, 1);
                     float limit = tp;
-                    if (v == AccessCorridor.Verdict.Hold)
+                    if (atWay) { limit = wayLimit; entryD = wayD; }
+                    else if (v == AccessCorridor.Verdict.Hold)
                     {
                         if (r.P[e - 1].z == 0f && r.P[e].z == 0f) limit = math.lerp(r.P[e - 1].w, r.P[e].w, f);
                         else if (entryD - endRun <= AccessCorridor.NextLaneSlack) limit = y;   // the edge lies just into the next lane: their lane's end
@@ -758,17 +770,28 @@ namespace JunctionRules.Systems
             /// <see cref="AccessCorridor.NearReach"/> (cars only, at most AccessClear.MaxFeeders); a car's current lane and first
             /// navigation lanes that are access lanes (SideConnection car lanes) are added. Cached per lane and frame.
             /// </summary>
-            private void NearAccessLanes(Entity walkLane, Curve c, ref FixedList64Bytes<Entity> accs)
+            private void NearAccessLanes(Entity walkLane, Curve c, int pedFlags, ref FixedList64Bytes<Entity> accs)
             {
-                if (m_Near.TryGetValue(walkLane, out NearAccesses na) && na.Frame == m_Frame)
+                bool known = m_Near.TryGetValue(walkLane, out NearAccesses na);
+                if (!known) na = default;
+                Bounds3 b = MathUtils.Bounds(c.m_Bezier);
+                // re-review L1: the cheap pre-gate (static, once per lane and sweep): an access lane of the road the lane's building
+                // (or the lane's own road edge) fronts within reach of the lane; none = no search at all
+                if (na.Gate == 0)
+                {
+                    na.Gate = (byte)(AccessNear(walkLane, pedFlags, new Bounds2(b.min.xz - AccessCorridor.NearReach, b.max.xz + AccessCorridor.NearReach)) ? 2 : 1);
+                    m_Near[walkLane] = na;
+                }
+                if (na.Gate == 1) { Add(AccessClearCounts.CorridorNearSkipped, 1); return; }
+                if (na.Searched != 0 && unchecked(m_Frame - na.Frame) < AccessCorridor.NearCacheFrames)
                 {
                     for (int k = 0; k < na.Accs.Length && accs.Length < accs.Capacity; k++) if (!accs.Contains(na.Accs[k])) accs.Add(na.Accs[k]);
                     return;
                 }
-                na = default;
+                na.Accs.Clear();
+                na.Searched = 1;
                 na.Frame = m_Frame;
                 Add(AccessClearCounts.CorridorNearSearches, 1);
-                Bounds3 b = MathUtils.Bounds(c.m_Bezier);
                 var it = new FeederIterator { m_Box = new Bounds2(b.min.xz - AccessCorridor.NearReach, b.max.xz + AccessCorridor.NearReach), m_Cars = m_CarLaneObjData };
                 m_MovingTree.Iterate(ref it);
                 if (it.m_Found.Length >= AccessClear.MaxFeeders) Add(AccessClearCounts.CorridorCapHits, 1);
@@ -782,6 +805,35 @@ namespace JunctionRules.Systems
                 }
                 m_Near[walkLane] = na;
                 for (int k = 0; k < na.Accs.Length && accs.Length < accs.Capacity; k++) if (!accs.Contains(na.Accs[k])) accs.Add(na.Accs[k]);
+            }
+
+            /// <summary>
+            /// JR-T-053c (re-review L1): the pre-gate of the proximity search. The road edge the walking lane belongs to: the
+            /// building's road (Building.m_RoadEdge) when a building owns it (up to 3 owner levels), else, for a side-connection
+            /// walking lane, its own owner (the road edge). True when one of that edge's access lanes (SideConnection car lanes) has
+            /// curve bounds meeting <paramref name="box"/>, or when no edge is known (then the search runs as before: F2 is kept).
+            /// </summary>
+            private bool AccessNear(Entity walkLane, int pedFlags, Bounds2 box)
+            {
+                Entity edge = Entity.Null, o = walkLane;
+                bool building = false;
+                for (int n = 0; n < 3; n++)
+                {
+                    if (!m_OwnerData.TryGetComponent(o, out Owner ow)) break;
+                    o = ow.m_Owner;
+                    if (n == 0 && (pedFlags & AccessCorridor.PedestrianSideConnection) != 0) edge = o;
+                    if (m_BuildingData.TryGetComponent(o, out Game.Buildings.Building bd)) { edge = bd.m_RoadEdge; building = true; break; }
+                }
+                if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0) return true;
+                if (edge == Entity.Null || !m_SubLanes.TryGetBuffer(edge, out DynamicBuffer<Game.Net.SubLane> subs)) return true;
+                for (int k = 0; k < subs.Length; k++)
+                {
+                    Entity l = subs[k].m_SubLane;
+                    if (!m_CarLaneData.TryGetComponent(l, out Game.Net.CarLane cl) || !AccessCrossing.IsAccessLane((uint)cl.m_Flags)) continue;
+                    if (!m_CurveData.TryGetComponent(l, out Curve lc)) continue;
+                    if (MathUtils.Intersect(MathUtils.Bounds(lc.m_Bezier).xz, box)) return true;
+                }
+                return false;
             }
 
             /// <summary>Adds a car lane when it is an access lane (a SideConnection car lane with a curve), once.</summary>
@@ -862,6 +914,7 @@ namespace JunctionRules.Systems
                 {
                     SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, ref cor.Pts, at, passed, ref tail);
                     passed = cl.m_Lane == access;
+                    AddCarLane(ref cor.Lanes, cl.m_Lane);
                 }
                 if (m_NavigationLanes.TryGetBuffer(car, out DynamicBuffer<CarNavigationLane> nav))
                 {
@@ -869,9 +922,11 @@ namespace JunctionRules.Systems
                     for (int k = 0; k < n && tail < AccessCorridor.Tail; k++)
                     {
                         SampleLane(nav[k].m_Lane, nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y, ref cor.Pts, at, passed, ref tail);
+                        AddCarLane(ref cor.Lanes, nav[k].m_Lane);
                         if (nav[k].m_Lane == access) passed = true;
                     }
                 }
+                AddCarLane(ref cor.Lanes, access);
                 // fallback: the path was not read (no lanes): the access lane itself
                 if (cor.Pts.Count < 2)
                 {
@@ -881,6 +936,45 @@ namespace JunctionRules.Systems
                 }
                 AccessCorridor.Finish(ref cor.Pts, carHalf);
                 return cor;
+            }
+
+            /// <summary>JR-T-053c: one of the closing car's lanes (once; at most 7).</summary>
+            private static void AddCarLane(ref FixedList64Bytes<Entity> lanes, Entity lane)
+            {
+                if (lane == Entity.Null || lanes.Length >= lanes.Capacity || lanes.Contains(lane)) return;
+                lanes.Add(lane);
+            }
+
+            /// <summary>
+            /// JR-T-053c (re-review R1): the car's own pedestrian test on the walker's current lane, as the car side runs it
+            /// (JRCarLaneSpeedIterator S2-08b NoPushPedestrian: the person's curve position against the overlap range of the car's
+            /// lane on this walking lane; B1 PersonInWay on an access, G23 PersonInPath elsewhere = Core AccessCorridor.StopSpan).
+            /// inWayNow = the walker stands in the span the car stops for; returns the route metres to that span's near edge when it
+            /// lies ahead on this lane (+infinity otherwise) and wayLimit = where to hold them before it (curve delta).
+            /// </summary>
+            private float CarStopSpan(Entity walkLane, float x, float y, float len, ref Corridor cor, out bool inWayNow, out float wayLimit)
+            {
+                inWayNow = false;
+                wayLimit = x;
+                float best = float.PositiveInfinity;
+                if (cor.Lanes.Length == 0 || !m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov)) return best;
+                float p = x * len, target = y * len;
+                for (int k = 0; k < ov.Length; k++)
+                {
+                    Entity other = ov[k].m_Other;
+                    if (!cor.Lanes.Contains(other)) continue;
+                    bool access = m_CarLaneData.TryGetComponent(other, out Game.Net.CarLane ocl) && AccessCrossing.IsAccessLane((uint)ocl.m_Flags);
+                    AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);
+                    float d = AccessCorridor.WayAhead(p, target, lo, hi, out bool inNow);
+                    if (inNow) { inWayNow = true; return 0f; }
+                    if (d < best)
+                    {
+                        best = d;
+                        float edge = target >= p ? lo - AccessCorridor.BackOff : hi + AccessCorridor.BackOff;
+                        wayLimit = math.saturate(edge / len);
+                    }
+                }
+                return best;
             }
 
             /// <summary>Samples a car lane from curve delta a to b every <see cref="AccessCorridor.SampleStep"/> m (within reach of the crossing); after the access lane (passed) only <see cref="AccessCorridor.Tail"/> m.</summary>
@@ -1494,7 +1588,7 @@ namespace JunctionRules.Systems
 
             public void Execute()
             {
-                // JR-T-053b: proximity results are per frame; the map is emptied every sweep
+                // JR-T-053b/c: proximity results (reused 16 frames) and the static pre-gate; the map is emptied every sweep
                 m_Near.Clear();
                 // JR-T-053: corridor walker states (not judged nor outside-tracked for a sweep period) and stale corridors
                 NativeArray<Entity> ck = m_CorrStates.GetKeyArray(Allocator.Temp);

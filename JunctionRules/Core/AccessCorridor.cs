@@ -20,7 +20,9 @@ namespace JunctionRules.Core
     ///   MARGIN (the <see cref="Margin"/> each side). A walker in the core is never held (they are in the car's path: they clear
     ///   it; never trapped). A walker in the margin whose route runs on into the core within <see cref="LookAhead"/> is held
     ///   where they stand (never moved forward, never pushed into the car); one whose route leaves goes on. A walker the car
-    ///   itself is stopped for (its blocker) is never held either (it waits for them). Live school gate (JR-T-053b probe, 1.6.2):
+    ///   itself is stopped for (its blocker) is never held either (it waits for them); JR-T-053c (re-review R1): nor is any walker
+    ///   in the span the car's own pedestrian test stops it for (<see cref="StopSpan"/>, <see cref="JudgeWay"/>), and walkers
+    ///   before that span are held at its edge when it comes before the corridor's. Live school gate (JR-T-053b probe, 1.6.2):
     ///   the cars' tracked path gives a core of 1.0-1.2 m half width on the straight lot lane and 1.5-1.95 m at the pavement
     ///   (the left turn's off-tracking); 70 % of the walkers who stopped a car stood in the core, 19 % in the margin only.</item>
     /// <item>Hysteresis, commit, max wait: as B2 (<see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>):
@@ -77,6 +79,13 @@ namespace JunctionRules.Core
         /// <summary>JR-T-053b (review F2): metres around a building's own walking lane searched for cars whose path takes an access.</summary>
         public const float NearReach = 8f;
 
+        /// <summary>
+        /// JR-T-053c (re-review L1): frames a proximity search result (accesses near one building path / side-connection lane, or
+        /// none) is reused. The walkers of one lane update in up to 16 slices: one search per lane per 16 frames instead of one per
+        /// frame; a car closing in is seen within 16 frames (0.27 s; the search reaches <see cref="NearReach"/> m beyond the lane).
+        /// </summary>
+        public const uint NearCacheFrames = 16u;
+
         /// <summary>Game.Net.PedestrianLaneFlags.SideConnection (mirrored): the link lane between a building's paths and the pavement.</summary>
         public const int PedestrianSideConnection = 0x10;
 
@@ -109,6 +118,8 @@ namespace JunctionRules.Core
             public int HoldLaneIndex;
             public int HoldLaneVersion;
             public float HoldLimit;
+            /// <summary>JR-T-053c (re-review L3): the hold's max-wait cap, decided when the hold starts and kept for it (0 = no hold yet, 1 = capped, 2 = uncapped).</summary>
+            public byte CapLatch;
         }
 
         /// <summary>The corridor episode key of one access lane (entity index, version); never 0.</summary>
@@ -329,16 +340,76 @@ namespace JunctionRules.Core
         /// <see cref="LookAhead"/> = HoldHere (held where they stand); in the margin otherwise = Leaving; outside with the edge
         /// within <see cref="LookAhead"/> = Hold (at the edge).
         /// </summary>
-        public static Verdict Judge(bool closed, bool enters, bool insideNow, bool inCore, float coreDist, float entryDist, bool carsBlocker)
+        public static Verdict Judge(bool closed, bool enters, bool insideNow, bool inCore, float coreDist, float entryDist, bool carsBlocker) =>
+            JudgeWay(closed, enters, insideNow, inCore, coreDist, entryDist, carsBlocker, float.PositiveInfinity, out _);
+
+        /// <summary>
+        /// JR-T-053c (re-review R1): <see cref="Judge"/> with the span the car itself stops for. The car's B1 / G23 test stops it for
+        /// a walker anywhere in its overlap range on their lane (<see cref="StopSpan"/>), and that range is wider than the core (the
+        /// access lane's width over the pavement; live school gate: 24 of 79 B1 blockers stood outside the core, q95 0.9 m beyond
+        /// it). A walker in that span must never be held there (the car waits for them while they wait for the car: one walker
+        /// served per max wait), and nobody else should step into it. So:
+        /// <list type="bullet">
+        /// <item>carStopsFor (the car's own blocker, or the walker stands in the car's stop span now) = Inside: never held, they clear it;</item>
+        /// <item>in the margin: HoldHere when the core OR the stop span lies ahead within <see cref="LookAhead"/>, else Leaving;</item>
+        /// <item>outside: held at the NEARER of the corridor edge and the stop span edge (wayDist: route metres to the span, +infinity
+        ///   when it is not ahead); holdAtWay = the span edge is the hold place.</item>
+        /// </list>
+        /// </summary>
+        public static Verdict JudgeWay(bool closed, bool enters, bool insideNow, bool inCore, float coreDist, float entryDist, bool carStopsFor, float wayDist, out bool holdAtWay)
         {
-            if (!closed || !enters) return Verdict.None;
-            if (carsBlocker) return Verdict.Inside;
-            if (insideNow)
+            holdAtWay = false;
+            if (!closed) return Verdict.None;
+            if (carStopsFor) return (enters || wayDist < float.PositiveInfinity) ? Verdict.Inside : Verdict.None;
+            if (enters && insideNow)
             {
                 if (inCore) return Verdict.Inside;
-                return coreDist <= LookAhead ? Verdict.HoldHere : Verdict.Leaving;
+                float ahead = coreDist < wayDist ? coreDist : wayDist;
+                return ahead <= LookAhead ? Verdict.HoldHere : Verdict.Leaving;
             }
-            return entryDist <= LookAhead ? Verdict.Hold : Verdict.None;
+            float e = enters ? entryDist : float.PositiveInfinity;
+            if (wayDist < e)
+            {
+                if (!(wayDist <= LookAhead)) return Verdict.None;
+                holdAtWay = true;
+                return Verdict.Hold;
+            }
+            return e <= LookAhead ? Verdict.Hold : Verdict.None;
+        }
+
+        /// <summary>
+        /// JR-T-053c (re-review R1): the span of a walking lane (metres from its start) in which the car's own pedestrian test fully
+        /// stops it for a standing walker, from the car lane's overlap range on that lane (rangeA / rangeB, curve deltas): on a
+        /// building access B1's <see cref="AccessCrossing.PersonInWay"/> (the range shrunk by
+        /// <see cref="AccessCrossing.InWayShrinkMetres"/>, a narrow range its middle point), elsewhere G23's
+        /// <see cref="CrossingPush.PersonInPath"/> (widened by its tolerance): exactly <see cref="AccessCrossing.FullStopApplies"/>.
+        /// </summary>
+        public static void StopSpan(float rangeA, float rangeB, float laneLength, bool accessLane, out float lo, out float hi)
+        {
+            float a = (rangeA < rangeB ? rangeA : rangeB) * laneLength, b = (rangeA < rangeB ? rangeB : rangeA) * laneLength;
+            if (accessLane)
+            {
+                lo = a + AccessCrossing.InWayShrinkMetres;
+                hi = b - AccessCrossing.InWayShrinkMetres;
+                if (hi < lo) { float mid = (lo + hi) * 0.5f; lo = mid; hi = mid; }
+            }
+            else
+            {
+                lo = a - CrossingPush.InPathToleranceMetres;
+                hi = b + CrossingPush.InPathToleranceMetres;
+            }
+        }
+
+        /// <summary>
+        /// JR-T-053c: a walker at p (m) walking toward target (m) on a lane with the car's stop span [lo, hi] (m): inNow = in it now;
+        /// returns the route metres to its near edge when it lies ahead (the target reaches it), else +infinity.
+        /// </summary>
+        public static float WayAhead(float p, float target, float lo, float hi, out bool inNow)
+        {
+            inNow = p >= lo && p <= hi;
+            if (inNow) return 0f;
+            if (target >= p) return p < lo && target >= lo ? lo - p : float.PositiveInfinity;
+            return p > hi && target <= hi ? p - hi : float.PositiveInfinity;
         }
 
         /// <summary>A verdict that holds the walker (at the edge, or where they stand in the margin).</summary>
@@ -407,7 +478,10 @@ namespace JunctionRules.Core
             {
                 w.OutsideKey = key;
                 w.OutsideFrame = frame;
-                return AccessClear.Step(ref w.Hold, fresh, key, true, false, frame, capped, out ev);
+                // re-review L3: the cap is latched per hold (the car's blocker flips while it creeps; the max wait must not fire
+                // mid-wait for that): a starting hold (none running at this key) decides it, a running hold keeps it
+                if (w.CapLatch == 0 || w.Hold.Key != key || w.Hold.Kind == AccessClear.KindNone || !fresh) w.CapLatch = (byte)(capped ? 1 : 2);
+                return AccessClear.Step(ref w.Hold, fresh, key, true, false, frame, w.CapLatch == 1, out ev);
             }
             // no closed corridor ahead: an episode still holding them clears over ClearUpdates (hysteresis), then commits
             if (has && w.Hold.Key != 0 && w.Hold.Kind != AccessClear.KindNone && fresh)

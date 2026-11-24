@@ -863,7 +863,11 @@ namespace JunctionRules.Core
         public const int CorridorNearSearches = 26;
         /// <summary>JR-T-053b (review F6): corridor car searches that hit a car cap (MaxCars on a lane / MaxFeeders): a closing car may be unread (corridor treated open).</summary>
         public const int CorridorCapHits = 27;
-        public const int Count = 28;
+        /// <summary>JR-T-053c (re-review R1): walker-updates let on because they stand in the span the closing car's own pedestrian test stops it for (B1 / G23; never held there).</summary>
+        public const int CorridorStopSpanFree = 28;
+        /// <summary>JR-T-053c (re-review L1): proximity searches skipped by the pre-gate (no access lane of the lane's road within reach).</summary>
+        public const int CorridorNearSkipped = 29;
+        public const int Count = 30;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -892,8 +896,9 @@ namespace JunctionRules.Core
                 + ", entered occupied " + d[CorridorEntered].ToString(ci)
                 + ", max-wait releases " + d[CorridorMaxWaitReleases].ToString(ci)
                 + ", margin holds " + d[CorridorMarginHolds].ToString(ci)
+                + ", stop-span free " + d[CorridorStopSpanFree].ToString(ci)
                 + ", built " + d[CorridorsBuilt].ToString(ci) + ", judged " + d[CorridorJudged].ToString(ci)
-                + ", near found " + d[CorridorNearFound].ToString(ci) + " (searches " + d[CorridorNearSearches].ToString(ci) + ")"
+                + ", near found " + d[CorridorNearFound].ToString(ci) + " (searches " + d[CorridorNearSearches].ToString(ci) + ", skipped " + d[CorridorNearSkipped].ToString(ci) + ")"
                 + (d[CorridorCapHits] > 0 ? ", corridor car cap hits " + d[CorridorCapHits].ToString(ci) : "")
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
@@ -905,7 +910,7 @@ namespace JunctionRules.Core
             for (int i = 0; i < PeopleOnAccessLanes; i++) if (d[i] != 0) return true;
             return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0
                 || d[CorridorHolds] != 0 || d[CorridorHeldUpdates] != 0 || d[CorridorClearWaits] != 0 || d[CorridorEntered] != 0 || d[CorridorMaxWaitReleases] != 0
-                || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0;
+                || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0;
         }
     }
 }
