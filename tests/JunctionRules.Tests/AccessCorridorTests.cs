@@ -550,6 +550,7 @@ namespace JunctionRules.Tests
                 && near.IndexOf("if (na.Gate == 1)") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("private bool AccessNear(Entity walkLane, int pedFlags, Bounds2 box)")
                 && sys.Contains("edge = bd.m_RoadEdge;") && sys.Contains("if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0) return true;"),
                 "L1: the pre-gate (an access lane of the lane's road within reach; unknown road = search as before) runs before the moving-object search");
+            Check(sys.Contains("if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;"), "L1: a building whose road edge is its own sub-net road (owned) is always searched (its access lanes sit on the public edge / node)");
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers)") && !sys.Contains("cj.Key, m_Frame, !final"), "F3: a waiter is uncapped only while the car stands for walkers");
             int iClosed = sys.IndexOf("if (!anyClosed) return j;"), iRoute = sys.IndexOf("var r = default(RoutePts);");
             Check(iClosed > 0 && iRoute > iClosed, "F4: the route is sampled only after a closed corridor is found");

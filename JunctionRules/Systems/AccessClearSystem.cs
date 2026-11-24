@@ -825,6 +825,10 @@ namespace JunctionRules.Systems
                     if (m_BuildingData.TryGetComponent(o, out Game.Buildings.Building bd)) { edge = bd.m_RoadEdge; building = true; break; }
                 }
                 if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0) return true;
+                // 3bc573a review: a building with its own sub-net road has Building.m_RoadEdge = that OWN road (RoadConnectionSystem checks the
+                // sub-net edges first), but its access lanes (SideConnection car lanes) are owned by the PUBLIC edge or node it joins, so the
+                // owned road's sub-lanes never hold one: gating on them would skip exactly the school / lot buildings F2 is for. Owned road = search.
+                if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;
                 if (edge == Entity.Null || !m_SubLanes.TryGetBuffer(edge, out DynamicBuffer<Game.Net.SubLane> subs)) return true;
                 for (int k = 0; k < subs.Length; k++)
                 {
