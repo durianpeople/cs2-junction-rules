@@ -1,0 +1,345 @@
+using System.Runtime.CompilerServices;
+
+namespace JunctionRules.Core
+{
+    /// <summary>
+    /// JR-T-053 (JR 1.6.3, owner 24 Nov 2026: "make a virtual corridor between exit/entrance of buildings and make sure
+    /// pedestrians don't cross there"): the access CORRIDOR. One general rule for every building access (a SideConnection
+    /// car lane: drive, lot entrance, depot gate; way out and way in):
+    /// <list type="bullet">
+    /// <item>The corridor is the area the car's path sweeps over the walking lanes: the car's own lanes (its current lane from its
+    ///   rear, its navigation lanes up to the access lane and a few metres past it), each point widened by the car's half width +
+    ///   <see cref="Margin"/>, plus the off-tracking of the car's outer front corner where the path turns
+    ///   (<see cref="OffTrack"/>). Built from the car's path, not from the pavement overlap span.</item>
+    /// <item>While a car is COMING to the access (G11's CarBlocks reach) or WAITING at it (standing, front within
+    ///   <see cref="AccessClear.WaitReach"/> before the crossing, any binding reason), or standing ON the crossing for walkers (its
+    ///   own blocker is a walker), no walker (person, pet, animal) ENTERS the corridor: they are held at its edge on whatever
+    ///   walking lane they are on (pavement, the building's own paths, unmarked crossings). A walker already inside is never
+    ///   held (they clear it; never trapped, never pushed into the car). The car goes as soon as the corridor is clear.</item>
+    /// <item>Hysteresis, commit, max wait: as B2 (<see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>):
+    ///   20 s per walker, then the game's behaviour.</item>
+    /// <item>Never: a marked zebra or signal crossing (JR-T-035, G23), the car side (B1: a walker in the car's way still stops it),
+    ///   a car standing on the crossing for anything else (queued, road traffic on the crossing: the game's clamp + the people
+    ///   pass 0.3.6 decide).</item>
+    /// </list>
+    /// Live cause (JR-T-053, school gate Lowrite Avenue, 1.6.2): 96 walkers stepped in front of waiting gate cars in 135 s; 46 on
+    /// the school's own gate path (B2 judged only pavement lanes with an access overlap), 18 while the car stood on the crossing
+    /// still on its lot lane (no game clamp, B2's gap &lt; 0), 5 while it waited for road traffic, 27 pavement walkers at the game
+    /// span edge (B2's hold place, inside the car's real sweep) or released by max wait.
+    ///
+    /// Pure logic, Burst-compatible (generic over <see cref="IPoints"/>, no allocation); tests/JunctionRules.Tests/AccessCorridorTests.cs.
+    /// </summary>
+    public static class AccessCorridor
+    {
+        /// <summary>Half a car's width when its prefab bounds are unread (m).</summary>
+        public const float CarHalfWidth = 0.95f;
+
+        /// <summary>Metres added each side of the car's body: the walker's body (~0.3 m) + a step.</summary>
+        public const float Margin = 0.5f;
+
+        /// <summary>Metres from a car's rear axle to its front corner (off-tracking of the outer front corner in a turn).</summary>
+        public const float FrontOverhang = 3.0f;
+
+        /// <summary>Most off-tracking added to the half width (m).</summary>
+        public const float MaxOffTrack = 1.0f;
+
+        /// <summary>Path vertices either side whose turn widens a vertex (the corner swings out before and after the bend).</summary>
+        public const int TurnWindow = 1;
+
+        /// <summary>Metres between corridor samples along the car's lanes.</summary>
+        public const float SampleStep = 1.0f;
+
+        /// <summary>Most corridor points kept (more: the rest of the path is not read).</summary>
+        public const int MaxPoints = 40;
+
+        /// <summary>Corridor points are kept within this many metres of the access point (the rest of a long lane is irrelevant).</summary>
+        public const float Reach = 12f;
+
+        /// <summary>Metres of the car's path kept past the access lane (a way in: the lot lane over the pavement).</summary>
+        public const float Tail = 6f;
+
+        /// <summary>Metres of a walker's route judged ahead (their current lane, then the next path lanes).</summary>
+        public const float LookAhead = 8f;
+
+        /// <summary>Metres between walker route samples.</summary>
+        public const float RouteStep = 0.5f;
+
+        /// <summary>Most walker route samples.</summary>
+        public const int MaxRoute = 24;
+
+        /// <summary>Most lanes of a walker's route read (current + next path lanes).</summary>
+        public const int MaxRouteLanes = 3;
+
+        /// <summary>A walker is held this far before the corridor edge along their route (m; their braking may overshoot a little).</summary>
+        public const float BackOff = 0.15f;
+
+        /// <summary>
+        /// An edge on the walker's NEXT lane: held at the end of their current lane only when that end is at most this far
+        /// before the edge (m); farther: judged again once they are on that lane.
+        /// </summary>
+        public const float NextLaneSlack = 1.5f;
+
+        /// <summary>
+        /// The walker's time across the corridor for G11's CarBlocks (s): a corridor is ~3 m wide (car + margins) at 1.3 m/s;
+        /// CarBlocks adds its own 1 s. One value per access (the corridor is shared by every walker on it).
+        /// </summary>
+        public const float ClearSeconds = 2.5f;
+
+        /// <summary>Per walker: the corridor hold episode (<see cref="AccessClear.State"/>, its own map: keys never flip with B2's) and the "entered" tracking.</summary>
+        public struct WalkerState
+        {
+            public AccessClear.State Hold;
+            /// <summary>Key of the closed corridor the walker was last judged OUTSIDE of (0: none).</summary>
+            public uint OutsideKey;
+            public uint OutsideFrame;
+            /// <summary>Where the last hold put them (lane entity index / version, curve delta): the hysteresis updates hold them there.</summary>
+            public int HoldLaneIndex;
+            public int HoldLaneVersion;
+            public float HoldLimit;
+        }
+
+        /// <summary>The corridor episode key of one access lane (entity index, version); never 0.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint Key(int accessLaneIndex, int accessLaneVersion) => AccessClear.EdgeKey(accessLaneIndex, accessLaneVersion, KeySlot, true);
+
+        /// <summary>A car standing with its front this far past the crossing start still stands ON it (m, plus its length).</summary>
+        public const float OnCrossingSlack = 4f;
+
+        /// <summary>The episode key's span slot for corridor holds (B2 span keys use 0..3).</summary>
+        public const int KeySlot = 8;
+
+        /// <summary>Points of a polyline (x, z in metres) with a half width per point (the corridor; 0 for a walker's route), read by index.</summary>
+        public interface IPoints
+        {
+            int Count { get; }
+            float X(int i);
+            float Z(int i);
+            float H(int i);
+            void SetH(int i, float h);
+        }
+
+        /// <summary>Sets every point's half width (<see cref="HalfAt"/>) once the car's path is read: the corridor is ready.</summary>
+        public static void Finish<T>(ref T pts, float carHalf) where T : struct, IPoints
+        {
+            int n = pts.Count;
+            for (int i = 0; i < n; i++) pts.SetH(i, HalfAt(ref pts, i, carHalf));
+        }
+
+        /// <summary>
+        /// The off-tracking of a car's outer front corner on a bend of radius R (m): sqrt(R^2 + overhang^2) - R, at most
+        /// <see cref="MaxOffTrack"/>. R &lt;= 0 (unknown) or infinite: 0.
+        /// </summary>
+        public static float OffTrack(float radius, float overhang)
+        {
+            if (!(radius > 0f) || float.IsInfinity(radius)) return 0f;
+            float o = overhang > 0f ? overhang : 0f;
+            float off = (float)System.Math.Sqrt(radius * radius + o * o) - radius;
+            return off < 0f ? 0f : off > MaxOffTrack ? MaxOffTrack : off;
+        }
+
+        /// <summary>The turn radius at vertex i (m) from its neighbours: mean segment length / turning angle; infinity when straight or an end.</summary>
+        public static float RadiusAt<T>(ref T pts, int i) where T : struct, IPoints
+        {
+            int n = pts.Count;
+            if (i <= 0 || i >= n - 1) return float.PositiveInfinity;
+            float ax = pts.X(i) - pts.X(i - 1), az = pts.Z(i) - pts.Z(i - 1);
+            float bx = pts.X(i + 1) - pts.X(i), bz = pts.Z(i + 1) - pts.Z(i);
+            float la = (float)System.Math.Sqrt(ax * ax + az * az), lb = (float)System.Math.Sqrt(bx * bx + bz * bz);
+            if (!(la > 1e-4f) || !(lb > 1e-4f)) return float.PositiveInfinity;
+            float c = (ax * bx + az * bz) / (la * lb);
+            c = c > 1f ? 1f : c < -1f ? -1f : c;
+            float ang = (float)System.Math.Acos(c);
+            if (!(ang > 1e-3f)) return float.PositiveInfinity;
+            return 0.5f * (la + lb) / ang;
+        }
+
+        /// <summary>The corridor half width at vertex i: car half width + <see cref="Margin"/> + the largest off-tracking within <see cref="TurnWindow"/> vertices.</summary>
+        public static float HalfAt<T>(ref T pts, int i, float carHalf) where T : struct, IPoints
+        {
+            float off = 0f;
+            for (int k = i - TurnWindow; k <= i + TurnWindow; k++)
+            {
+                float o = OffTrack(RadiusAt(ref pts, k), FrontOverhang);
+                if (o > off) off = o;
+            }
+            return (carHalf > 0f ? carHalf : CarHalfWidth) + Margin + off;
+        }
+
+        /// <summary>
+        /// Clearance of point (x, z) from a finished corridor (<see cref="Finish"/>): distance to the car's path minus the half
+        /// width there (interpolated along each segment; m; &lt;= 0 = inside). No path (fewer than 2 points): +infinity.
+        /// </summary>
+        public static float Clearance<T>(ref T pts, float x, float z) where T : struct, IPoints
+        {
+            int n = pts.Count;
+            if (n < 2) return float.PositiveInfinity;
+            float best = float.PositiveInfinity;
+            float hPrev = pts.H(0);
+            for (int i = 0; i < n - 1; i++)
+            {
+                float hNext = pts.H(i + 1);
+                float ax = pts.X(i), az = pts.Z(i), dx = pts.X(i + 1) - ax, dz = pts.Z(i + 1) - az;
+                float l2 = dx * dx + dz * dz;
+                float t = l2 > 1e-8f ? ((x - ax) * dx + (z - az) * dz) / l2 : 0f;
+                t = t < 0f ? 0f : t > 1f ? 1f : t;
+                float px = ax + dx * t - x, pz = az + dz * t - z;
+                float d = (float)System.Math.Sqrt(px * px + pz * pz) - (hPrev + (hNext - hPrev) * t);
+                if (d < best) best = d;
+                hPrev = hNext;
+            }
+            return best;
+        }
+
+        /// <summary>(x, z) lies inside the corridor (clearance &lt;= 0).</summary>
+        public static bool Inside<T>(ref T pts, float x, float z) where T : struct, IPoints => Clearance(ref pts, x, z) <= 0f;
+
+        /// <summary>What the corridor says about one walker this update.</summary>
+        public enum Verdict
+        {
+            /// <summary>No closed corridor on the walker's way (or the route never enters it within <see cref="LookAhead"/>).</summary>
+            None = 0,
+            /// <summary>The walker would enter a closed corridor: hold at its edge.</summary>
+            Hold = 1,
+            /// <summary>The walker is inside a closed corridor: never held, they clear it (the car waits for them).</summary>
+            Inside = 2,
+        }
+
+        /// <summary>
+        /// A walker's route (route[0] = where they are, then samples along their lanes) against one corridor. insideNow: route[0]
+        /// is inside. Otherwise the first sample inside is k (k &gt;= 1) and the edge lies on the segment k-1 -&gt; k at fraction f
+        /// (bisection, <see cref="BackOff"/> before the edge); entryDist = route metres to that point; exitDist = route metres to
+        /// the first sample past it that is outside again (the route's end when none: the walker's time across). False = the route
+        /// never enters it.
+        /// </summary>
+        public static bool Entry<TC, TR>(ref TC corridor, ref TR route, out bool insideNow, out int k, out float f, out float entryDist, out float exitDist)
+            where TC : struct, IPoints where TR : struct, IPoints
+        {
+            insideNow = false;
+            k = -1;
+            f = 0f;
+            entryDist = exitDist = 0f;
+            int n = route.Count;
+            if (n < 1 || corridor.Count < 2) return false;
+            if (Clearance(ref corridor, route.X(0), route.Z(0)) <= 0f)
+            {
+                insideNow = true;
+                return true;
+            }
+            float run = 0f;
+            for (int i = 1; i < n; i++)
+            {
+                float sx = route.X(i) - route.X(i - 1), sz = route.Z(i) - route.Z(i - 1);
+                float sl = (float)System.Math.Sqrt(sx * sx + sz * sz);
+                if (Clearance(ref corridor, route.X(i), route.Z(i)) > 0f) { run += sl; continue; }
+                // the edge lies on segment i-1 -> i: bisection for the last outside fraction
+                float lo = 0f, hi = 1f;
+                for (int it = 0; it < 10; it++)
+                {
+                    float m = 0.5f * (lo + hi);
+                    if (Clearance(ref corridor, route.X(i - 1) + sx * m, route.Z(i - 1) + sz * m) > 0f) lo = m; else hi = m;
+                }
+                float back = sl > 1e-4f ? BackOff / sl : 0f;
+                f = lo - back < 0f ? 0f : lo - back;
+                k = i;
+                entryDist = run + sl * f;
+                // exit: the first later sample outside again
+                float r2 = run + sl;
+                exitDist = r2;
+                for (int j = i + 1; j < n; j++)
+                {
+                    float ex = route.X(j) - route.X(j - 1), ez = route.Z(j) - route.Z(j - 1);
+                    r2 += (float)System.Math.Sqrt(ex * ex + ez * ez);
+                    exitDist = r2;
+                    if (Clearance(ref corridor, route.X(j), route.Z(j)) > 0f) break;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The corridor is CLOSED by this car (Core decision, all distances along the car's path, m):
+        /// <list type="bullet">
+        /// <item>moving before the crossing (gap &gt; 0): G11's CarBlocks (it reaches the crossing before the walker is across + 1 s);</item>
+        /// <item>moving on the crossing (front past its start, rear not past its end): closed;</item>
+        /// <item>standing before it within <see cref="AccessClear.WaitReach"/> (waiting at the access, any binding reason: exit give-way,
+        ///   people, room): closed (waiting = true);</item>
+        /// <item>standing ON it: closed only when its own blocker is a walker (it waits for people; walkerBound); otherwise the
+        ///   game's clamp and the people pass (0.3.6) decide.</item>
+        /// </list>
+        /// takes = the car's path takes this access lane (its current or navigation lanes); otherwise never.
+        /// </summary>
+        public static bool CarCloses(float gap, bool rearPast, float speed, float braking, float clearTime, bool takes, bool walkerBound, float carLength, out bool waiting)
+        {
+            waiting = false;
+            if (!takes || rearPast) return false;
+            bool standing = speed < UnmarkedCrossing.StandingSpeed && speed > -UnmarkedCrossing.StandingSpeed;
+            if (gap > 0f)
+            {
+                if (!standing) return AccessClear.CarBlocks(gap, speed, braking, clearTime);
+                if (gap > AccessClear.WaitReach) return false;
+                waiting = true;
+                return true;
+            }
+            if (gap == 0f && standing) { waiting = true; return true; }
+            if (!(gap >= -((carLength > 0f ? carLength : 0f) + OnCrossingSlack))) return false;
+            if (!standing) return true;
+            waiting = walkerBound;
+            return walkerBound;
+        }
+
+        /// <summary>The verdict for one walker and one closed corridor (see <see cref="Entry"/>).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Verdict Judge(bool closed, bool enters, bool insideNow, float entryDist)
+        {
+            if (!closed || !enters) return Verdict.None;
+            if (insideNow) return Verdict.Inside;
+            return entryDist <= LookAhead ? Verdict.Hold : Verdict.None;
+        }
+
+        /// <summary>The walker's lane is one the corridor judges: a pavement / path lane or an UNMARKED crossing (Crosswalk + Unsafe); never a marked zebra or signal crossing (JR-T-035, G23).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WalkingLane(int pedestrianLaneFlags) =>
+            (pedestrianLaneFlags & ZebraSections.PedestrianCrosswalk) == 0 || (pedestrianLaneFlags & ZebraSections.PedestrianUnsafe) != 0;
+
+        /// <summary>
+        /// "Entered an occupied corridor" (the failure counter): the walker was judged outside this closed corridor (same key) within
+        /// <see cref="AccessClear.StaleFrames"/> and is inside it now while it is still closed.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Entered(bool wasOutside, uint lastKey, uint lastFrame, uint key, uint frame, bool closed, bool insideNow) =>
+            closed && insideNow && wasOutside && lastKey == key && unchecked(frame - lastFrame) <= AccessClear.StaleFrames;
+
+        /// <summary>
+        /// One judgement of a walker against the closed corridors on their way (the system's per-walker step; pure). verdict: as
+        /// <see cref="Judge"/>, key = the corridor's key (0 when none). Updates the walker state; returns whether to hold now
+        /// (hysteresis, commit and max wait from <see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>).
+        /// capped = false for a waiter (no max wait). entered = the walker just entered an occupied corridor (counter).
+        /// </summary>
+        public static bool Step(ref WalkerState w, bool has, Verdict verdict, uint key, uint frame, bool capped, out AccessClear.Event ev, out bool entered)
+        {
+            ev = AccessClear.Event.None;
+            entered = false;
+            bool fresh = AccessClear.Fresh(has, w.Hold, frame);
+            if (verdict == Verdict.Inside)
+            {
+                entered = Entered(w.OutsideKey != 0, w.OutsideKey, w.OutsideFrame, key, frame, true, true);
+                w.OutsideKey = 0;
+                // never held inside; the episode at this key is over (they clear it)
+                if (w.Hold.Key == key) { w.Hold.Kind = AccessClear.KindNone; w.Hold.Clear = 0; }
+                w.Hold.Last = frame;
+                return false;
+            }
+            if (verdict == Verdict.Hold)
+            {
+                w.OutsideKey = key;
+                w.OutsideFrame = frame;
+                return AccessClear.Step(ref w.Hold, fresh, key, true, false, frame, capped, out ev);
+            }
+            // no closed corridor ahead: an episode still holding them clears over ClearUpdates (hysteresis), then commits
+            if (has && w.Hold.Key != 0 && w.Hold.Kind != AccessClear.KindNone && fresh)
+                return AccessClear.Step(ref w.Hold, true, w.Hold.Key, false, false, frame, capped, out ev);
+            return false;
+        }
+    }
+}

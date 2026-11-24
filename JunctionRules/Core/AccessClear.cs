@@ -841,7 +841,21 @@ namespace JunctionRules.Core
         public const int WaitingCarUpdates = 15;
         /// <summary>JR-T-052: moving-object searches for cars on a lane feeding an access (the new cost driver; only for a person about to step on with no car seen yet).</summary>
         public const int FeederSearches = 16;
-        public const int Count = 17;
+        /// <summary>JR-T-053: corridor hold episodes (per walker and access): a walker held at the edge of a closed access corridor.</summary>
+        public const int CorridorHolds = 17;
+        /// <summary>JR-T-053: walker-updates held at a corridor edge (not in <see cref="HeldUpdates"/>).</summary>
+        public const int CorridorHeldUpdates = 18;
+        /// <summary>JR-T-053: corridor clear-waits: walker-updates inside a closed corridor (the car waits for them to clear it; never held).</summary>
+        public const int CorridorClearWaits = 19;
+        /// <summary>JR-T-053: walkers who ENTERED an occupied (closed) corridor (judged outside it, then inside within 64 frames): the failure count.</summary>
+        public const int CorridorEntered = 20;
+        /// <summary>JR-T-053: corridor max-wait releases (20 s give-way / 60 s per walker ran out: the game's behaviour).</summary>
+        public const int CorridorMaxWaitReleases = 21;
+        /// <summary>JR-T-053: corridors built (one per access lane and frame: the car path read; the new cost driver).</summary>
+        public const int CorridorsBuilt = 22;
+        /// <summary>JR-T-053: walker route judgements against a corridor (walker-updates; the per-walker cost).</summary>
+        public const int CorridorJudged = 23;
+        public const int Count = 24;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -865,6 +879,11 @@ namespace JunctionRules.Core
                 + (d[CapHits] > 0 ? ", car cap hits " + d[CapHits].ToString(ci) : "")
                 + (d[PlaceCapHits] > 0 ? ", place cap hits " + d[PlaceCapHits].ToString(ci) : "")
                 + (d[FeederSearches] > 0 ? ", feeder searches " + d[FeederSearches].ToString(ci) : "")
+                + ", corridor: holds " + d[CorridorHolds].ToString(ci) + " (updates " + d[CorridorHeldUpdates].ToString(ci) + ")"
+                + ", clear-waits " + d[CorridorClearWaits].ToString(ci)
+                + ", entered occupied " + d[CorridorEntered].ToString(ci)
+                + ", max-wait releases " + d[CorridorMaxWaitReleases].ToString(ci)
+                + ", built " + d[CorridorsBuilt].ToString(ci) + ", judged " + d[CorridorJudged].ToString(ci)
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 
@@ -873,7 +892,8 @@ namespace JunctionRules.Core
         {
             if (d == null || d.Length < Count) return false;
             for (int i = 0; i < PeopleOnAccessLanes; i++) if (d[i] != 0) return true;
-            return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0;
+            return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0
+                || d[CorridorHolds] != 0 || d[CorridorHeldUpdates] != 0 || d[CorridorClearWaits] != 0 || d[CorridorEntered] != 0 || d[CorridorMaxWaitReleases] != 0;
         }
     }
 }

@@ -1,0 +1,344 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using JunctionRules.Core;
+
+namespace JunctionRules.Tests
+{
+    /// <summary>
+    /// JR-T-053 (JR 1.6.3, owner 24 Nov 2026): the access CORRIDOR. Core/AccessCorridor.cs (geometry from the car's path, the
+    /// car's closing test, the walker's route entry, the per-walker step); system Systems/AccessClearSystem.cs (repo greps);
+    /// scenes extend the JR-T-047/051/052 stream model (B2Run: gate-path walkers, pets, the lot-lane blind spot, the corridor).
+    /// </summary>
+    internal static partial class Program
+    {
+        /// <summary>Test polyline (x, z, half width) for Core AccessCorridor.IPoints.</summary>
+        internal struct TPts : AccessCorridor.IPoints
+        {
+            public List<float[]> P;
+            public int Count => P.Count;
+            public float X(int i) => P[i][0];
+            public float Z(int i) => P[i][1];
+            public float H(int i) => P[i][2];
+            public void SetH(int i, float h) => P[i][2] = h;
+            public static TPts Of(IEnumerable<(float x, float z)> pts) => new TPts { P = pts.Select(q => new[] { q.x, q.z, 0f }).ToList() };
+        }
+
+        /// <summary>Points every <paramref name="step"/> m on a straight line from a to b (both ends).</summary>
+        private static IEnumerable<(float, float)> CLine(float ax, float az, float bx, float bz, float step = 1f)
+        {
+            float l = (float)Math.Sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
+            int n = Math.Max(1, (int)Math.Round(l / step));
+            for (int i = 0; i <= n; i++) yield return (ax + (bx - ax) * i / n, az + (bz - az) * i / n);
+        }
+
+        /// <summary>Points on a circular arc (centre, radius, from angle a0 to a1 in radians), about 1 m apart, ends excluded at a0.</summary>
+        private static IEnumerable<(float, float)> CArc(float cx, float cz, float r, float a0, float a1)
+        {
+            int n = Math.Max(2, (int)Math.Ceiling(Math.Abs(a1 - a0) * r));
+            for (int i = 1; i <= n; i++)
+            {
+                double a = a0 + (a1 - a0) * i / n;
+                yield return (cx + r * (float)Math.Cos(a), cz + r * (float)Math.Sin(a));
+            }
+        }
+
+        /// <summary>
+        /// The school gate as the model's corridor (live JR-T-053 geometry, simplified): the pavement's walking line is x = 0 (its
+        /// direction = z), the lot lane comes from the west along z = 0 (the drive centre) and the car turns LEFT onto the
+        /// northbound road lane (x = 3.75) on a 5 m radius (left-hand traffic, Lowrite Avenue one-way). The school's own gate path
+        /// runs beside the lot lane at z = -1.75 (its south walking lane) to the pavement at (0, -1.75).
+        /// </summary>
+        internal static TPts GatePathLeft()
+        {
+            var pts = new List<(float, float)>();
+            pts.AddRange(CLine(-14f, 0f, -1.25f, 0f));
+            pts.AddRange(CArc(-1.25f, 5f, 5f, -(float)Math.PI / 2, 0f));   // centre (-1.25, 5): from (-1.25, 0) east to (3.75, 5) north
+            pts.AddRange(CLine(3.75f, 5f, 3.75f, 12f).Skip(1));
+            var t = TPts.Of(pts);
+            AccessCorridor.Finish(ref t, AccessCorridor.CarHalfWidth);
+            return t;
+        }
+
+        internal sealed class CorrGeo
+        {
+            /// <summary>The corridor on the pavement's walking line, relative to the drive centre (m).</summary>
+            public float PaveLo, PaveHi;
+            /// <summary>Metres of the gate path (from the pavement) inside the corridor.</summary>
+            public float GateIn;
+        }
+
+        private const float CorrGateOffset = -1.75f, CorrGateLength = 10f, CorrPetSpeed = 1.6f;
+        /// <summary>The leaving car's real sweep over the pavement at the school gate (half, m; live JR-T-053: B1 blockers 0.35 m before the game span edge).</summary>
+        private const float CorrLiveSweep = 1.95f;
+        private static CorrGeo s_Corr;
+
+        /// <summary>The model's corridor, measured on <see cref="GatePathLeft"/> with Core AccessCorridor (both policies use it for the metrics).</summary>
+        internal static CorrGeo Corr
+        {
+            get
+            {
+                if (s_Corr != null) return s_Corr;
+                var t = GatePathLeft();
+                var g = new CorrGeo { PaveLo = float.MaxValue, PaveHi = float.MinValue };
+                for (float z = -6f; z <= 6f; z += 0.01f)
+                    if (AccessCorridor.Inside(ref t, 0f, z)) { g.PaveLo = Math.Min(g.PaveLo, z); g.PaveHi = Math.Max(g.PaveHi, z); }
+                for (float s = 0f; s <= CorrGateLength; s += 0.01f)
+                {
+                    if (!AccessCorridor.Inside(ref t, -s, CorrGateOffset)) break;
+                    g.GateIn = s;
+                }
+                s_Corr = g;
+                return g;
+            }
+        }
+
+        /// <summary>One corridor step of a model walker (Core AccessCorridor.Step), with the counters.</summary>
+        private static bool CorrStep(B2Person p, AccessCorridor.Verdict v, uint key, uint frame, ref B2Result res)
+        {
+            bool hold = AccessCorridor.Step(ref p.CSt, p.CHas, v, key, frame, !p.Waiter, out AccessClear.Event ev, out _);
+            p.CHas = true;
+            if (ev == AccessClear.Event.HoldStart) res.CorrHolds++;
+            if (ev == AccessClear.Event.MaxWait) res.CorrMaxWaits++;
+            if (hold && !p.CHeldOnce) { p.CHeldOnce = true; res.CorrHeld++; }
+            return hold;
+        }
+
+        private static void AccessCorridorCoreTests()
+        {
+            const float Eps = 1e-3f;
+            // off-tracking of the outer front corner
+            Check(Math.Abs(AccessCorridor.OffTrack(5f, 3f) - ((float)Math.Sqrt(34) - 5f)) < Eps, "off-tracking: R 5 m, overhang 3 m = sqrt(34) - 5 = 0.83 m");
+            Check(AccessCorridor.OffTrack(float.PositiveInfinity, 3f) == 0f && AccessCorridor.OffTrack(0f, 3f) == 0f && AccessCorridor.OffTrack(-1f, 3f) == 0f, "off-tracking: straight / unknown = 0");
+            Check(AccessCorridor.OffTrack(1f, 3f) == AccessCorridor.MaxOffTrack, "off-tracking capped (tight turn)");
+
+            // 1. straight out: car half + margin on both sides, nothing more
+            var straight = TPts.Of(CLine(-10f, 0f, 10f, 0f));
+            AccessCorridor.Finish(ref straight, 0.95f);
+            float h = 0.95f + AccessCorridor.Margin;
+            Check(Math.Abs(straight.H(5) - h) < Eps && Math.Abs(straight.H(0) - h) < Eps, "straight out: half width = car half + margin (1.45 m)");
+            Check(AccessCorridor.Inside(ref straight, 0f, h - 0.02f) && AccessCorridor.Inside(ref straight, 0f, -(h - 0.02f))
+                && !AccessCorridor.Inside(ref straight, 0f, h + 0.02f) && !AccessCorridor.Inside(ref straight, 0f, -(h + 0.02f)), "straight out: both sides, edge at 1.45 m");
+            Check(!AccessCorridor.Inside(ref straight, 0f, 1.75f), "straight out: a parallel gate path 1.75 m beside the car stays outside");
+            Check(Math.Abs(AccessCorridor.Clearance(ref straight, 0f, 3f) - (3f - h)) < Eps, "clearance = distance - half width");
+            var one = TPts.Of(new[] { (0f, 0f) });
+            Check(float.IsPositiveInfinity(AccessCorridor.Clearance(ref one, 0f, 0f)), "no path (one point): never inside");
+            var wide = TPts.Of(CLine(-10f, 0f, 10f, 0f));
+            AccessCorridor.Finish(ref wide, 1.25f);
+            Check(Math.Abs(wide.H(3) - 1.75f) < Eps, "a wider car (bus, 2.5 m) widens the corridor");
+
+            // 2. turn LEFT out (left-hand traffic: onto the near lane): the bend widens it, the gate path's end is covered
+            var left = GatePathLeft();
+            CorrGeo g = Corr;
+            Check(g.PaveLo < -h && g.PaveHi > h, $"turn left out: wider than straight on the pavement ({g.PaveLo:0.00} .. {g.PaveHi:0.00} m)");
+            Check(g.GateIn > 0.5f && g.GateIn < 4f, $"turn left out: the bend's outer side covers the gate path's last {g.GateIn:0.0} m, not the whole path");
+            Check(!AccessCorridor.Inside(ref left, -8f, CorrGateOffset), "turn left out: the gate path 8 m back (beside the straight lot lane) is outside");
+            Check(AccessCorridor.Inside(ref left, 3.75f, 8f) && !AccessCorridor.Inside(ref left, 0f, 8f), "turn left out: the road lane past the bend is in it, the pavement beside it is not");
+
+            // 3. turn RIGHT out (across the road): mirror image, the outer side is the north side
+            var rightPts = new List<(float, float)>();
+            rightPts.AddRange(CLine(-14f, 0f, -1.25f, 0f));
+            rightPts.AddRange(CArc(-1.25f, -5f, 5f, (float)Math.PI / 2, 0f));
+            rightPts.AddRange(CLine(3.75f, -5f, 3.75f, -12f).Skip(1));
+            var right = TPts.Of(rightPts);
+            AccessCorridor.Finish(ref right, AccessCorridor.CarHalfWidth);
+            Check(AccessCorridor.Inside(ref right, -0.3f, 1.75f) && !AccessCorridor.Inside(ref right, -8f, 1.75f), "turn right out: the mirrored gate path's end is covered, its far part is not");
+
+            // 4. turn IN (from the road into the lot): the same path backwards gives the same corridor
+            var inPts = TPts.Of(Enumerable.Range(0, left.Count).Select(i => (left.X(left.Count - 1 - i), left.Z(left.Count - 1 - i))));
+            AccessCorridor.Finish(ref inPts, AccessCorridor.CarHalfWidth);
+            bool same = true;
+            for (float x = -6f; x <= 5f; x += 0.25f)
+                for (float z = -4f; z <= 8f; z += 0.25f)
+                    same &= Math.Abs(AccessCorridor.Clearance(ref inPts, x, z) - AccessCorridor.Clearance(ref left, x, z)) < 1e-3f;
+            Check(same, "turn in: the corridor does not depend on the direction (both directions, one area)");
+
+            // 5. walker routes: pavement (along z at x = 0), the gate path (along x at z = -1.75), an unmarked crossing (across)
+            var pave = TPts.Of(CLine(0f, -12f, 0f, 8f, 0.5f));
+            Check(AccessCorridor.Entry(ref left, ref pave, out bool inNow, out int k, out float f, out float ed, out float xd) && !inNow,
+                "pavement walker heading for the corridor: enters it");
+            float holdZ = pave.Z(k - 1) + (pave.Z(k) - pave.Z(k - 1)) * f;
+            Check(Math.Abs(holdZ - (g.PaveLo - AccessCorridor.BackOff)) < 0.03f && !AccessCorridor.Inside(ref left, 0f, holdZ), $"pavement walker: held at the corridor edge ({holdZ:0.00} m, outside)");
+            Check(Math.Abs(ed - (holdZ + 12f)) < 0.03f && xd > ed && xd - ed > g.PaveHi - g.PaveLo - 0.6f, "entry / exit distances along the route");
+            Check(AccessCorridor.Judge(true, true, inNow, ed) == AccessCorridor.Verdict.None, "edge farther than the look-ahead (8 m): not judged yet");
+            var paveNear = TPts.Of(CLine(0f, -4f, 0f, 4f, 0.5f));
+            AccessCorridor.Entry(ref left, ref paveNear, out inNow, out _, out _, out ed, out _);
+            Check(AccessCorridor.Judge(true, true, inNow, ed) == AccessCorridor.Verdict.Hold && AccessCorridor.Judge(false, true, inNow, ed) == AccessCorridor.Verdict.None,
+                "pavement walker within the look-ahead: held while closed, free when open");
+            var gate = TPts.Of(CLine(-9f, CorrGateOffset, 0f, CorrGateOffset, 0.5f));
+            Check(AccessCorridor.Entry(ref left, ref gate, out inNow, out k, out f, out ed, out _) && !inNow, "gate-path walker: enters the corridor on the gate path");
+            float holdX = gate.X(k - 1) + (gate.X(k) - gate.X(k - 1)) * f;
+            Check(Math.Abs(holdX - (-g.GateIn - AccessCorridor.BackOff)) < 0.1f, $"gate-path walker: held at the corridor edge on the gate path ({holdX:0.00} m)");
+            var across = TPts.Of(CLine(-3f, 6f, -3f, -6f, 0.5f));
+            Check(AccessCorridor.Entry(ref left, ref across, out inNow, out _, out _, out ed, out _) && !inNow && ed > 0f, "walker on a crossing over the lot lane: held at its edge");
+            var inside = TPts.Of(CLine(0f, 0.2f, 0f, 6f, 0.5f));
+            Check(AccessCorridor.Entry(ref left, ref inside, out inNow, out _, out _, out _, out _) && inNow
+                && AccessCorridor.Judge(true, true, inNow, 0f) == AccessCorridor.Verdict.Inside, "walker inside: Inside (never held, they clear it)");
+            var away = TPts.Of(CLine(0f, -3f, 0f, -8f, 0.5f));
+            Check(!AccessCorridor.Entry(ref left, ref away, out _, out _, out _, out _, out _), "walker walking away: never enters");
+
+            // 6. the car closes the corridor (moving / waiting / on the crossing for walkers)
+            float brk = 10f * 10f / 10f;
+            Check(AccessCorridor.CarCloses(8f, false, 10f, brk, AccessCorridor.ClearSeconds, true, false, 4.5f, out bool w) && !w, "coming: G11 CarBlocks (10 m/s, 8 m away)");
+            Check(!AccessCorridor.CarCloses(200f, false, 10f, brk, AccessCorridor.ClearSeconds, true, false, 4.5f, out _), "coming but far: open");
+            Check(AccessCorridor.CarCloses(2f, false, 0f, 0f, AccessCorridor.ClearSeconds, true, false, 4.5f, out w) && w, "waiting within 4 m, any reason (road traffic): closed, waiting");
+            Check(AccessCorridor.CarCloses(0f, false, 0f, 0f, AccessCorridor.ClearSeconds, true, false, 4.5f, out w) && w, "waiting right at the crossing: closed");
+            Check(!AccessCorridor.CarCloses(AccessClear.WaitReach + 0.5f, false, 0f, 0f, AccessCorridor.ClearSeconds, true, true, 4.5f, out _), "standing farther back (queued): open");
+            Check(AccessCorridor.CarCloses(-1.5f, false, 0f, 0f, AccessCorridor.ClearSeconds, true, true, 4.5f, out w) && w, "standing ON the crossing for walkers: closed");
+            Check(!AccessCorridor.CarCloses(-1.5f, false, 0f, 0f, AccessCorridor.ClearSeconds, true, false, 4.5f, out _), "standing ON the crossing for anything else: open (game clamp + people pass 0.3.6)");
+            Check(AccessCorridor.CarCloses(-1.5f, false, 3f, 1f, AccessCorridor.ClearSeconds, true, false, 4.5f, out w) && !w, "moving on the crossing: closed");
+            Check(!AccessCorridor.CarCloses(-1.5f, true, 3f, 1f, AccessCorridor.ClearSeconds, true, false, 4.5f, out _), "rear past the crossing: open");
+            Check(!AccessCorridor.CarCloses(-20f, false, 3f, 1f, AccessCorridor.ClearSeconds, true, false, 4.5f, out _), "far past (beyond its length + 4 m): open");
+            Check(!AccessCorridor.CarCloses(2f, false, 0f, 0f, AccessCorridor.ClearSeconds, false, true, 4.5f, out _), "a car whose path does not take the access: open");
+
+            // 7. walking lanes: pavement / paths and unmarked crossings judged; marked zebras / signal crossings never (JR-T-035, G23)
+            Check(AccessCorridor.WalkingLane(0) && AccessCorridor.WalkingLane(ZebraSections.PedestrianCrosswalk | ZebraSections.PedestrianUnsafe)
+                && !AccessCorridor.WalkingLane(ZebraSections.PedestrianCrosswalk), "walking lanes: pavement + unmarked crossing yes, marked zebra no");
+
+            // 8. the per-walker step: hold, inside never held, entered, max wait, waiter uncapped, hysteresis, commit
+            uint key = AccessCorridor.Key(7, 1);
+            Check(key != 0 && key != AccessCorridor.Key(8, 1) && key != AccessClear.EdgeKey(7, 1, 0, true), "corridor keys: per access lane, never B2's span keys");
+            var ws = default(AccessCorridor.WalkerState);
+            uint fr = 1000;
+            bool hold = AccessCorridor.Step(ref ws, false, AccessCorridor.Verdict.Hold, key, fr, true, out var ev, out bool ent);
+            Check(hold && ev == AccessClear.Event.HoldStart && !ent && ws.OutsideKey == key, "hold: held at the edge, an episode starts");
+            hold = AccessCorridor.Step(ref ws, true, AccessCorridor.Verdict.Inside, key, fr + 16, true, out ev, out ent);
+            Check(!hold && ent, "a held walker found inside next update (released / pushed): never held, counted as entered");
+            hold = AccessCorridor.Step(ref ws, true, AccessCorridor.Verdict.Inside, key, fr + 32, true, out ev, out ent);
+            Check(!hold && !ent, "inside again: never held, counted once");
+            var ws2 = default(AccessCorridor.WalkerState);
+            AccessCorridor.Step(ref ws2, false, AccessCorridor.Verdict.Inside, key, fr, true, out _, out ent);
+            Check(!ent, "already inside when the car came: not 'entered'");
+            // max wait 20 s per walker (capped), waiter uncapped
+            var wm = default(AccessCorridor.WalkerState);
+            bool released = false; float heldFor = 0f;
+            for (uint f2 = fr; f2 < fr + 40 * 60; f2 += 16)
+            {
+                bool hh = AccessCorridor.Step(ref wm, true, AccessCorridor.Verdict.Hold, key, f2, true, out ev, out _);
+                if (ev == AccessClear.Event.MaxWait) { released = true; break; }
+                if (hh) heldFor = (f2 - fr) / 60f;
+            }
+            Check(released && heldFor <= AccessClear.MaxWaitSeconds && heldFor > AccessClear.MaxWaitSeconds - 0.5f, $"max wait: released after 20 s (held {heldFor:0.0} s), then the game's behaviour");
+            Check(!AccessCorridor.Step(ref wm, true, AccessCorridor.Verdict.Hold, key, fr + 41 * 60, true, out _, out _), "max wait: not held again in the episode");
+            var wq = default(AccessCorridor.WalkerState);
+            bool still = true;
+            for (uint f2 = fr; f2 < fr + 40 * 60; f2 += 16) still &= AccessCorridor.Step(ref wq, true, AccessCorridor.Verdict.Hold, key, f2, false, out _, out _);
+            Check(still, "a waiter (path end, stop) is not capped: they wait anyway");
+            // hysteresis: one clear update still holds; the second clears and commits; a hold within the commit is ignored
+            var wh = default(AccessCorridor.WalkerState);
+            AccessCorridor.Step(ref wh, false, AccessCorridor.Verdict.Hold, key, fr, true, out _, out _);
+            bool h1 = AccessCorridor.Step(ref wh, true, AccessCorridor.Verdict.None, 0, fr + 16, true, out _, out _);
+            bool h2 = AccessCorridor.Step(ref wh, true, AccessCorridor.Verdict.None, 0, fr + 32, true, out ev, out _);
+            Check(h1 && !h2 && ev == AccessClear.Event.Cleared, "hysteresis: held one more update after the corridor opens, then cleared");
+            Check(!AccessCorridor.Step(ref wh, true, AccessCorridor.Verdict.Hold, key, fr + 48, true, out _, out _), "commit: a walker who was let go is not stopped again within 1.5 s");
+            Check(AccessCorridor.Step(ref wh, true, AccessCorridor.Verdict.Hold, key, fr + 48 + (uint)(AccessClear.CommitSeconds * 60) + 16, true, out _, out _), "after the commit: held again");
+            Check(!AccessCorridor.Step(ref ws2, false, AccessCorridor.Verdict.None, 0, fr, true, out _, out _), "no corridor, no episode: nothing");
+            Check(AccessCorridor.Entered(true, key, fr, key, fr + 64, true, true) && !AccessCorridor.Entered(true, key, fr, key, fr + 65, true, true)
+                && !AccessCorridor.Entered(true, key + 1, fr, key, fr + 16, true, true) && !AccessCorridor.Entered(true, key, fr, key, fr + 16, false, true), "entered: same corridor, within 64 frames, still closed");
+
+            // 9. B1 floor kept: a walker in the car's way still stops it (AccessCrossing untouched); a walker inside is never held
+            Check(AccessCrossing.PersonInWay(0.5f, 0.45f, 0.55f, 40f), "B1 floor: a walker in the car's way stops the car (unchanged)");
+
+            // 10. counters
+            var d = new long[AccessClearCounts.Count];
+            d[AccessClearCounts.CorridorHolds] = 3; d[AccessClearCounts.CorridorEntered] = 1; d[AccessClearCounts.CorridorClearWaits] = 9;
+            string tx = AccessClearCounts.Format(d, true);
+            Check(AccessClearCounts.Any(d) && tx.Contains("corridor: holds 3") && tx.Contains("entered occupied 1") && tx.Contains("clear-waits 9"), "corridor counters in the log / why text");
+            var d0 = new long[AccessClearCounts.Count]; d0[AccessClearCounts.CorridorsBuilt] = 5; d0[AccessClearCounts.CorridorJudged] = 9;
+            Check(!AccessClearCounts.Any(d0), "cost counters alone make no log line");
+        }
+
+        private static string CorrRow(B2Result r) =>
+            $"car-steps held by a walker {r.CarHeldSteps} | car wait mean/max/p95 {(r.CarWaits.Count > 0 ? r.CarWaits.Average() : 0):0.0} / {(r.CarWaits.Count > 0 ? r.CarWaits.Max() : 0):0.0} / {Pct(r.CarWaits, 0.95)} s"
+            + $" | entered occupied corridor {r.CorrEntered} | held at corridor edge {r.CorrHeld} ({r.CorrHolds} episodes) | max-wait releases {r.MaxWaits + r.CorrMaxWaits}"
+            + $" | walker wait added mean/max {(r.People > 0 ? r.PersonWait / r.People : 0):0.00} / {r.WalkerWaitMax:0.0} s | standing on drive {r.StandSteps} | cars {r.Cars} | walkers {r.People} (gate {r.GateWalkers}, pets {r.Pets})"
+            + $" | into in-way {r.PushedInWay} | held inside {r.TrappedHolds}";
+
+        /// <summary>
+        /// JR-T-053 scenes (20 x 600 s each): the school gate as live (stream both ways along the pavement, walkers out of the
+        /// school's own gate path beside the car, pets, a leaving car on the lot's own lane until 1.8 m past the pavement start, cars
+        /// waiting for road traffic). Before = c2836b8 (1.6.2), after = 1.6.3 (corridor). Then the JR-T-052 scenes with the corridor on.
+        /// </summary>
+        private static void AccessCorridorSceneTests()
+        {
+            B2Result Sum(int n, Func<int, B2Result> run) { B2Result r = default; for (int k = 0; k < n; k++) r = B2Sum(r, run(k)); return r; }
+            CorrGeo g = Corr;
+            Console.WriteLine($"  CORRIDOR geometry: pavement {g.PaveLo:0.00} .. {g.PaveHi:0.00} m about the drive centre, gate path last {g.GateIn:0.00} m (game span +-1.36, B2 widened +-2.86)");
+            var scenes = new (string Name, Func<int, bool, B2Result> Run)[]
+            {
+                ("school gate: stream 0.6 s + gate path 3 s, cars 10 s (80% leaving), pets 10%", (k, c) => B2Run(5000 + k, B2Policy.B2, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 0.8f, corridor: c, gateGap: 3f, petShare: 0.1f, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+                ("school gate + exit give-way 8 s (road traffic)", (k, c) => B2Run(5100 + k, B2Policy.B2, 600f, 1e9f, 0.6f, 15f, 1e9f, 0, carOut: 1f, roadHold: 8f, corridor: c, gateGap: 3f, petShare: 0.1f, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+                ("gate path only 2 s, cars 10 s leaving", (k, c) => B2Run(5200 + k, B2Policy.B2, 600f, 1e9f, 1e9f, 10f, 1e9f, 0, carOut: 1f, corridor: c, gateGap: 2f, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+                ("pavement stream only 0.6 s, cars 10 s (half leaving), lot lane", (k, c) => B2Run(5300 + k, B2Policy.B2, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 0.5f, corridor: c, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+                ("pets only: stream 1 s, cars 10 s", (k, c) => B2Run(5400 + k, B2Policy.B2, 600f, 1e9f, 1f, 10f, 1e9f, 0, carOut: 0.5f, corridor: c, petShare: 1f, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+                ("quiet: stream 5 s + gate 15 s, cars 30 s", (k, c) => B2Run(5500 + k, B2Policy.B2, 600f, 1e9f, 5f, 30f, 1e9f, 0, carOut: 0.5f, corridor: c, gateGap: 15f, lotOver: 1.8f, wayHalf: CorrLiveSweep)),
+            };
+            foreach (var sc in scenes)
+            {
+                B2Result before = Sum(20, k => sc.Run(k, false)), after = Sum(20, k => sc.Run(k, true));
+                Console.WriteLine($"  CORRIDOR {sc.Name}: c2836b8 [{CorrRow(before)}]");
+                Console.WriteLine($"  CORRIDOR {sc.Name}: 1.6.3   [{CorrRow(after)}]");
+                Check(after.PushedInWay == 0 && after.TrappedHolds == 0 && after.StandInner == 0, $"JR-T-053 {sc.Name}: never into a walker in the way, never trapped, nobody standing on the drive");
+                // stress (gate path only, a walker every 2 s): a walker still inside the gate path's covered end when the car comes joins
+                // the pavement in front of it; the game's clamp then holds them in the car's sweep (B1 + clamp, the people pass breaks it
+                // every 2 s) and the 20 s max wait (owner rule) feeds the held queue back in: down, not halved (open point for main)
+                if (sc.Name.StartsWith("gate path only"))
+                    Check(after.CorrEntered < before.CorrEntered && after.Cars > 2 * before.Cars, $"JR-T-053 {sc.Name}: entering down ({after.CorrEntered} vs {before.CorrEntered}), cars through more than doubled ({after.Cars} vs {before.Cars})");
+                else
+                    Check(after.CorrEntered * 2 <= before.CorrEntered + 4, $"JR-T-053 {sc.Name}: walkers entering an occupied corridor at least halved ({after.CorrEntered} vs {before.CorrEntered})");
+                Check(after.CarHeldSteps <= before.CarHeldSteps, $"JR-T-053 {sc.Name}: car-steps held by a walker not up ({after.CarHeldSteps} vs {before.CarHeldSteps})");
+                Check(after.CarWait <= before.CarWait * 1.02f + 1f, $"JR-T-053 {sc.Name}: cars wait no longer in total ({after.CarWait:0} vs {before.CarWait:0} s)");
+                Check(after.Cars >= before.Cars, $"JR-T-053 {sc.Name}: at least as many cars through ({after.Cars} vs {before.Cars})");
+                Check(before.CorrHolds == 0 && after.CorrHolds > 0, $"JR-T-053 {sc.Name}: corridor holds only with 1.6.3");
+                if (sc.Name.StartsWith("pets only")) Check(after.Pets > 0 && after.CorrHeld > 0, "JR-T-053 pets: pets are held at the corridor edge like people");
+            }
+            // regressions: the JR-T-052 waiting-car scenes with the corridor on (stock lot-lane geometry, no gate path)
+            var old = new (string Name, Func<int, bool, B2Result> Run)[]
+            {
+                ("JR-T-052 school out", (k, c) => B2Run(2000 + k, B2Policy.B2, 600f, 1e9f, 0.6f, 10f, 1e9f, 0, carOut: 0.5f, corridor: c)),
+                ("JR-T-052 exit give-way 8 s", (k, c) => B2Run(2400 + k, B2Policy.B2, 600f, 1e9f, 0.6f, 15f, 1e9f, 0, carOut: 1f, roadHold: 8f, corridor: c)),
+                ("JR-T-052 stream + waiters", (k, c) => B2Run(2500 + k, B2Policy.B2, 600f, 12f, 0.6f, 10f, 120f, 0, carOut: 0.5f, corridor: c)),
+                ("JR-T-051 crowd at the stop", (k, c) => B2Run(1000 + k, B2Policy.B2, 120f, 6f, 8f, 25f, 60f, 12, corridor: c)),
+            };
+            foreach (var sc in old)
+            {
+                B2Result before = Sum(10, k => sc.Run(k, false)), after = Sum(10, k => sc.Run(k, true));
+                Console.WriteLine($"  CORRIDOR regression {sc.Name}: 1.6.2 [{CorrRow(before)}]");
+                Console.WriteLine($"  CORRIDOR regression {sc.Name}: 1.6.3 [{CorrRow(after)}]");
+                Check(after.PushedInWay == 0 && after.TrappedHolds == 0 && after.StandInner <= before.StandInner, $"JR-T-053 regression {sc.Name}: never into in-way / trapped; standing on the drive not up");
+                // the old 1-D geometry (car body = game span less 0.4 m): B2 held walkers at the game span edge OUTSIDE the car's body; the
+                // corridor lets walkers already inside it clear it (owner rule), so a few now cross in front of the car: small, bounded
+                Check(after.Cars >= before.Cars - 1 && after.CarWait <= before.CarWait + 0.5f * after.Cars + 1f,
+                    $"JR-T-053 regression {sc.Name}: cars through ({after.Cars} vs {before.Cars}), car wait up at most 0.5 s per car ({after.CarWait:0} vs {before.CarWait:0} s; car-steps held {after.CarHeldSteps} vs {before.CarHeldSteps})");
+                Check(after.CorrEntered <= before.CorrEntered, $"JR-T-053 regression {sc.Name}: entering an occupied corridor not up ({after.CorrEntered} vs {before.CorrEntered})");
+            }
+        }
+
+        private static void AccessCorridorRepoTests()
+        {
+            string root = RepoRoot();
+            string sys = File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs"));
+            string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessCorridor.cs"));
+            Check(!core.Contains("using Unity") && !core.Contains("unsafe") && !core.Contains("new "), "Core corridor: pure C#, no Unity, no unsafe, no allocation");
+            Check(sys.Contains("if (m_RuleOn && AccessCorridor.WalkingLane((int)ped.m_Flags))") && sys.IndexOf("cj = JudgeCorridor(") < sys.IndexOf("changed = Person("),
+                "every walking lane is judged (pavement, the building's own paths, unmarked crossings), before B2");
+            Check(sys.Contains("if (corridorDecides) return changed;") && sys.IndexOf("if (corridorDecides) return changed;") < sys.IndexOf("if (StandingVehicle(b))"),
+                "a closed corridor decides give-way (B2's span give-way, which held walkers inside the car's sweep, is skipped)");
+            Check(sys.Contains("m_Corridors.TryGetValue(access, out cor) && cor.Frame == m_Frame") && sys.Contains("Add(AccessClearCounts.CorridorsBuilt, 1);"),
+                "the corridor is built once per access lane and frame (cost bounded)");
+            Check(sys.Contains("SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z") && sys.Contains("nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y"),
+                "the corridor follows the car's own lanes (current lane + navigation lanes), not the pavement span");
+            Check(sys.Contains("AccessCorridor.CarCloses(") && sys.Split("AccessCorridor.CarCloses(").Length - 1 == 3 && sys.Contains("WalkerBound("),
+                "closing cars: on the access lane, turning in from the road, on a feeding lane (lot); on-crossing only when walker-bound");
+            Check(sys.Contains("m_Walkers.IsWalker(cb.m_Blocker)") && sys.Contains("Walkers.Lanes(chunk"), "people and animals alike (shared Walkers)");
+            Check(sys.Contains("Hold(ref lane, navs, blockers, i, transform, prefab, curve, limit, forward, hd, geometry, radius, car, BlockerType.Crossing);")
+                && sys.Contains("limit = forward ? math.min(limit, math.max(x, tp)) : math.max(limit, math.min(x, tp));"), "held at the edge as the game's clamp, never moved forward");
+            Check(sys.Contains("Add(AccessClearCounts.CorridorEntered, 1);") && sys.Contains("Add(AccessClearCounts.CorridorClearWaits, 1);") && sys.Contains("Add(AccessClearCounts.CorridorHolds, 1);")
+                && sys.Contains("Add(AccessClearCounts.CorridorMaxWaitReleases, 1);") && sys.Contains("Add(AccessClearCounts.CorridorHeldUpdates, 1);"), "corridor counters");
+            Check(sys.Contains("m_CorrStates.Remove(ck[i])") && sys.Contains("m_Corridors.Remove(ak[i])") && sys.Contains("m_CorrStates.Clear();"), "corridor states swept and cleared with the rule off");
+            Check(core.Contains("public const float MaxWaitSeconds") == false && File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessClear.cs")).Contains("public const float MaxWaitSeconds = 20f;"),
+                "max wait 20 s unchanged (owner rule; the corridor uses AccessClear.Step)");
+        }
+    }
+}
