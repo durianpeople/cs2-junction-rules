@@ -14,8 +14,15 @@ namespace JunctionRules.Core
     /// <item>While a car is COMING to the access (G11's CarBlocks reach) or WAITING at it (standing, front within
     ///   <see cref="AccessClear.WaitReach"/> before the crossing, any binding reason), or standing ON the crossing for walkers (its
     ///   own blocker is a walker), no walker (person, pet, animal) ENTERS the corridor: they are held at its edge on whatever
-    ///   walking lane they are on (pavement, the building's own paths, unmarked crossings). A walker already inside is never
-    ///   held (they clear it; never trapped, never pushed into the car). The car goes as soon as the corridor is clear.</item>
+    ///   walking lane they are on (pavement, the building's own paths, unmarked crossings). The car goes as soon as the
+    ///   corridor is clear.</item>
+    /// <item>JR-T-053b (review F1): the corridor has a CORE (the car's body path: half width + off-tracking, no margin) and a
+    ///   MARGIN (the <see cref="Margin"/> each side). A walker in the core is never held (they are in the car's path: they clear
+    ///   it; never trapped). A walker in the margin whose route runs on into the core within <see cref="LookAhead"/> is held
+    ///   where they stand (never moved forward, never pushed into the car); one whose route leaves goes on. A walker the car
+    ///   itself is stopped for (its blocker) is never held either (it waits for them). Live school gate (JR-T-053b probe, 1.6.2):
+    ///   the cars' tracked path gives a core of 1.0-1.2 m half width on the straight lot lane and 1.5-1.95 m at the pavement
+    ///   (the left turn's off-tracking); 70 % of the walkers who stopped a car stood in the core, 19 % in the margin only.</item>
     /// <item>Hysteresis, commit, max wait: as B2 (<see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>):
     ///   20 s per walker, then the game's behaviour.</item>
     /// <item>Never: a marked zebra or signal crossing (JR-T-035, G23), the car side (B1: a walker in the car's way still stops it),
@@ -66,6 +73,12 @@ namespace JunctionRules.Core
 
         /// <summary>Most walker route samples.</summary>
         public const int MaxRoute = 24;
+
+        /// <summary>JR-T-053b (review F2): metres around a building's own walking lane searched for cars whose path takes an access.</summary>
+        public const float NearReach = 8f;
+
+        /// <summary>Game.Net.PedestrianLaneFlags.SideConnection (mirrored): the link lane between a building's paths and the pavement.</summary>
+        public const int PedestrianSideConnection = 0x10;
 
         /// <summary>Most lanes of a walker's route read (current + next path lanes).</summary>
         public const int MaxRouteLanes = 3;
@@ -193,6 +206,12 @@ namespace JunctionRules.Core
         /// <summary>(x, z) lies inside the corridor (clearance &lt;= 0).</summary>
         public static bool Inside<T>(ref T pts, float x, float z) where T : struct, IPoints => Clearance(ref pts, x, z) <= 0f;
 
+        /// <summary>JR-T-053b: clearance from the CORE (the car's body path: the corridor less <see cref="Margin"/> each side; m, &lt;= 0 = inside).</summary>
+        public static float CoreClearance<T>(ref T pts, float x, float z) where T : struct, IPoints => Clearance(ref pts, x, z) + Margin;
+
+        /// <summary>JR-T-053b: (x, z) lies in the car's body path (the core).</summary>
+        public static bool InsideCore<T>(ref T pts, float x, float z) where T : struct, IPoints => CoreClearance(ref pts, x, z) <= 0f;
+
         /// <summary>What the corridor says about one walker this update.</summary>
         public enum Verdict
         {
@@ -200,29 +219,45 @@ namespace JunctionRules.Core
             None = 0,
             /// <summary>The walker would enter a closed corridor: hold at its edge.</summary>
             Hold = 1,
-            /// <summary>The walker is inside a closed corridor: never held, they clear it (the car waits for them).</summary>
+            /// <summary>The walker is in the car's path (the core, or the car is stopped for them): never held, they clear it (the car waits for them).</summary>
             Inside = 2,
+            /// <summary>JR-T-053b: in the margin with their route running on into the core: held where they stand (never moved forward).</summary>
+            HoldHere = 3,
+            /// <summary>JR-T-053b: in the margin with their route not running into the core: not held by this corridor (they leave it; other corridors still judged).</summary>
+            Leaving = 4,
         }
 
         /// <summary>
         /// A walker's route (route[0] = where they are, then samples along their lanes) against one corridor. insideNow: route[0]
-        /// is inside. Otherwise the first sample inside is k (k &gt;= 1) and the edge lies on the segment k-1 -&gt; k at fraction f
-        /// (bisection, <see cref="BackOff"/> before the edge); entryDist = route metres to that point; exitDist = route metres to
-        /// the first sample past it that is outside again (the route's end when none: the walker's time across). False = the route
-        /// never enters it.
+        /// is inside; then inCore = route[0] is in the core, and (not in the core) coreDist = route metres to the first sample in
+        /// the core (+infinity: the route never reaches it). Otherwise the first sample inside is k (k &gt;= 1) and the edge lies on
+        /// the segment k-1 -&gt; k at fraction f (bisection, <see cref="BackOff"/> before the edge); entryDist = route metres to that
+        /// point; exitDist = route metres to the first sample past it that is outside again (the route's end when none: the
+        /// walker's time across). False = the route never enters it.
         /// </summary>
-        public static bool Entry<TC, TR>(ref TC corridor, ref TR route, out bool insideNow, out int k, out float f, out float entryDist, out float exitDist)
+        public static bool Entry<TC, TR>(ref TC corridor, ref TR route, out bool insideNow, out bool inCore, out float coreDist, out int k, out float f, out float entryDist, out float exitDist)
             where TC : struct, IPoints where TR : struct, IPoints
         {
-            insideNow = false;
+            insideNow = inCore = false;
+            coreDist = float.PositiveInfinity;
             k = -1;
             f = 0f;
             entryDist = exitDist = 0f;
             int n = route.Count;
             if (n < 1 || corridor.Count < 2) return false;
-            if (Clearance(ref corridor, route.X(0), route.Z(0)) <= 0f)
+            float c0 = Clearance(ref corridor, route.X(0), route.Z(0));
+            if (c0 <= 0f)
             {
                 insideNow = true;
+                inCore = c0 + Margin <= 0f;
+                if (inCore) { coreDist = 0f; return true; }
+                float run0 = 0f;
+                for (int i = 1; i < n; i++)
+                {
+                    float sx = route.X(i) - route.X(i - 1), sz = route.Z(i) - route.Z(i - 1);
+                    run0 += (float)System.Math.Sqrt(sx * sx + sz * sz);
+                    if (CoreClearance(ref corridor, route.X(i), route.Z(i)) <= 0f) { coreDist = run0; break; }
+                }
                 return true;
             }
             float run = 0f;
@@ -288,14 +323,52 @@ namespace JunctionRules.Core
             return walkerBound;
         }
 
-        /// <summary>The verdict for one walker and one closed corridor (see <see cref="Entry"/>).</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Verdict Judge(bool closed, bool enters, bool insideNow, float entryDist)
+        /// <summary>
+        /// The verdict for one walker and one closed corridor (see <see cref="Entry"/>). JR-T-053b (review F1): in the core, or the
+        /// car's own blocker (it is stopped for them) = Inside (never held: never trapped); in the margin with the core ahead within
+        /// <see cref="LookAhead"/> = HoldHere (held where they stand); in the margin otherwise = Leaving; outside with the edge
+        /// within <see cref="LookAhead"/> = Hold (at the edge).
+        /// </summary>
+        public static Verdict Judge(bool closed, bool enters, bool insideNow, bool inCore, float coreDist, float entryDist, bool carsBlocker)
         {
             if (!closed || !enters) return Verdict.None;
-            if (insideNow) return Verdict.Inside;
+            if (carsBlocker) return Verdict.Inside;
+            if (insideNow)
+            {
+                if (inCore) return Verdict.Inside;
+                return coreDist <= LookAhead ? Verdict.HoldHere : Verdict.Leaving;
+            }
             return entryDist <= LookAhead ? Verdict.Hold : Verdict.None;
         }
+
+        /// <summary>A verdict that holds the walker (at the edge, or where they stand in the margin).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Holds(Verdict v) => v == Verdict.Hold || v == Verdict.HoldHere;
+
+        /// <summary>
+        /// JR-T-053b (review F5): one corridor's verdict folded into the walker's verdict over every closed corridor on their way.
+        /// Inside (the car's path) wins and ends the search (never held: holding them at another corridor would trap them in this
+        /// one); else the nearest hold (HoldHere = distance 0); Leaving only when nothing holds. Returns true = stop the search.
+        /// </summary>
+        public static bool Merge(ref Verdict best, ref float bestDist, Verdict v, float dist)
+        {
+            if (v == Verdict.Inside) { best = Verdict.Inside; bestDist = 0f; return true; }
+            if (Holds(v))
+            {
+                if (!Holds(best) || dist < bestDist) { best = v; bestDist = dist; }
+                return false;
+            }
+            if (v == Verdict.Leaving && best == Verdict.None) { best = Verdict.Leaving; bestDist = 0f; }
+            return false;
+        }
+
+        /// <summary>
+        /// JR-T-053b (review F3): the walker's hold is capped by the 20 s / 60 s max waits unless they are a waiter (path end on the
+        /// lane) AND the car that closes the corridor stands for walkers. A car standing for road traffic (exit give-way, a queue)
+        /// closes the corridor too, but nobody waits longer than the max wait for it.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Capped(bool waiter, bool carForWalkers) => !waiter || !carForWalkers;
 
         /// <summary>The walker's lane is one the corridor judges: a pavement / path lane or an UNMARKED crossing (Crosswalk + Unsafe); never a marked zebra or signal crossing (JR-T-035, G23).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -314,14 +387,14 @@ namespace JunctionRules.Core
         /// One judgement of a walker against the closed corridors on their way (the system's per-walker step; pure). verdict: as
         /// <see cref="Judge"/>, key = the corridor's key (0 when none). Updates the walker state; returns whether to hold now
         /// (hysteresis, commit and max wait from <see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>).
-        /// capped = false for a waiter (no max wait). entered = the walker just entered an occupied corridor (counter).
+        /// capped = <see cref="Capped"/> (false only for a waiter while the car stands for walkers). entered = the walker just entered an occupied corridor (counter).
         /// </summary>
         public static bool Step(ref WalkerState w, bool has, Verdict verdict, uint key, uint frame, bool capped, out AccessClear.Event ev, out bool entered)
         {
             ev = AccessClear.Event.None;
             entered = false;
             bool fresh = AccessClear.Fresh(has, w.Hold, frame);
-            if (verdict == Verdict.Inside)
+            if (verdict == Verdict.Inside || verdict == Verdict.Leaving)
             {
                 entered = Entered(w.OutsideKey != 0, w.OutsideKey, w.OutsideFrame, key, frame, true, true);
                 w.OutsideKey = 0;
@@ -330,7 +403,7 @@ namespace JunctionRules.Core
                 w.Hold.Last = frame;
                 return false;
             }
-            if (verdict == Verdict.Hold)
+            if (Holds(verdict))
             {
                 w.OutsideKey = key;
                 w.OutsideFrame = frame;

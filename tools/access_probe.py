@@ -10,8 +10,16 @@ Samples the cars at an access with the cs2 bridge (cs2_vehicle_list, cs2_jr_why)
 Corridor test for a reading: the walker lies within half the car width + margin of the car's heading line, ahead of the car
 up to `--reach` metres (straight-out approximation; the mod's own corridor follows the car's lanes).
 
+JR-T-053b: the CORE / MARGIN readout. The car tracks (every poll's car positions, kept in the JSON as "tracks") give the
+car's real path through the access; the probe widens it as Core AccessCorridor does (core = car half width + off-tracking of
+the outer front corner, sqrt(R^2 + 3^2) - R capped 1 m, window 1 vertex; corridor = core + margin) and places every walker
+that stopped a car (why blocker = person / animal) against it: inside the core (the car's body path), in the margin only, or
+outside. Without a track for the car (it never moved in the probe), its straight heading line from its position is used.
+
 Usage: access_probe.py X Z [--radius 12] [--seconds 30] [--chunk 3] [--out probe.json]
+       access_probe.py --analyse probe1.json [probe2.json ...]   (core / margin readout of saved probes, no game)
 Needs the cs2 bridge client: set CS2_MCP_SERVER to the cities-skylines-2-mcp/mcp-server folder (holds cs2.py).
+The game is left as it was found: paused stays paused, a running game gets its speed back.
 """
 import argparse, json, math, os, re, sys, time
 
@@ -27,7 +35,83 @@ def counters(c):
             return out
     return {}
 
+# ---- core / margin (mirror of Core/AccessCorridor.cs: Margin, FrontOverhang, MaxOffTrack, TurnWindow) ----
+MARGIN, OVERHANG, MAX_OFF, WINDOW = 0.5, 3.0, 1.0, 1
+
+def off_track(r):
+    if not (r > 0) or math.isinf(r): return 0.0
+    return max(0.0, min(MAX_OFF, math.sqrt(r * r + OVERHANG * OVERHANG) - r))
+
+def radius_at(pts, i):
+    if i <= 0 or i >= len(pts) - 1: return math.inf
+    ax, az = pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]
+    bx, bz = pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]
+    la, lb = math.hypot(ax, az), math.hypot(bx, bz)
+    if la < 1e-4 or lb < 1e-4: return math.inf
+    ang = math.acos(max(-1.0, min(1.0, (ax * bx + az * bz) / (la * lb))))
+    return math.inf if ang < 1e-3 else 0.5 * (la + lb) / ang
+
+def core_half(pts, car_half):
+    return [car_half + max(off_track(radius_at(pts, k)) for k in range(i - WINDOW, i + WINDOW + 1)) for i in range(len(pts))]
+
+def clearance(pts, half, x, z):
+    """Distance to the path minus the half width there (m; <= 0 = inside), as Core AccessCorridor.Clearance."""
+    best = math.inf
+    for i in range(len(pts) - 1):
+        ax, az = pts[i]; dx, dz = pts[i + 1][0] - ax, pts[i + 1][1] - az
+        l2 = dx * dx + dz * dz
+        t = 0.0 if l2 < 1e-8 else max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / l2))
+        best = min(best, math.hypot(ax + dx * t - x, az + dz * t - z) - (half[i] + (half[i + 1] - half[i]) * t))
+    return best
+
+def car_paths(tracks, x, z, near=3.0):
+    """Per car: its polyline (points >= 1 m apart) when its track passes within `near` m of the access point and runs >= 4 m."""
+    out = {}
+    for cid, tr in tracks.items():
+        pts = []
+        for p in tr:
+            if not pts or math.hypot(p[0] - pts[-1][0], p[1] - pts[-1][1]) >= 1.0: pts.append((p[0], p[1]))
+        if len(pts) < 3 or min(math.hypot(px - x, pz - z) for px, pz in pts) > near: continue
+        if sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1)) < 4.0: continue
+        out[cid] = pts
+    return out
+
+def core_margin(files, car_half=0.95):
+    """Core / margin readout of saved probes: where the walkers who stopped a car stood against its path."""
+    readings, tracks, area = [], {}, None
+    for f in files:
+        d = json.load(open(f))
+        area = area or d["area"]
+        readings += d.get("readings", [])
+        for cid, tr in d.get("tracks", {}).items(): tracks.setdefault(cid, []).extend(tr)
+    paths = car_paths(tracks, area[0], area[1])
+    rows = []
+    for rd in readings:
+        if rd.get("kind") not in ("person", "animal") or not rd.get("bpos") or not rd.get("pos"): continue
+        pts = paths.get(rd["car"])
+        src = "track"
+        if pts is None:
+            h = math.radians(rd["heading"]); hx, hz = math.sin(h), math.cos(h)
+            pts = [(rd["pos"]["x"] + hx * s, rd["pos"]["z"] + hz * s) for s in range(-3, 9)]
+            src = "heading"
+        half = core_half(pts, car_half)
+        c = clearance(pts, half, rd["bpos"]["x"], rd["bpos"]["z"])
+        rows.append((rd["rule"], src, c))
+    def q(v, f): return round(sorted(v)[int(f * (len(v) - 1))], 2) if v else None
+    out = {"carPaths": len(paths), "carHalf": car_half, "margin": MARGIN,
+           "pathHalfMax": round(max((max(core_half(p, car_half)) for p in paths.values()), default=car_half), 2), "rules": {}}
+    for rule in sorted(set(r[0] for r in rows)):
+        v = [r[2] for r in rows if r[0] == rule]
+        out["rules"][rule] = {"walkers": len(v), "fromTracks": sum(1 for r in rows if r[0] == rule and r[1] == "track"),
+                              "inCore": sum(1 for c in v if c <= 0), "inMarginOnly": sum(1 for c in v if 0 < c <= MARGIN),
+                              "outside": sum(1 for c in v if c > MARGIN),
+                              "coreClearance q05/q50/q95/max": [q(v, .05), q(v, .5), q(v, .95), round(max(v), 2)]}
+    return out
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--analyse":
+        print(json.dumps(core_margin(sys.argv[2:]), indent=1))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("x", type=float); ap.add_argument("z", type=float)
     ap.add_argument("--radius", type=float, default=12.0)
@@ -70,7 +154,9 @@ def main():
                 c.call("cs2_set_simulation", {"paused": True})
                 spent += time.time() - t0
         finally:
-            c.call("cs2_set_simulation", {"paused": sim0["paused"]} if sim0["paused"] else {"paused": False})
+            # leave the game as found: paused stays paused; a running game gets its own speed back (review F8)
+            if sim0["paused"]: c.call("cs2_set_simulation", {"paused": True})
+            else: c.call("cs2_set_simulation", {"paused": False, "speed": sim0.get("selectedSpeed") or 1})
         after = counters(c)
         sim1 = c.call("cs2_game_state")["simulation"]
     # standing episodes per car from the polls (frames), blockers per episode from the readings
@@ -102,13 +188,19 @@ def main():
             episodes.append({"car": cid, "seconds": round((e["last"] - e["first"]) / 60.0, 1), "pos": e["pos"], "walkers": len(e["blockers"]),
                              "entered": max(0, len(e["blockers"]) - 1), "blockers": e["blockers"]})
     delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
+    tracks = {}
+    for p in polls:
+        for cid, x, z, h, sp, st in p["cars"]: tracks.setdefault(cid, []).append((x, z, p["frame"]))
     out = {"area": [a.x, a.z, a.radius], "frames": [sim0.get("frameIndex"), sim1.get("frameIndex")], "pausedAfter": sim1.get("paused"),
-           "episodes": episodes, "readings": readings, "countersBefore": before, "countersAfter": after, "countersDelta": delta}
+           "speedBefore": sim0.get("selectedSpeed"), "speedAfter": sim1.get("selectedSpeed"),
+           "episodes": episodes, "readings": readings, "tracks": tracks, "countersBefore": before, "countersAfter": after, "countersDelta": delta}
     json.dump(out, open(a.out, "w"), indent=1)
+    out["coreMargin"] = core_margin([a.out])
     secs = [e["seconds"] for e in episodes]
     print(json.dumps({"frames": out["frames"], "paused": sim1.get("paused"), "episodes": len(episodes),
                       "carWait mean/max": [round(sum(secs) / len(secs), 1) if secs else 0, max(secs) if secs else 0],
-                      "walkersEnteredOccupied": sum(e["entered"] for e in episodes), "readings": len(readings), "delta": delta}))
+                      "walkersEnteredOccupied": sum(e["entered"] for e in episodes), "readings": len(readings), "delta": delta,
+                      "coreMargin": out["coreMargin"]}))
 
 if __name__ == "__main__":
     main()

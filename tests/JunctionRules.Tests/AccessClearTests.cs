@@ -407,6 +407,13 @@ namespace JunctionRules.Tests
             /// </summary>
             public int CorrEntered, CorrHolds, CorrHeld, CorrMaxWaits, GateWalkers, Pets;
             public float WalkerWaitMax;
+            /// <summary>
+            /// JR-T-053b (review F1 acceptance): cars still on the access at the end of the run (front past 1 m before the pavement)
+            /// that stood longer than <see cref="StuckSeconds"/> in all (StuckCars), the longest standing time of any car still there
+            /// (EndStandMax), margin holds (walker-steps held where they stand in the margin).
+            /// </summary>
+            public int StuckCars, MarginHolds;
+            public float EndStandMax;
             public override string ToString() =>
                 $"cars {Cars}, standing on the drive {StandSteps} (of it past the edge tolerance {StandInner}), car held by a person {CarHeldSteps}, car wait {CarWait:0}s, people wait {PersonWait:0}s, boarded {Boarded} (left waiting at the end {LeftWaiting}), " +
                 $"places given {SpotsMoved}, no place {NoPlace}, place cap hits {CapHits}, queued stops {Queued}, holds give-way {GiveWayHolds} / room {RoomHolds}, max-wait releases {MaxWaits}, longest hold walking {MaxHold:0.0}s / waiting {MaxHoldWaiter:0.0}s, " +
@@ -486,7 +493,7 @@ namespace JunctionRules.Tests
         /// car waits at the pavement edge for road traffic (G7: binding reason a vehicle, not people).
         internal static B2Result B2Run(int seed, B2Policy pol, float seconds, float waiterGap, float walkerGap, float carGap, float busGap, int crowd, float stop = FbStop, bool westOnly = false, int family = 0, bool drive = true, float widen = FbHalf, FbGeo geo = null, bool gateOnWide = false,
             float carOut = 0f, bool waitCar = true, float outSeen = 1.5f, float roadHold = 0f,
-            bool corridor = false, float gateGap = 0f, float petShare = 0f, float lotOver = 0f, float wayHalf = 0f)
+            bool corridor = false, float gateGap = 0f, float petShare = 0f, float lotOver = 0f, float wayHalf = 0f, bool corrCore = true)
         {
             geo ??= FbLive;
             float gLo = geo.Lo, gHi = geo.Hi, wayA = geo.WayA, wayB = geo.WayB;   // the game's car span, the SUV's range
@@ -504,6 +511,9 @@ namespace JunctionRules.Tests
             CorrGeo cg = Corr;
             float cc = (geo.Lo + geo.Hi) * 0.5f;   // the drive centre on the pavement
             float cLo = cc + cg.PaveLo, cHi = cc + cg.PaveHi, gJoin = cc + CorrGateOffset;
+            // JR-T-053b: the core (the car's body path) on the pavement; corrCore = false: the 6420abb first cut (the whole corridor is "inside")
+            float kLo = cc + cg.CoreLo, kHi = cc + cg.CoreHi;
+            B2Person carBlocker = null;
             uint corrKey = AccessCorridor.Key(1, 1);
             float carX = 0f, carV = 0f, carStood = 0f, roadLeft = 0f;
             bool car = false, leaving = false, carHeldByPerson = false;
@@ -592,7 +602,7 @@ namespace JunctionRules.Tests
                 }
                 if (!car && t >= nextCar)
                 {
-                    car = true; carStood = 0f; carHeldByPerson = false;
+                    car = true; carStood = 0f; carHeldByPerson = false; carBlocker = null;
                     leaving = carOut > 0f && rng.NextDouble() < carOut;
                     if (leaving) { carX = -6f; carV = 0f; roadLeft = roadHold; } else { carX = -40f; carV = 10f; roadLeft = 0f; }
                 }
@@ -621,9 +631,17 @@ namespace JunctionRules.Tests
                         {
                             float gEdge = cg.GateIn + AccessCorridor.BackOff;
                             float entry = p.GateS - cg.GateIn;
-                            var v = !corrClosed ? AccessCorridor.Verdict.None : insideG ? AccessCorridor.Verdict.Inside : AccessCorridor.Judge(true, true, false, entry);
-                            bool hold = CorrStep(p, v, corrKey, frame, ref res);
-                            if (hold && gNext < gEdge) { gNext = Math.Min(p.GateS, gEdge); }
+                            // JR-T-053b: the core on the gate path (GateCoreLo .. GateCoreHi m before the pavement), else on the pavement
+                            // ahead when they turn toward the drive centre (north), never when they turn away
+                            bool coreG = corrCore ? cg.GateCoreLo >= 0f && p.GateS >= cg.GateCoreLo && p.GateS <= cg.GateCoreHi : insideG;
+                            float coreDist = cg.GateCoreLo >= 0f && p.GateS > cg.GateCoreHi ? p.GateS - cg.GateCoreHi
+                                : p.Dir > 0f ? p.GateS + Math.Max(0f, kLo - gJoin) : float.PositiveInfinity;
+                            bool blk = corrCore && carHeldByPerson && carBlocker == p;
+                            var v = !corrClosed ? AccessCorridor.Verdict.None : AccessCorridor.Judge(true, true, insideG, coreG, coreDist, entry, blk);
+                            bool hold = CorrStep(p, v, corrKey, frame, ref res, corrCore, carHeldByPerson);
+                            if (hold && v == AccessCorridor.Verdict.HoldHere) res.MarginHolds++;
+                            // held: in the margin where they stand, else at the edge; never moved forward
+                            if (hold) gNext = insideG ? p.GateS : Math.Max(gNext, Math.Min(p.GateS, gEdge));
                         }
                         float moved = p.GateS - gNext;
                         if (moved < 0.01f) { p.Waited += B2Dt; res.PersonWait += B2Dt; }
@@ -737,14 +755,24 @@ namespace JunctionRules.Tests
                             float cEdge = forward ? cLo - AccessCorridor.BackOff : cHi + AccessCorridor.BackOff;
                             bool ahead2 = forward ? p.Pos < cLo && target > cLo : p.Pos > cHi && target < cHi;
                             float entry = forward ? cLo - p.Pos : p.Pos - cHi;
-                            var v = !corrClosed ? AccessCorridor.Verdict.None : insideP ? AccessCorridor.Verdict.Inside
-                                : ahead2 ? AccessCorridor.Judge(true, true, false, entry) : AccessCorridor.Verdict.None;
+                            // JR-T-053b: in the core / in the margin with the core ahead on their way (route metres) / leaving
+                            bool coreP = corrCore ? AccessClear.On(p.Pos, kLo, kHi) : insideP;
+                            bool toCore = forward ? p.Pos < kLo && target > kLo : p.Pos > kHi && target < kHi;
+                            float coreDist = toCore ? (forward ? kLo - p.Pos : p.Pos - kHi) : float.PositiveInfinity;
+                            bool blk = corrCore && carHeldByPerson && carBlocker == p;
+                            var v = !corrClosed ? AccessCorridor.Verdict.None
+                                : insideP || ahead2 ? AccessCorridor.Judge(true, true, insideP, coreP, coreDist, entry, blk) : AccessCorridor.Verdict.None;
                             bool active = p.CHas && p.CSt.Hold.Kind != AccessClear.KindNone && AccessClear.Fresh(true, p.CSt.Hold, frame);
                             corrDecides = v != AccessCorridor.Verdict.None || active;
-                            if (corrDecides && CorrStep(p, v, corrKey, frame, ref res) && (forward ? next > cEdge : next < cEdge))
+                            if (corrDecides && CorrStep(p, v, corrKey, frame, ref res, corrCore, carHeldByPerson))
                             {
-                                next = forward ? Math.Max(p.Pos, Math.Min(next, cEdge)) : Math.Min(p.Pos, Math.Max(next, cEdge));
-                                res.PersonWait += B2Dt;
+                                if (v == AccessCorridor.Verdict.HoldHere) res.MarginHolds++;
+                                if (insideP) { if (next != p.Pos) { next = p.Pos; res.PersonWait += B2Dt; } }   // in the margin: where they stand
+                                else if (forward ? next > cEdge : next < cEdge)
+                                {
+                                    next = forward ? Math.Max(p.Pos, Math.Min(next, cEdge)) : Math.Min(p.Pos, Math.Max(next, cEdge));
+                                    res.PersonWait += B2Dt;
+                                }
                             }
                         }
                     }
@@ -851,6 +879,7 @@ namespace JunctionRules.Tests
                     if (roadLimit < limit) limit = roadLimit;
                 }
                 bool byPerson = false, standingInWay = false;
+                B2Person blockerNow = null;
                 if (carX - carLen < pave)
                 {
                     foreach (var p in people)
@@ -869,7 +898,7 @@ namespace JunctionRules.Tests
                             bool full = pol != B2Policy.Off && inWay;
                             v = full ? vStop : CrossingPush.CreepSpeed;
                         }
-                        if (v < limit) { limit = v; if (v < CrossingPush.CreepSpeed) byPerson = true; }
+                        if (v < limit) { limit = v; if (v < CrossingPush.CreepSpeed) { byPerson = true; blockerNow = p; } }
                     }
                 }
                 if (carOn && carV >= 0.5f && standingInWay) res.PushedInWay++;
@@ -877,6 +906,7 @@ namespace JunctionRules.Tests
                 if (carV < 0.5f) { carStood += B2Dt; res.CarWait += B2Dt; if (byPerson) res.CarHeldSteps++; }
                 // the car's Blocker as the game keeps it: a person while a person binds it (read by the people's next judgement)
                 carHeldByPerson = byPerson && carV < 0.5f;
+                carBlocker = carHeldByPerson ? blockerNow : null;
                 carX += carV * B2Dt;
                 if (carX - carLen > pave + 2f)
                 {
@@ -887,6 +917,12 @@ namespace JunctionRules.Tests
             }
             // cleared for good: after the last step with anyone standing on the drive past the edge tolerance (ClearedAt) / anyone
             // at all in the SUV's way (FreeAt); -1 = still occupied at the end
+            // JR-T-053b (review F1 acceptance): a car still on the access at the end, and how long it has stood there in all
+            if (drive && car && carX >= -1f)
+            {
+                res.EndStandMax = carStood;
+                if (carStood > StuckSeconds) res.StuckCars++;
+            }
             res.ClearedAt = lastStand < 0f ? 0f : lastStand + B2Dt >= seconds - 0.01f ? -1f : lastStand + B2Dt;
             foreach (var p in people) if (p.Waiter && !p.Done) res.LeftWaiting++;
             if (fam.Count > 0) { res.FamilyMovesMax = fam.Max(q => q.Moves); res.FamilyMovesMin = fam.Min(q => q.Moves); }
@@ -908,6 +944,7 @@ namespace JunctionRules.Tests
             PersonWait = a.PersonWait + b.PersonWait, CarWait = a.CarWait + b.CarWait, MaxHold = Math.Max(a.MaxHold, b.MaxHold), MaxHoldWaiter = Math.Max(a.MaxHoldWaiter, b.MaxHoldWaiter),
             CorrEntered = a.CorrEntered + b.CorrEntered, CorrHolds = a.CorrHolds + b.CorrHolds, CorrHeld = a.CorrHeld + b.CorrHeld, CorrMaxWaits = a.CorrMaxWaits + b.CorrMaxWaits,
             GateWalkers = a.GateWalkers + b.GateWalkers, Pets = a.Pets + b.Pets, WalkerWaitMax = Math.Max(a.WalkerWaitMax, b.WalkerWaitMax),
+            StuckCars = a.StuckCars + b.StuckCars, MarginHolds = a.MarginHolds + b.MarginHolds, EndStandMax = Math.Max(a.EndStandMax, b.EndStandMax),
         };
 
         private static string B2T(float t) => t < 0f ? "never" : t.ToString("0.0") + " s";
@@ -1286,7 +1323,7 @@ namespace JunctionRules.Tests
                 && sys.Contains("m_Found.Length >= AccessClear.MaxFeeders"), "JR-T-052: feeder search bounded (MaxFeeders), path must take the access lane");
             Check(sys.Contains("if (!m_Cars.HasComponent(item)) return;") && sys.IndexOf("if (!m_Cars.HasComponent(item)) return;") < sys.IndexOf("m_Found.Add(item);"),
                 "review F1: the feeder search keeps only cars (people and animals are in the moving tree too and must not use up MaxFeeders)");
-            Check(!sys.Contains("GetStaticSearchTree") && sys.Split("m_MovingTree.Iterate(").Length - 1 == 2, "JR-T-052 / JR-T-053: local moving-tree queries only (feeder; corridor car once per access and frame), no other search");
+            Check(!sys.Contains("GetStaticSearchTree") && sys.Split("m_MovingTree.Iterate(").Length - 1 == 3, "JR-T-052 / JR-T-053 / JR-T-053b: local moving-tree queries only (feeder; corridor car once per access and frame; proximity once per building path lane and frame), no other search");
             Check(sys.Contains("Add(AccessClearCounts.WaitingCarUpdates, 1);") && sys.Contains("Add(AccessClearCounts.WaitingCarHolds, 1);") && sys.Contains("Add(AccessClearCounts.FeederSearches, 1);"),
                 "JR-T-052: waiting-car and feeder-search counters");
             Check(core.Contains("gap >= 0f") && core.Contains("UnmarkedCrossing.StandingSpeed"), "JR-T-052: a waiting car stands BEFORE the overlap (people pass 0.3.6 handles one on it)");
