@@ -267,6 +267,14 @@ PROBE-STAGE3-PAINT.md section 10.
   lights count only when on in the newest TransformFrame and the one before (`StopPoint.FromFrames`, needs 3 frames of
   the 4-frame ring; fewer = Unmatched); b_obs over the two updates. Harnesses carry `PrevSpeed2`; `s_SimWalk` /
   `s_SimOneUpdate` split the two changes (ViewBlockerNumbersTests prints them).
+  JR-T-057 (1.6.7, owner ruling 26 Nov 2026): proved-blocked memory (Core `ProvedBlocked`, generic over `IAtomicWords`;
+  the job wraps `JRStage2Bridge.ProvedBlockedTable`, a persistent NativeArray<long>, via `JRWholeJunction.TableWords`).
+  The deciding viewer stores the first standing vehicle it reads in the box or the needed room (`RoomScan.ProvedOutcome`
+  Set / Clear / Keep, `EvidenceIndex/Version`); `HasRoomPast(proved: true)` looks it up per (viewer, box) and
+  `RoomScan.SetProved`. While the proved vehicle is read in the box (`QueuedInBox`, `BoxStart`) the scan runs the room
+  free-now (`ProvedFreeNow`); `ProvedHoldsInBox` (offline split only) is the stricter reading (held until it leaves the
+  box), measured worse than look-past off on throughput. Harness: `s_SimProved` (ViewBlockerNumbersTests runs 9 / 10 =
+  "proved-blocked off (zebra F3 only)" = 1.6.6). F3: `StopPoint.ZebraCredit` in ScanLane when `scan.ZebraWalkingPace`.
   JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
   look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
   rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns
