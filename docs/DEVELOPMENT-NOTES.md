@@ -248,6 +248,12 @@ PROBE-STAGE3-PAINT.md section 10.
   (9). `RoomScan.CapCarryOn` (true from `Begin`) is a test switch only, no setting. Offline (sim, no eye): box set
   standing 17436 -> 337 (1.5.0: 200), nose 2904 -> 0; "All vehicles" holds behind every car (0 standing, pauses
   5225 -> 23048, Fernbrook held 35 vs 26 with the look-past off); see the JR-T-042 digest.
+  JR-T-054 (1.6.4, owner ruling 25 Nov 2026: "unseen exit should not count as a block"): the cap above is REMOVED with
+  all its code (`CapCarryOn`, `CapRecord` / `CapSet`, `PathPoint`, `JudgeCap`, `JRWholeJunction.CapPoints`, `SightView.
+  PointLook` / `HiddenUnread`, `IFootprints`). A seen vehicle at or above the clearly moving speed gets the full carry-on;
+  a seen slower one within the sight counts where it stands (packing); hidden or beyond sight = not read = free. A vehicle
+  queued ahead (before / inside the box) slower than the moving speed that hides the road (A3) holds the car at read time
+  (`slow_vehicle_ahead`); one that hides nothing refuses the look-past only (`FinishLookPast`). Refusal 9 retired.
   JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
   look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
   rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns
@@ -267,8 +273,8 @@ PROBE-STAGE3-PAINT.md section 10.
   (by vehicle / building / beyond sight, first occluder; slots 14-16 appended). Offline box tables are unchanged (the sims
   have no eye); see the JR-T-045 digest.
   JR-T-049 (review fixes): the moving budget counts blocking-class items only (visit ceiling 8 x 2048); a walk cut short
-  reads a target as clear (read) and a box cap point as hidden (`HiddenUnread`), counted on the timing line and in why
-  slowed (`sightBudgetHits`). The caps' own footprints go through `SightView.PointLook` (`IFootprints`). Main ruling F4:
+  reads a target as clear (read), counted on the timing line and in why slowed (`sightBudgetHits`) (the cap-point parts
+  went with the cap in JR-T-054). Main ruling F4:
   one 10 m near band in the module (`GiveWaySight.NearMetres` / `Reads`): a give-way target whose front is within 10 m
   of the conflict is always read (S2-10, feeding, exits / entries alike; callers only measure the front gap).
   Owner ruling 23 Nov: setting "Building shadow inset" (default 2 m, 0-5 step 0.5, LookTuning bits 21-24): every
