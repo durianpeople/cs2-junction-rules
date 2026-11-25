@@ -141,17 +141,81 @@ namespace JunctionRules.Core
             /// </summary>
             public uint Family;
             /// <summary>
-            /// JR-T-058n (merge review F1): the episode of the PREVIOUS building (family), parked when a hold at another building
-            /// starts; restored when the walker is held at that building again within <see cref="RejoinSeconds"/> of its last
-            /// judgement (a walker held alternately by two buildings' corridors keeps each building's clock; no restart per switch).
+            /// JR-T-058n / JR-T-058p (re-check F1): the episodes of the walker's OTHER buildings (families), parked when a hold at
+            /// another building starts; one is restored when that building holds the walker again within <see cref="RejoinSeconds"/>
+            /// of its last judgement. <see cref="ParkedSlots"/> fixed slots (Burst: plain fields, no buffer): with the running
+            /// episode, a walker held in turn by up to 5 buildings keeps each building's clock (058n kept one: 3 buildings in turn
+            /// restarted every return, 57.7 s per visit in the reviewer's fuzz). A sixth live building fails open (not held there
+            /// while the 4 parked ones are live; <see cref="Step"/>).
             /// </summary>
-            public AccessClear.State Parked;
-            public uint ParkedFamily;
-            public byte ParkedCap;
+            public ParkedEpisode Parked0, Parked1, Parked2, Parked3;
+            /// <summary>
+            /// JR-T-058p (re-check F1): the hard belt, kept apart from the episodes: the walker's current CONTINUOUS hold (held
+            /// judgements no more than <see cref="AccessClear.StaleFrames"/> apart) started at <see cref="BeltStart"/>; it never
+            /// runs past <see cref="BeltSeconds"/> (released, fails open). A hold at another building that starts its own episode
+            /// starts the belt again (the 20 s are per building); another episode at the same building, a restored building or a
+            /// corridor / car switch never does.
+            /// </summary>
+            public uint BeltStart, BeltLast, BeltFamily;
+        }
+
+        /// <summary>JR-T-058p: one parked building episode (<see cref="WalkerState.Parked0"/>..3): the episode, its family (0 = free slot) and its cap latch.</summary>
+        public struct ParkedEpisode
+        {
+            public AccessClear.State Hold;
+            public uint Family;
+            public byte Cap;
+        }
+
+        /// <summary>JR-T-058p (re-check F1): parked building episodes per walker (<see cref="WalkerState.Parked0"/>..3).</summary>
+        public const int ParkedSlots = 4;
+
+        /// <summary>
+        /// JR-T-058p (re-check F1, owner: a walker is held at most 20 s per building, never more, whatever the pattern): the hard
+        /// belt on one continuous capped hold, the max wait plus one commit window (21.5 s). The episodes release at 20 s from
+        /// their first give-way; the belt only fires when their bookkeeping restarted a clock (it releases the walker).
+        /// </summary>
+        public const float BeltSeconds = AccessClear.MaxWaitSeconds + AccessClear.CommitSeconds;
+
+        /// <summary>JR-T-058p: parked slot i (0..3) of a walker (Burst: a switch over plain fields).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ParkedEpisode GetParked(in WalkerState w, int i) => i == 0 ? w.Parked0 : i == 1 ? w.Parked1 : i == 2 ? w.Parked2 : w.Parked3;
+
+        /// <summary>JR-T-058p: sets parked slot i (0..3).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void SetParked(ref WalkerState w, int i, in ParkedEpisode p)
+        {
+            if (i == 0) w.Parked0 = p;
+            else if (i == 1) w.Parked1 = p;
+            else if (i == 2) w.Parked2 = p;
+            else w.Parked3 = p;
+        }
+
+        /// <summary>JR-T-058p: a parked slot is live: a family whose episode was judged within <see cref="RejoinSeconds"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool LiveParked(in ParkedEpisode p, uint frame) =>
+            p.Family != 0 && unchecked(frame - p.Hold.Last) <= RejoinSeconds * AccessClear.FramesPerSecond;
+
+        /// <summary>JR-T-058p: the live parked slot of <paramref name="family"/> (-1: none).</summary>
+        public static int FindParked(in WalkerState w, uint family, uint frame)
+        {
+            for (int i = 0; i < ParkedSlots; i++)
+            {
+                ParkedEpisode p = GetParked(w, i);
+                if (p.Family == family && LiveParked(p, frame)) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>JR-T-058p: a free parked slot (never used, or no longer live: that building starts afresh next time); -1 when all 4 are live.</summary>
+        public static int FreeParked(in WalkerState w, uint frame)
+        {
+            for (int i = 0; i < ParkedSlots; i++) if (!LiveParked(GetParked(w, i), frame)) return i;
+            return -1;
         }
 
         /// <summary>
-        /// JR-T-058n (merge review F1): a parked building episode (<see cref="WalkerState.Parked"/>) is restored when the walker is
+        /// JR-T-058n (merge review F1): a parked building episode (<see cref="WalkerState.Parked0"/>..3) is restored when the walker is
         /// held at that building again within this many seconds of its last judgement; later, that building starts a fresh
         /// episode (another visit). History: JR-T-058 / 058b continued the running episode at ANY other family within 5 s / 20 s,
         /// so a walker released by the max wait at building A was never held at building B (reviewer repro: gap 5 s, held at B
@@ -521,35 +585,45 @@ namespace JunctionRules.Core
                 // never held inside; the episode at this key is over (they clear it)
                 if (w.Hold.Key == key) { w.Hold.Kind = AccessClear.KindNone; w.Hold.Clear = 0; }
                 w.Hold.Last = frame;
+                w.BeltLast = 0;
                 return false;
             }
             if (Holds(verdict))
             {
                 w.OutsideKey = key;
                 w.OutsideFrame = frame;
-                // JR-T-058n (merge review F1): another building: park this building's episode, restore that building's parked one
-                // (judged within RejoinSeconds), else it starts its own (AccessClear.Step: another key starts one)
-                if (SwitchesBuilding(w, family))
+                // JR-T-058n / 058p (re-check F1): another building: park this building's episode, restore that building's parked
+                // one (judged within RejoinSeconds), else it starts its own (AccessClear.Step: another key starts one)
+                if (family != 0 && w.Family != family)
                 {
-                    if (w.ParkedFamily == family && unchecked(frame - w.Parked.Last) <= RejoinSeconds * AccessClear.FramesPerSecond)
+                    bool parkCur = w.Family != 0 && w.Hold.Key != 0 && w.Hold.Episode != 0;
+                    ParkedEpisode cur;
+                    cur.Hold = w.Hold;
+                    cur.Family = w.Family;
+                    cur.Cap = w.CapLatch;
+                    int j = FindParked(w, family, frame);
+                    if (j >= 0)
                     {
-                        AccessClear.State cur = w.Hold;
-                        uint curFam = w.Family;
-                        byte curCap = w.CapLatch;
-                        w.Hold = w.Parked;
-                        w.CapLatch = w.ParkedCap;
-                        w.Parked = cur;
-                        w.ParkedFamily = curFam;
-                        w.ParkedCap = curCap;
-                        w.Family = family;
+                        // that building's clock comes back; this one's takes its slot
+                        ParkedEpisode back = GetParked(w, j);
+                        SetParked(ref w, j, parkCur ? cur : default);
+                        w.Hold = back.Hold;
+                        w.CapLatch = back.Cap;
                         fresh = AccessClear.Fresh(has, w.Hold, frame);
                     }
                     else
                     {
-                        w.Parked = w.Hold;
-                        w.ParkedFamily = w.Family;
-                        w.ParkedCap = w.CapLatch;
+                        if (parkCur)
+                        {
+                            int free = FreeParked(w, frame);
+                            // all 4 slots hold live buildings: fail open (not held here now), never drop a live building's clock
+                            if (free < 0) { w.BeltLast = 0; return false; }
+                            SetParked(ref w, free, cur);
+                        }
+                        // this building starts its own episode (even should its key equal the parked one's)
+                        w.Hold.Key = 0;
                     }
+                    w.Family = family;
                 }
                 // JR-T-058: another corridor of the same building goes on with the episode (start, max wait, release)
                 if (ContinuesEpisode(w, key, family, frame)) w.Hold.Key = key;
@@ -557,12 +631,45 @@ namespace JunctionRules.Core
                 // re-review L3: the cap is latched per hold (the car's blocker flips while it creeps; the max wait must not fire
                 // mid-wait for that): a starting hold (none running at this key) decides it, a running hold keeps it
                 if (w.CapLatch == 0 || w.Hold.Key != key || w.Hold.Kind == AccessClear.KindNone || !fresh) w.CapLatch = (byte)(capped ? 1 : 2);
-                return AccessClear.Step(ref w.Hold, fresh, key, true, false, frame, w.CapLatch == 1, out ev);
+                bool h = AccessClear.Step(ref w.Hold, fresh, key, true, false, frame, w.CapLatch == 1, out ev);
+                return Belt(ref w, h, family, frame, ev == AccessClear.Event.HoldStart, ref ev);
             }
             // no closed corridor ahead: an episode still holding them clears over ClearUpdates (hysteresis), then commits
             if (has && w.Hold.Key != 0 && w.Hold.Kind != AccessClear.KindNone && fresh)
-                return AccessClear.Step(ref w.Hold, true, w.Hold.Key, false, false, frame, capped, out ev);
+            {
+                bool h = AccessClear.Step(ref w.Hold, true, w.Hold.Key, false, false, frame, capped, out ev);
+                return Belt(ref w, h, w.Family, frame, false, ref ev);
+            }
+            w.BeltLast = 0;
             return false;
+        }
+
+        /// <summary>
+        /// JR-T-058p (re-check F1): the hard belt on one continuous hold (<see cref="WalkerState.BeltStart"/>), whatever the episode
+        /// bookkeeping says: a capped hold running past <see cref="BeltSeconds"/> releases the walker for the running episode
+        /// (Released, event MaxWait; fails open). The belt starts over on a judgement that does not hold, a gap of more than
+        /// <see cref="AccessClear.StaleFrames"/>, an uncapped hold (a waiter while the car stands for walkers: no max wait,
+        /// Technical ruling 23 Nov), or a NEW episode at another building (each building its own 20 s; a release at A never
+        /// exempts the walker at B).
+        /// </summary>
+        public static bool Belt(ref WalkerState w, bool hold, uint family, uint frame, bool started, ref AccessClear.Event ev)
+        {
+            if (!hold) { w.BeltLast = 0; return false; }
+            bool cont = w.BeltLast != 0 && unchecked(frame - w.BeltLast) <= AccessClear.StaleFrames && w.CapLatch == 1
+                && !(started && family != w.BeltFamily);
+            if (!cont) w.BeltStart = frame;
+            w.BeltLast = frame == 0 ? 1u : frame;
+            w.BeltFamily = family;
+            if (unchecked(frame - w.BeltStart) >= BeltSeconds * AccessClear.FramesPerSecond - 0.5f)
+            {
+                w.Hold.Released = 1;
+                w.Hold.Kind = AccessClear.KindNone;
+                w.Hold.Clear = 0;
+                w.BeltLast = 0;
+                ev = AccessClear.Event.MaxWait;
+                return false;
+            }
+            return true;
         }
 
         /// <summary>
@@ -575,11 +682,6 @@ namespace JunctionRules.Core
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ContinuesEpisode(in WalkerState w, uint key, uint family, uint frame) =>
             family != 0 && w.Family == family && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0;
-
-        /// <summary>JR-T-058n: a hold of family <paramref name="family"/> comes after a running episode of ANOTHER building (both families read).</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool SwitchesBuilding(in WalkerState w, uint family) =>
-            family != 0 && w.Family != 0 && w.Family != family && w.Hold.Key != 0 && w.Hold.Episode != 0;
 
         // ---- JR-T-058 (JR 1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route between the road edge and the spot ----
         //

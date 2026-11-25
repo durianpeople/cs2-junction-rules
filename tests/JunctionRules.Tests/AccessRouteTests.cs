@@ -17,6 +17,142 @@ namespace JunctionRules.Tests
     {
         // ---------------------------------------------------------------- unit tests
 
+        /// <summary>
+        /// JR-T-058p (re-check of 36310be, F1 / F2; owner: a walker is held at most 20 s per building, never more, whatever the
+        /// pattern): A -> B -> A beyond RejoinSeconds, 3 and 4 buildings in turn (4 parked slots), a sixth live building fails
+        /// open, the hard belt (21.5 s) on a bookkeeping restart, and the reviewer's seeded fuzz (300 seeds x 120 s, 1-5 buildings).
+        /// </summary>
+        private static void AccessRouteRecheckTests(uint f0)
+        {
+            uint Fam(int b) => AccessCorridor.BuildingFamily(400 + b, 1);
+            uint KeyOf(int b, int k) => k == 0 ? AccessCorridor.Key(400 + b, 1) : AccessCorridor.RouteKey(400 + b, 1);
+            const float Dt = 16f / 60f;
+            // A -> B -> A beyond RejoinSeconds: A 10 s, B 25 s (A's parked clock goes stale), A again: a new visit with its own 20 s
+            {
+                var w = new AccessCorridor.WalkerState(); uint fr = f0; float a1 = 0f, b = 0f, a2 = 0f; int startsA2 = 0;
+                for (int i = 0; i < 10 * 60 / 16; i++, fr += 16) if (AccessCorridor.Step(ref w, i > 0, AccessCorridor.Verdict.Hold, KeyOf(0, 0), fr, true, out _, out _, Fam(0))) a1 += Dt;
+                for (int i = 0; i < 25 * 60 / 16; i++, fr += 16) if (AccessCorridor.Step(ref w, true, AccessCorridor.Verdict.Hold, KeyOf(1, 0), fr, true, out _, out _, Fam(1))) b += Dt;
+                for (int i = 0; i < 30 * 60 / 16; i++, fr += 16)
+                {
+                    if (AccessCorridor.Step(ref w, true, AccessCorridor.Verdict.Hold, KeyOf(0, 1), fr, true, out AccessClear.Event e, out _, Fam(0))) a2 += Dt;
+                    if (e == AccessClear.Event.HoldStart) startsA2++;
+                }
+                Check(a1 >= 9.5f && Math.Abs(b - AccessClear.MaxWaitSeconds) <= 0.3f && startsA2 == 1 && Math.Abs(a2 - AccessClear.MaxWaitSeconds) <= 0.3f,
+                    $"JR-T-058p (re-check F2): A -> B -> A after more than RejoinSeconds: A {a1:0.0} s, B {b:0.0} s, back at A a new visit of 20 s ({a2:0.0} s, {startsA2} start)");
+            }
+            // 3 and 4 buildings in turn, a judgement each (the reviewer's 57.7 s case): each building its own clock, one start each
+            foreach (int n in new[] { 3, 4, 5 })
+            {
+                var w = new AccessCorridor.WalkerState(); uint fr = f0; var held = new float[n]; int starts = 0, i = 0; float lastHeld = 0f;
+                for (; i < 120 * 60 / 16; i++, fr += 16)
+                {
+                    int bi = i % n;
+                    if (AccessCorridor.Step(ref w, i > 0, AccessCorridor.Verdict.Hold, KeyOf(bi, (i / n) % 2), fr, true, out AccessClear.Event e, out _, Fam(bi))) { held[bi] += Dt; lastHeld = (fr - f0) / 60f; }
+                    if (e == AccessClear.Event.HoldStart) starts++;
+                }
+                float mx = held.Max();
+                Check(starts == n && mx <= AccessClear.MaxWaitSeconds + 0.3f && lastHeld <= AccessClear.MaxWaitSeconds + n * Dt,
+                    $"JR-T-058p (re-check F1/F2): {n} buildings in turn for 120 s: one episode each ({starts} starts), every building's 20 s runs out (last held at {lastHeld:0.0} s; 36310be restarted on every return)");
+            }
+            // a sixth live building while the walker's 5 (running + 4 parked) are live: fails open there, the others keep their clocks
+            {
+                var w = new AccessCorridor.WalkerState(); uint fr = f0; float sixth = 0f; var held = new float[6];
+                for (int i = 0; i < 40 * 60 / 16; i++, fr += 16)
+                {
+                    int bi = i % 6;
+                    bool h = AccessCorridor.Step(ref w, i > 0, AccessCorridor.Verdict.Hold, KeyOf(bi, 0), fr, true, out _, out _, Fam(bi));
+                    if (h) held[bi] += Dt;
+                }
+                Check(held.Max() <= AccessClear.MaxWaitSeconds + 0.3f, $"JR-T-058p: 6 buildings in turn (4 parked slots): never over 20 s at one building ({held.Max():0.0} s; per building {string.Join(" / ", held.Select(x => x.ToString("0.0")))})");
+                var w6 = new AccessCorridor.WalkerState(); fr = f0;
+                for (int bi = 0; bi < 5; bi++, fr += 16) AccessCorridor.Step(ref w6, bi > 0, AccessCorridor.Verdict.Hold, KeyOf(bi, 0), fr, true, out _, out _, Fam(bi));
+                bool h6 = AccessCorridor.Step(ref w6, true, AccessCorridor.Verdict.Hold, KeyOf(5, 0), fr, true, out _, out _, Fam(5));
+                sixth = h6 ? 1f : 0f;
+                bool keep = true;
+                for (int bi = 0; bi < 4; bi++) keep &= AccessCorridor.FindParked(w6, Fam(bi), fr) >= 0;
+                Check(!h6 && keep && w6.Family == Fam(4), "JR-T-058p: a sixth live building fails open (not held there), the 5 live clocks are kept (no restart)");
+            }
+            // the hard belt: a bookkeeping restart every judgement (family 0, two keys in turn, held throughout): released at 21.5 s
+            {
+                var w = new AccessCorridor.WalkerState(); uint fr = f0; float run = 0f; bool maxEv = false;
+                for (int i = 0; i < 60 * 60 / 16; i++, fr += 16)
+                {
+                    bool h = AccessCorridor.Step(ref w, i > 0, AccessCorridor.Verdict.Hold, AccessCorridor.Key(500 + i % 2, 1), fr, true, out AccessClear.Event e, out _, 0u);
+                    if (e == AccessClear.Event.MaxWait) maxEv = true;
+                    if (!h) break;
+                    run += Dt;
+                }
+                Check(maxEv && run <= AccessCorridor.BeltSeconds + Dt && run >= AccessCorridor.BeltSeconds - 2f * Dt,
+                    $"JR-T-058p (re-check F1): the belt: a continuous hold whose episode restarts every judgement is released at {run:0.0} s (<= {AccessCorridor.BeltSeconds:0.0} s)");
+                // a waiter while the car stands for walkers stays uncapped (Technical ruling 23 Nov): the belt does not count it
+                var wu = new AccessCorridor.WalkerState(); fr = f0; bool still = true;
+                for (int i = 0; i < 40 * 60 / 16; i++, fr += 16) still &= AccessCorridor.Step(ref wu, i > 0, AccessCorridor.Verdict.Hold, AccessCorridor.Key(510, 1), fr, false, out _, out _, Fam(9));
+                Check(still, "JR-T-058p: an uncapped waiter hold is not cut by the belt");
+            }
+            // the reviewer's fuzz (seeded): 300 seeds x 120 s, 1-5 buildings, random verdicts and keys (2 per building), judged
+            // every 8 frames; a visit = the building judged Hold at least every 20 s; hold per visit <= 21.5 s
+            {
+                float worst = 0f; int over = 0, runs = 0; var worstBy = new float[6];
+                for (int nb = 1; nb <= 5; nb++)
+                    for (int seed = 0; seed < 300; seed++)
+                    {
+                        float m = FuzzMaxVisit(seed * 7919 + nb, nb, 120f, f0);
+                        worstBy[nb] = Math.Max(worstBy[nb], m); worst = Math.Max(worst, m); runs++;
+                        if (m > AccessCorridor.BeltSeconds) over++;
+                    }
+                RecheckFuzzMax = worst;
+                Console.WriteLine($"  JR-T-058p fuzz: {runs} runs, max hold per visit {worst:0.00} s (1..5 buildings: {string.Join(" / ", worstBy.Skip(1).Select(x => x.ToString("0.0")))})");
+                Check(over == 0 && worst <= AccessCorridor.BeltSeconds && worst >= 15f,
+                    $"JR-T-058p (re-check F1/F2): seeded fuzz 300 seeds x 120 s, 1-5 buildings: max hold per visit {worst:0.0} s <= {AccessCorridor.BeltSeconds:0.0} s ({over} runs over; 36310be 57.7 s)");
+                float worst8 = 0f;
+                for (int seed = 0; seed < 100; seed++) worst8 = Math.Max(worst8, FuzzMaxVisit(seed * 104729 + 8, 8, 120f, f0));
+                Check(worst8 <= AccessCorridor.BeltSeconds, $"JR-T-058p: fuzz with 8 buildings (more than the slots): max hold per visit {worst8:0.0} s <= {AccessCorridor.BeltSeconds:0.0} s (fails open)");
+            }
+        }
+
+        /// <summary>JR-T-058p: the worst fuzz hold per visit (s), for the digest.</summary>
+        internal static float RecheckFuzzMax;
+
+        /// <summary>
+        /// JR-T-058p: one fuzz run: every 8 frames a random verdict (Hold / HoldHere / Inside / Leaving / None) at a random building
+        /// of nb and one of its 2 keys; the held time is charged to the building the walker is held for (Core WalkerState.Family);
+        /// a visit of a building ends after 20 s without a Hold judgement there. Returns the longest hold in one visit (s).
+        /// </summary>
+        private static float FuzzMaxVisit(int seed, int nb, float seconds, uint f0)
+        {
+            var rng = new Random(seed);
+            var w = new AccessCorridor.WalkerState();
+            var visitHeld = new float[nb]; var lastJudged = new uint[nb]; var seen = new bool[nb];
+            float worst = 0f; uint fr = f0; bool has = false;
+            // a sticky building (runs of judgements) or a fresh pick each time, per run
+            double stick = rng.NextDouble();
+            // half the runs Hold only (the reviewer's worst case), half mixed verdicts
+            bool holdOnly = rng.Next(2) == 0;
+            int cur = rng.Next(nb);
+            for (int i = 0; i < seconds * 60 / 8; i++, fr += 8)
+            {
+                if (rng.NextDouble() > stick) cur = rng.Next(nb);
+                double r = holdOnly ? 0.0 : rng.NextDouble();
+                var v = r < 0.55 ? AccessCorridor.Verdict.Hold : r < 0.7 ? AccessCorridor.Verdict.HoldHere : r < 0.8 ? AccessCorridor.Verdict.Inside : r < 0.88 ? AccessCorridor.Verdict.Leaving : AccessCorridor.Verdict.None;
+                uint fam = AccessCorridor.BuildingFamily(600 + cur, 1);
+                uint key = v == AccessCorridor.Verdict.None ? 0u : rng.Next(2) == 0 ? AccessCorridor.Key(600 + cur, 1) : AccessCorridor.RouteKey(600 + cur, 1);
+                if (AccessCorridor.Holds(v))
+                {
+                    if (!seen[cur] || unchecked(fr - lastJudged[cur]) > AccessCorridor.RejoinSeconds * 60) visitHeld[cur] = 0f;
+                    seen[cur] = true; lastJudged[cur] = fr;
+                }
+                bool h = AccessCorridor.Step(ref w, has, v, key, fr, true, out _, out _, v == AccessCorridor.Verdict.None ? 0u : fam);
+                has = true;
+                if (h)
+                {
+                    int bi = -1;
+                    for (int b = 0; b < nb; b++) if (AccessCorridor.BuildingFamily(600 + b, 1) == w.Family) bi = b;
+                    if (bi >= 0) { visitHeld[bi] += 8f / 60f; worst = Math.Max(worst, visitHeld[bi]); }
+                }
+            }
+            return worst;
+        }
+
         private static void AccessRouteCoreTests()
         {
             const float Eps = 1e-3f;
@@ -103,6 +239,7 @@ namespace JunctionRules.Tests
                     Check(!startAgain && atA >= 14f && atA <= 15.5f && atB >= 4.5f,
                         $"JR-T-058n: back at building A within RejoinSeconds: its parked episode goes on (held there {atA:0.0} s in all = 20 s from its start less the 5 s at B, no new start; B {atB:0.0} s)");
                 }
+                AccessRouteRecheckTests(f0);
                 Check(AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.Key(5, 1) && AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.RouteKey(5, 1) && AccessCorridor.BuildingFamily(5, 1) != 0,
                     "a building family never equals a corridor key");
                 // the reviewer's case in Core: one building's route key shared by successive cars (fixed) vs a key per car (8401e35)
@@ -524,11 +661,13 @@ namespace JunctionRules.Tests
         /// <summary>
         /// JR-T-058n (merge review F1): 2c8163c's episode rule, emulated on the fixed Core: a hold at ANOTHER family within 20 s of
         /// the last judgement continued the running episode (start, max wait, release), so it is passed the running family.
+        /// JR-T-058p: so is a hold at the SAME key under another family, whenever (2c8163c's AccessClear.Step went on at the same
+        /// key; the fixed Core starts that building's own episode there).
         /// </summary>
         private static bool Step2c8(ref AccessCorridor.WalkerState st, bool has, AccessCorridor.Verdict v, uint key, uint frame, uint fam, out AccessClear.Event ev)
         {
-            if (AccessCorridor.Holds(v) && fam != 0 && st.Family != 0 && st.Family != fam && st.Hold.Key != 0 && st.Hold.Key != key && st.Hold.Episode != 0
-                && unchecked(frame - st.Hold.Last) <= 20f * AccessClear.FramesPerSecond)
+            if (AccessCorridor.Holds(v) && fam != 0 && st.Family != 0 && st.Family != fam && st.Hold.Key != 0 && st.Hold.Episode != 0
+                && (st.Hold.Key == key || unchecked(frame - st.Hold.Last) <= 20f * AccessClear.FramesPerSecond))
                 fam = st.Family;
             return AccessCorridor.Step(ref st, has, v, key, frame, true, out ev, out _, fam);
         }
@@ -816,6 +955,8 @@ namespace JunctionRules.Tests
                     bool hold = ver == V8401 ? Step8401(ref w.St, ref w.OldFamily, w.Has, best, k0, frame, fam, out ev)
                         : ver == V2c8 ? Step2c8(ref w.St, w.Has, best, k0, frame, fam, out ev)
                         : AccessCorridor.Step(ref w.St, w.Has, best, k0, frame, true, out ev, out _, ver == VFixed ? fam : 0u);
+                    // JR-T-058p: the emulated older versions had no hard belt (AccessCorridor.Belt): never let it run for them
+                    if (ver != VFixed) w.St.BeltLast = 0;
                     w.Has = true;
                     // JR-T-058b (review F1): hold time per walker (all) and per hold episode (a new episode starts at HoldStart)
                     if (ev == AccessClear.Event.HoldStart) w.EpisodeHeld = 0f;
@@ -1121,18 +1262,30 @@ namespace JunctionRules.Tests
         /// released at A reaches B within 20 s: 2c8163c carried the release there (never held at B); the fix holds them at B as
         /// at A (each building its own 20 s).
         /// </summary>
-        private static RouteScene TwoBuildingStreetScene(float every)
+        private static RouteScene TwoBuildingStreetScene(float every) => BuildingStreetScene(every, 2);
+
+        /// <summary>
+        /// JR-T-058n / 058p (re-check F2): <paramref name="n"/> buildings 25 m apart on a pedestrian street (x 0, 25, 50 ..), each an
+        /// in and an out lane into its own yard; walkers walk the street over every access. n = 2: the two-building scene.
+        /// </summary>
+        private static RouteScene BuildingStreetScene(float every, int n)
         {
-            const float xa = 0f, xb = 25f;
-            byte Kind(float x, float z) => z < 1f ? (byte)0 : (z < 9f && (Math.Abs(x - xa) < 4f || Math.Abs(x - xb) < 4f)) ? (byte)1 : (byte)2;
-            var sc = new RouteScene { Name = $"two buildings 25 m apart on a pedestrian street: cars in / out of each every {every:0} s, street walkers over both accesses", ZoneAt = (x, z) => AccessCorridor.Zone.PedStreet };
-            sc.Accesses.Add((xa - 1.5f, 3f, true));   // A in
-            sc.Accesses.Add((xa + 1.5f, 3f, true));   // A out
-            sc.Accesses.Add((xb - 1.5f, 3f, true));   // B in
-            sc.Accesses.Add((xb + 1.5f, 3f, true));   // B out
-            sc.AccessBuilding = new[] { 9001, 9001, 9002, 9002 };
+            var xs = Enumerable.Range(0, n).Select(i => 25f * i).ToArray();
+            byte Kind(float x, float z) => z < 1f ? (byte)0 : (z < 9f && xs.Any(x0 => Math.Abs(x - x0) < 4f)) ? (byte)1 : (byte)2;
+            string name = n == 2 ? $"two buildings 25 m apart on a pedestrian street: cars in / out of each every {every:0} s, street walkers over both accesses"
+                : $"{n} buildings 25 m apart on a pedestrian street: cars in / out of each every {every:0} s, street walkers over every access";
+            var sc = new RouteScene { Name = name, ZoneAt = (x, z) => AccessCorridor.Zone.PedStreet };
+            var bld = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                sc.Accesses.Add((xs[i] - 1.5f, 3f, true));   // in
+                sc.Accesses.Add((xs[i] + 1.5f, 3f, true));   // out
+                bld.Add(9001 + i); bld.Add(9001 + i);
+            }
+            sc.AccessBuilding = bld.ToArray();
+            float xEnd = xs[n - 1] + 15f;
             int bit = 0;
-            foreach (float x0 in new[] { xa, xb })
+            foreach (float x0 in xs)
             {
                 var inPath = RPath.Of(new[] { (-60f, 0f), (x0 - 1.5f, 0f), (x0 - 1.5f, 16f) }, 4f, Kind);
                 var outPath = RPath.Of(new[] { (x0 + 1.5f, 17f), (x0 + 1.5f, 0f), (80f, 0f) }, 4f, Kind);
@@ -1144,7 +1297,7 @@ namespace JunctionRules.Tests
             {
                 float z = 1.5f + 4f * (float)rng.NextDouble();
                 bool east = rng.NextDouble() < 0.5;
-                return RPath.Of(east ? new[] { (-15f, z), (40f, z) } : new[] { (40f, z), (-15f, z) }, 1f, (x, zz) => 1);
+                return RPath.Of(east ? new[] { (-15f, z), (xEnd, z) } : new[] { (xEnd, z), (-15f, z) }, 1f, (x, zz) => 1);
             }, 3f, 0f, true));
             return sc;
         }
@@ -1335,6 +1488,17 @@ namespace JunctionRules.Tests
                     $"JR-T-058n {n}: 2c8163c emulation: a walker held {FirstHeldBefore:0} s at A is never held {SecondHeldAfter:0} s at B ({c.HeldAgainAtB} of {c.HeldAtBAfterA})");
                 Check(b.HeldAgainAtB > 0 && b.HeldAgainAtB * 10 >= b.HeldAtBAfterA,
                     $"JR-T-058n (merge review F1) {n}: walkers held {FirstHeldBefore:0} s at A are held again at B (>= {SecondHeldAfter:0} s: {b.HeldAgainAtB} of {b.HeldAtBAfterA}, at least a tenth; 2c8163c none)");
+            }
+            // JR-T-058p (re-check F2): three buildings in a row (a walker can be held in turn by three buildings' corridors)
+            foreach (float every in new[] { 3f, 5f })
+            {
+                RouteScene sc = BuildingStreetScene(every, 3);
+                string n = $"{sc.Name} [B1 off]";
+                RouteResult b = RouteSum(sc, 58480 + (int)every, VFixed);
+                Console.WriteLine($"  ROUTE {n}: 1.6.8     [{RouteRow(b)}]");
+                Check(b.InBody == 0 && b.Trapped == 0, $"JR-T-058p {n}: never in a car body, never held inside the car's path");
+                Check(b.BuildingHoldMax <= HoldBound && b.BuildingHoldMax >= 15f,
+                    $"JR-T-058p (re-check F1/F2) {n}: hold max per walker and building <= {HoldBound:0.0} s ({b.BuildingHoldMax:0.0} s; held, not idle)");
             }
             var old = new (Func<RouteScene> Make, int Seed)[]
             {
