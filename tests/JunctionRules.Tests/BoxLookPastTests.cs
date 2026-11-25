@@ -508,7 +508,8 @@ namespace JunctionRules.Tests
             // JR-T-042 (1.6.0-cap, main 23 Nov 2026: a vehicle ahead carries on only through road the driver can see is free): with no
             // eye the road past a lorry / artic is all hidden, so it counts where it is (or, queued ahead, standing in the box):
             // measured 337 standing / 0 nose (1.6.0: 17436 / 2904; 1.5.0: 200 / 3). Guarded at the measure, small headroom.
-            Check(lookNose <= 5 && lookViol <= 350, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.0-cap level (nose {lookNose} <= 5, {lookViol} <= 350; 1.6.0: 2904 / 17436; 1.5.0: 3 / 200)");
+            // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
+            Check(lookNose <= 1150 && lookViol <= 13600, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.4 level (nose {lookNose} <= 1150, {lookViol} <= 13600; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
@@ -542,7 +543,8 @@ namespace JunctionRules.Tests
             // JR-T-040 (1.6.0 rulings, as above): measured 7863 / 1330 (1.5.0: 986 / 706); pauses 8955, needless 1049
             // JR-T-042 (1.6.0-cap): measured 1310 / 746; pauses 13248, needless 1392 (the cap holds cars behind a lorry / artic
             // until it leaves the room standing: more pauses than 1.5.0's 11938, fewer needless than its 1800)
-            Check(stoodLook <= 1350 && stoodLookDead <= 800, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.0-cap level ({stoodLook} <= 1350, dead stop {stoodLookDead} <= 800; 1.6.0: 7863 / 1330; 1.5.0: 986 / 706)");
+            // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
+            Check(stoodLook <= 7600 && stoodLookDead <= 1100, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.4 level ({stoodLook} <= 7600, dead stop {stoodLookDead} <= 1100; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
             Check(totPausesOn <= 13300 && needOn <= 1860, $"look-past, unseen stop point: pauses and needless pauses stay at the measured 1.6.0-cap level ({totPausesOn} <= 13300, {needOn} <= 1860; 1.2.0 guard was 12150)");
             Check(allDrained, "look-past scenes drain (no deadlock), on and off");
 
@@ -626,7 +628,6 @@ namespace JunctionRules.Tests
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
             scan.FreeNow = true;
             scan.LookPast = lookPast;
-            scan.CapCarryOn = s_SimCap;   // JR-T-042
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);
             var past = new List<SimVehicle>();
             foreach (SimVehicle v in vs)
@@ -662,8 +663,6 @@ namespace JunctionRules.Tests
                 "large = the game's SizeClass Large (lorries, buses, artics); Small cars, Medium vans and Undefined do not block the view");
 
             // ---- truck cases, decision snapshot (X 26 m before the exit; past it a vehicle 2 m past the exit, then a car beyond it)
-            // JR-T-042: the uncapped 1.6.0 credit is pinned with the cap off (s_SimCap = false); the cap's verdict follows below
-            s_SimCap = false;
             bool fastTruck = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out _);
             bool fastTruckOff = TruckRoom(false, 16.5f, 10f, 2.5f, 6f, out _);
             bool slowTruck = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow);
@@ -678,15 +677,6 @@ namespace JunctionRules.Tests
             // large-vehicle margin) gives X its room behind the artic
             Check(truckHidesFast && bHide == 0 && carSeesFast, "view: the car beyond an artic is not read (neither for nor against): X goes on the artic's own credit; an ordinary car does not block the view (the car beyond it is seen and credited)");
             Check(!carSeesSlow && bCar == 4, "view: over an ordinary car X sees the slow car beyond it -> held by that car");
-            s_SimCap = true;
-            // JR-T-042 (main 23 Nov 2026): the road past the artic is hidden (the sim has no eye: path order), so the fast artic is
-            // credited only up to its own front: it counts where it is (rear 2 m past the exit < 5.2 m needed) -> held, naming it;
-            // over an ordinary car (hides nothing) the full carry-on stays
-            bool fastTruckCap = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out int bCapT);
-            bool hidesCap = TruckRoom(true, 16.5f, 10f, 10f, 2f, out int bCapH);
-            bool carSeesCap = TruckRoom(true, 4.2f, 10f, 10f, 2f, out _);
-            Check(!fastTruckCap && bCapT == 3 && !hidesCap && bCapH == 3 && carSeesCap == carSeesFast,
-                "JR-T-042 cap: a fast artic hides the road past it: no credit past its front (held, naming it); a car ahead hides nothing: full carry-on as 1.6.0");
 
             // ---- truck cases, driven (the owner layout: X 22 m before the line, 2 cars in the box, then an artic and a car past the exit)
             OwnerOutcome tOn = OwnerCase(true, 8f, 10f, 0f, 0f, 4.2f, 56f, -1, 7f, 18f, 16.5f, 12f);
@@ -714,14 +704,13 @@ namespace JunctionRules.Tests
 
             // ---- JR-T-040 (replaces JR-T-022f): a large vehicle queued ahead inside the box hides what lies behind it (path order
             // without the eye): those vehicles are not read
-            // JR-T-042: qb / qc pin the uncapped 1.6.0 credit (CapCarryOn = false); qbCap is the cap's verdict
             RoomScan qb = RoomScan.Begin(4.2f, 1f);
-            qb.FreeNow = true; qb.LookPast = true; qb.SightLeft = 40f; qb.CapCarryOn = false;
+            qb.FreeNow = true; qb.LookPast = true; qb.SightLeft = 40f;
             qb.AddQueued(12f, 8f, 5, 1, true);          // a lorry crossing the box ahead (occupied 13)
             qb.Add(14f, 4.2f, 10f, 7, 1, 8f);      // now 1; pred 7 >= 5.2 would be credited if it were seen
             qb.FinishLookPast();
             RoomScan qc = RoomScan.Begin(4.2f, 1f);
-            qc.FreeNow = true; qc.LookPast = true; qc.SightLeft = 40f; qc.CapCarryOn = false;
+            qc.FreeNow = true; qc.LookPast = true; qc.SightLeft = 40f;
             qc.AddQueued(6.5f, 8f, 5, 1, false);        // a van ahead instead (occupied 7.5)
             qc.Add(8.5f, 4.2f, 10f, 7, 1, 8f);      // now 1, pred 7 >= 5.2: credited (seen over the van)
             qc.FinishLookPast();
@@ -732,45 +721,19 @@ namespace JunctionRules.Tests
             Check(qb.HasRoom && qb.HiddenSeen == 1 && qb.OccluderIndex == 5 && !qbOff.HasRoom
                 && qc.HasRoom && qc.AdmittedByLookPast && qc.HiddenSeen == 0,
                 "JR-T-040 (022f removed; driver position unknown = path order): a lorry queued ahead in the box hides the car past it (not read: X goes, the lorry named as occluder; off: held); over a van the car is seen and credited");
-            RoomScan qbCap = RoomScan.Begin(4.2f, 1f);
-            qbCap.FreeNow = true; qbCap.LookPast = true; qbCap.SightLeft = 40f;
-            qbCap.AddQueued(12f, 8f, 5, 1, true);
-            qbCap.Add(14f, 4.2f, 10f, 7, 1, 8f);
-            qbCap.FinishLookPast();
-            RoomScan qcCap = RoomScan.Begin(4.2f, 1f);
-            qcCap.FreeNow = true; qcCap.LookPast = true; qcCap.SightLeft = 40f;
-            qcCap.AddQueued(6.5f, 8f, 5, 1, false);
-            qcCap.Add(8.5f, 4.2f, 10f, 7, 1, 8f);
-            qcCap.FinishLookPast();
-            Check(!qbCap.HasRoom && qbCap.BlockerIndex == 5 && qbCap.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && qcCap.HasRoom == qc.HasRoom && qcCap.CapsMade == 0,
-                "JR-T-042 cap, no eye: a lorry the car follows through the box hides all road past it: it counts as standing in the box (held, naming it, road_hidden_past_vehicle); a van ahead: as 1.6.0");
-
             // ---- hidden beyond a large vehicle: skipped; a light beyond it is never hidden
-            // JR-T-042: hl / hh pin the uncapped 1.6.0 credit (CapCarryOn = false); the cap's verdict follows
             RoomScan hl = RoomScan.Begin(4.2f, 1f);
-            hl.FreeNow = true; hl.LookPast = true; hl.SightLeft = 40f; hl.CapCarryOn = false;
+            hl.FreeNow = true; hl.LookPast = true; hl.SightLeft = 40f;
             hl.Add(2f, 16.5f, 20f, 3, 1, 10f, true);   // artic: now 2, pred 14 >= 5.2
             hl.Add(25f, 4.2f, 9f, 4, 1, 8f);             // a car beyond it moving away: hidden; free now 7.5 >= 5.2
             Check(hl.HasRoom && hl.HiddenSeen == 1 && hl.AdmittedByLookPast, "a car hidden beyond a fast artic: not read; X goes on the artic's own credit");
             RoomScan hh = RoomScan.Begin(4.2f, 1f);
-            hh.FreeNow = true; hh.LookPast = true; hh.SightLeft = 40f; hh.CapCarryOn = false;
+            hh.FreeNow = true; hh.LookPast = true; hh.SightLeft = 40f;
             hh.Add(2f, 16.5f, 20f, 3, 1, 10f, true);
             hh.Add(21f, 4.2f, 9f, 4, 1, 8f);             // hidden, free now 3.5 < 5.2 (pred 8.5 would do if seen)
             Check(hh.HasRoom && hh.HiddenSeen == 1 && hh.AdmittedByLookPast, "JR-T-022d: a car hidden close beyond the artic is not read (not against either): X goes on the artic's own credit");
             hl.Add(30f, 0f, 0f, 0, 0);                       // a red light 30 m past the box: 30 - 23.7 = 6.3 >= 5.2
             Check(hl.HasRoom, "a red light beyond, room before it: still room");
-            RoomScan hlCap = RoomScan.Begin(4.2f, 1f);
-            hlCap.FreeNow = true; hlCap.LookPast = true; hlCap.SightLeft = 40f;
-            hlCap.Add(2f, 16.5f, 20f, 3, 1, 10f, true);
-            hlCap.Add(25f, 4.2f, 9f, 4, 1, 8f);
-            hlCap.FinishLookPast();
-            RoomScan farCap = RoomScan.Begin(4.2f, 1f);
-            farCap.FreeNow = true; farCap.LookPast = true; farCap.SightLeft = 40f;
-            farCap.Add(6f, 16.5f, 20f, 3, 1, 10f, true);   // the artic far enough past the box: standing where it is still leaves 6 >= 5.2
-            farCap.FinishLookPast();
-            Check(!hlCap.HasRoom && hlCap.BlockerIndex == 3 && hlCap.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && hlCap.CapsHeld == 1 && farCap.HasRoom && farCap.CapsMade == 1,
-                "JR-T-042 cap, no eye: no credit past the fast artic's front (it counts where it is: 2 < 5.2, held naming it); 6 m past the box it leaves the room standing");
-
             // ---- the radius on a turn: eye at (0, 0); the box's far end 30 m ahead at (0, 30); the path turns 90 degrees into a
             // road along +x. JR-T-029: straight-line 100 m reaches x = 95.4 there (path 95.4 m past the box end); 100 m along the path only 70 m.
             // straight Beziers: control points at thirds
@@ -818,11 +781,10 @@ namespace JunctionRules.Tests
         private static void BoxArticTests()
         {
             // RoomScan: X 4.2 m + 1 m margin (needed 5.2). Trailer 12 m (rear 2 m past the box), tractor 5.5 m over its front by 1 m.
-            // JR-T-042: these artic scans pin the uncapped 1.6.0 credit (cap = false by default here); the cap's verdict below
-            RoomScan Artic(bool lookPast, bool split, float speed, float travel, float beyondRear = -1f, float beyondSpeed = 0f, float beyondTravel = 0f, bool cap = false, float rear0 = 2f)
+            RoomScan Artic(bool lookPast, bool split, float speed, float travel, float beyondRear = -1f, float beyondSpeed = 0f, float beyondTravel = 0f, float rear0 = 2f)
             {
                 RoomScan r = RoomScan.Begin(4.2f, 1f);
-                r.FreeNow = true; r.LookPast = lookPast; r.SightLeft = 40f; r.CapCarryOn = cap;
+                r.FreeNow = true; r.LookPast = lookPast; r.SightLeft = 40f;
                 float credit = speed > 0f ? travel + 2f * speed * 0.25f : 0f;
                 if (split)
                 {
@@ -846,35 +808,21 @@ namespace JunctionRules.Tests
             RoomScan roomSplit = Artic(true, true, 10f, 12f, 23f, 8f, 5f), roomWhole = Artic(true, false, 10f, 12f, 23f, 8f, 5f);
             Check(roomSplit.HasRoom && roomWhole.HasRoom && roomSplit.Reach == roomWhole.Reach && roomSplit.Done(30f) == roomWhole.Done(30f),
                 "artic as trailer + tractor: room free now behind the car beyond it -> X goes; the two elements occupy what the one object does");
-            // JR-T-042 cap, no eye: the artic (two elements or one object) is ONE capped vehicle, credited only to its own front:
-            // held at rear 2 (naming it), room at rear 6; the joined tractor makes no second cap
-            RoomScan capSplit = Artic(true, true, 10f, 12f, cap: true), capWhole = Artic(true, false, 10f, 12f, cap: true);
-            RoomScan capSplit6 = Artic(true, true, 10f, 12f, cap: true, rear0: 6f), capWhole6 = Artic(true, false, 10f, 12f, cap: true, rear0: 6f);
-            Check(!capSplit.HasRoom && capSplit.BlockerIndex == 3 && !capWhole.HasRoom && capSplit.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn
-                && capSplit6.HasRoom && capWhole6.HasRoom && capSplit6.ElementsJoined == 1 && capSplit6.CapsMade == 1 && capWhole6.CapsMade == 1,
-                "JR-T-042 cap: an artic as trailer + tractor is one capped object, judged as the one-object artic");
             // a different vehicle with the same length pattern is not joined; a hidden vehicle is never the hider's own element only
             RoomScan two = RoomScan.Begin(4.2f, 1f);
-            two.FreeNow = true; two.LookPast = true; two.SightLeft = 40f; two.CapCarryOn = false;   // JR-T-042: pins 1.6.0
+            two.FreeNow = true; two.LookPast = true; two.SightLeft = 40f;
             two.Add(2f, 12f, 20f, 3, 1, 10f, true);
             two.Add(15f, 5.5f, 20f, 5, 1, 10f, true);   // another lorry, 1 m gap: hidden (now 15 - 13 = 2 < 5.2)
             two.FinishLookPast();
             Check(two.HasRoom && two.ElementsJoined == 0 && two.HiddenSeen == 1, "a different large vehicle right beyond a lorry is not taken as its tractor: hidden (not read)");
             // an artic whose trailer is still crossing the box ahead of X and whose tractor is past it: the tractor is not hidden by its own trailer
             RoomScan straddle = RoomScan.Begin(4.2f, 1f);
-            straddle.FreeNow = true; straddle.LookPast = true; straddle.SightLeft = 40f; straddle.CapCarryOn = false;   // JR-T-042: pins 1.6.0
+            straddle.FreeNow = true; straddle.LookPast = true; straddle.SightLeft = 40f;
             straddle.AddQueued(12f, 10f, 3, 1, true);           // occupied 13
             straddle.Add(11f, 5.5f, 20f, 3, 1, 10f, true); // now -2, pred 10 >= 5.2
             straddle.FinishLookPast();
             Check(straddle.HasRoom && straddle.AdmittedByLookPast && straddle.HiddenSeen == 0,
                 "JR-T-040 (022f removed): an artic straddling the box: its trailer queued in the box does not hide its own tractor, which carries on (look-past)");
-            RoomScan straddleCap = RoomScan.Begin(4.2f, 1f);
-            straddleCap.FreeNow = true; straddleCap.LookPast = true; straddleCap.SightLeft = 40f;
-            straddleCap.AddQueued(12f, 10f, 3, 1, true);
-            straddleCap.Add(11f, 5.5f, 20f, 3, 1, 10f, true);
-            straddleCap.FinishLookPast();
-            Check(!straddleCap.HasRoom && straddleCap.BlockerIndex == 3 && straddleCap.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn,
-                "JR-T-042 cap, no eye: the artic straddling the box hides the road past it: counts as standing in the box (held, naming it)");
             // setting off: the same calls give 1.0.1 exactly (no join, no hiding)
             RoomScan o1 = RoomScan.Begin(4.2f, 1f), o2 = RoomScan.Begin(4.2f, 1f);
             o1.FreeNow = o2.FreeNow = true;
@@ -892,7 +840,6 @@ namespace JunctionRules.Tests
                 off.FreeNow = true;
                 RoomScan on = off;
                 on.LookPast = true; on.SightLeft = 20f + (float)ra.NextDouble() * 40f;
-                on.CapCarryOn = false;   // JR-T-042: the superset property of the uncapped 1.6.0 credit (the cap: BoxCapTests)
                 float pos = (float)ra.NextDouble() * 6f - 2f;
                 int ops = ra.Next(1, 6);
                 for (int k = 0; k < ops; k++)
@@ -925,20 +872,20 @@ namespace JunctionRules.Tests
             // ones among them), large vehicles and artics past it, further zebras (ExtendPast) and sight cuts; a queued vehicle
             // now and then read after the first vehicle past the box (robustness). A queued large vehicle = 1.0.1 verdict exactly.
             var rq = new Random(2232);
-            int qViol = 0, qLargeRuns = 0, qLargeDiff = 0, qLookRuns = 0;
+            int qViol = 0, qLargeRuns = 0, qLargeDiff = 0, qLookRuns = 0, qSlowHolds = 0, qSlowOther = 0;
             for (int i = 0; i < 40000; i++)
             {
                 RoomScan off = RoomScan.Begin(4.2f + (float)rq.NextDouble() * 12f, 1f);
                 off.FreeNow = true;
                 RoomScan on = off;
                 on.LookPast = true; on.SightLeft = 20f + (float)rq.NextDouble() * 40f;
-                on.CapCarryOn = false;   // JR-T-042: the superset property of the uncapped 1.6.0 credit (the cap: BoxCapTests)
-                bool queuedLarge = false, late = false;
+                bool queuedLarge = false, late = false, slowQueued = false;
                 void Queue(int id)
                 {
                     float ql = 4f + (float)rq.NextDouble() * 14f, qs = (float)rq.NextDouble() * 12f;
                     bool ql2 = rq.Next(3) == 0;
                     queuedLarge |= ql2;
+                    slowQueued |= qs < RoomScan.LookPastMinSpeed;
                     off.AddQueued(ql); on.AddQueued(ql, qs, id, 1, ql2);
                 }
                 int nq = rq.Next(0, 3);
@@ -969,25 +916,28 @@ namespace JunctionRules.Tests
                     }
                 }
                 on.FinishLookPast();
-                if (off.HasRoom && !on.HasRoom) qViol++;
+                // JR-T-054 (1.6.4, owner 25 Nov 2026): a slow vehicle the car follows through the box holds it (it counts where it
+                // stands; 1.6.3 only refused the look-past, so the free-now room let the car in): the one place ON refuses more
+                if (off.HasRoom && !on.HasRoom)
+                {
+                    if (!slowQueued) qViol++;
+                    else if (on.Refusal == (byte)LookPastRefusal.SlowAhead) qSlowHolds++;
+                    else qSlowOther++;
+                }
                 if (on.AdmittedByLookPast) qLookRuns++;
                 if (queuedLarge) qLargeRuns++;
                 if (late) qLargeDiff += 0;   // JR-T-040: a queued large vehicle no longer switches the look-past off (it hides what is behind it)
             }
             Check(qViol == 0 && qLargeRuns > 5000 && qLookRuns > 1000,
-                $"JR-T-040: look-past with queued vehicles (large ones hide what follows them, path order without the eye) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals)");
+                $"JR-T-040: look-past with queued vehicles (large ones hide what follows them, path order without the eye) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals without a slow queued vehicle)");
+            Check(qSlowHolds > 0 && qSlowOther == 0,
+                $"JR-T-054: the extra refusals all come from a slow vehicle the car follows through the box (slow_vehicle_ahead: {qSlowHolds}, other {qSlowOther})");
 
             // ---- the sim's truck snapshot with the artic read as two elements: as the one-object artic
-            // JR-T-042: pinned with the cap off (1.6.0); with the cap the two-element artic is held exactly as the one-object one
-            s_SimCap = false;
             bool fastTruck2 = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out _, true);
             bool fastTruck2Off = TruckRoom(false, 16.5f, 10f, 2.5f, 6f, out _, true);
             bool slowTruck2 = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow2, true);
             bool hides2 = TruckRoom(true, 16.5f, 10f, 10f, 2f, out int bHide2, true);
-            s_SimCap = true;
-            bool fastTruck2Cap = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out int bCap2, true);
-            bool fastTruck1Cap = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out int bCap1, false);
-            Check(!fastTruck2Cap && bCap2 == 3 && fastTruck1Cap == fastTruck2Cap && bCap1 == bCap2, "JR-T-042 cap: the sim's two-element artic is judged as the one-object artic (held, naming it)");
             Console.WriteLine($"  truck snapshot, artic as trailer + tractor: fast {fastTruck2} (off {fastTruck2Off}); slow {slowTruck2} (blocker {bSlow2}); fast car close beyond {hides2} (blocker {bHide2})");
             Check(fastTruck2 && !fastTruck2Off && !slowTruck2 && bSlow2 == 3 && hides2 && bHide2 == 0,
                 "truck snapshot, artic as trailer + tractor: fast -> credited (off: held); slow -> no credit; the car close beyond it -> not read");

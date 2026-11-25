@@ -78,28 +78,21 @@ namespace JunctionRules.Tests
             Check(!GiveWaySight.Reads(ref g0, ref lot, ref noM, car15, 9, 1, 15f) && GiveWaySight.Reads(ref g2, ref lot, ref noM, car15, 9, 1, 15f) && g2.HiddenBuildingCount == 0,
                 "give-way: the corner lot hides the car 15 m out with the full lot (not waited for); with the 2 m inset the line passes the front garden: seen, waited for");
 
-            // ======== the box uses it: a small shed (1.3 x 1.0 m) beside the road past a lorry on a bend hides the road at inset
-            // 0 (the lorry is held at its front); with the 2 m inset it casts no shadow: the road past the lorry is seen free
-            void East(float s, out float x, out float z) { x = 16f + (s - 13f); z = 20f; }
-            RoomScan Bend(float inset)
+            // ======== the box uses it: a small shed (1.3 x 1.0 m) on the line to a standing car 15 m past the box hides the car at
+            // inset 0 (not read: X goes); with the 2 m inset it casts no shadow: the car is seen and holds X (JR-T-054: was the cap's road points)
+            RoomScan Shed(float inset)
             {
                 RoomScan rs = EyeScan(16.5f);
                 rs.Sight.BuildingInset = inset;
-                rs.Add(1f, 12f, 10f, 3, 1, 10f, true, VehicleBox.At(10f, 21f, 1f, 0f, -1.25f, 1.25f, -6f, 6f));
-                var shed = new BoxLines { Boxes = new[] { 16.15f, 17f, 0f, 1f, -0.65f, 0.65f, -0.5f, 0.5f } };
-                for (float s = 14f; ; s += RoomScan.CapSampleStep)
-                {
-                    float t = s > 100f ? 100f : s;
-                    East(t, out float px, out float pz);
-                    rs.PathPoint(ref shed, t, px, pz);
-                    if (t >= 100f || !rs.CapsPending) break;
-                }
+                var shed = new BoxLines { Boxes = new[] { 0f, 20f, 0f, 1f, -0.65f, 0.65f, -0.5f, 0.5f } };
+                var nm = new NoMovingSight();
+                rs.Add(15f, 4.2f, 0f, 3, 1, 0f, false, OnRoad(15f, 4.2f), ref shed, ref nm);
                 rs.FinishLookPast();
                 return rs;
             }
-            RoomScan b0 = Bend(0f), b2 = Bend(2f);
-            Check(!b0.HasRoom && b0.BlockerIndex == 3 && b2.HasRoom && b2.CapsJudged == 0,
-                "box: the shed hides the road past the lorry with the full lot (held); with the 2 m inset it casts no shadow (X goes)");
+            RoomScan b0 = Shed(0f), b2 = Shed(2f);
+            Check(b0.HasRoom && b0.HiddenByBuilding == 1 && !b2.HasRoom && b2.BlockerIndex == 3,
+                "box: the shed hides the standing car with the full lot (not read: X goes); with the 2 m inset it casts no shadow (seen: held)");
 
             // ======== wiring: one module, both sites, the job's building walk, settings
             string root = RepoRoot();

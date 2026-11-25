@@ -103,7 +103,7 @@ namespace JunctionRules.Core
     public enum LookPastRefusal : byte
     {
         None = 0,
-        /// <summary>A vehicle it follows through the box is slower than LookPastMinSpeed.</summary>
+        /// <summary>A vehicle it follows through the box is slower than the moving speed (JR-T-054, 1.6.4: one that hides the road past it holds the car, counting where it stands; one that hides nothing refuses the look-past).</summary>
         SlowAhead = 1,
         /// <summary>RETIRED 1.6.0 (JR-T-040, owner ruling 3: the room's end needs no sight test): never set; id kept, never reused.</summary>
         ViewEndsAtLarge = 2,
@@ -123,9 +123,9 @@ namespace JunctionRules.Core
         /// <summary>JR-T-029: as above, another junction's interior pushed the packed queue back.</summary>
         QueuePushedByJunction = 8,
         /// <summary>
-        /// JR-T-042 (1.6.0-cap, main 23 Nov 2026: "a vehicle ahead is assumed to carry on only through road the driver can see is
-        /// free; road hidden behind it gives it no credit"): a view-blocking vehicle ahead (setting "What blocks the view") is
-        /// credited only up to where the driver's view of the road past it ends; standing there, it leaves the car too little room.
+        /// RETIRED 1.6.4 (JR-T-054, owner ruling 25 Nov 2026: "unseen exit should not count as a block"; the JR-T-042 cap that set
+        /// it is gone): never set; id kept, never reused. Was: a view-blocking vehicle credited only up to where the driver's view
+        /// of the road past it ended left the car too little room.
         /// </summary>
         HiddenPastCarryOn = 9,
     }

@@ -34,14 +34,6 @@ namespace JunctionRules.Core
         public const byte Seen = 0, Beyond = 1, HiddenByVehicle = 2, HiddenByBuilding = 3;
 
         /// <summary>
-        /// JR-T-049 (review F1): a road POINT whose moving-vehicle walk ran out of the car-update's budget (the moving search
-        /// was cut short and found nothing): not known to be clear, so <see cref="PointLook{TB,TM,TE}"/> treats it as hidden (the
-        /// cautious side for the box cap: the carry-on credit ends there). A target VEHICLE's line cut short reads clear (the
-        /// cautious side for give-way and box targets: the target is read, as stock).
-        /// </summary>
-        public const byte HiddenUnread = 4;
-
-        /// <summary>
         /// Test switch (no setting): true = the 1.6.0-cap reading, one sight line to the target's REAR only. The digest's "either
         /// end" verdict flips are measured against it. Default false (ruling 5: front and rear).
         /// </summary>
@@ -210,12 +202,12 @@ namespace JunctionRules.Core
             byte why = Seen;
             if (rearIn)
             {
-                why = Line(ref buildings, ref moving, rx, rz, index, version, false, out occluderIndex, out occluderVersion);
+                why = Line(ref buildings, ref moving, rx, rz, index, version, out occluderIndex, out occluderVersion);
                 if (why == Seen) return Seen;
             }
             if (frontIn)
             {
-                byte w2 = Line(ref buildings, ref moving, fx, fz, index, version, false, out int oi, out int ov);
+                byte w2 = Line(ref buildings, ref moving, fx, fz, index, version, out int oi, out int ov);
                 if (w2 == Seen) { occluderIndex = 0; occluderVersion = 0; return Seen; }
                 // both hidden: a vehicle on either line is the one named (a vehicle hides "more" than a wall, for the readout)
                 if (why != HiddenByVehicle) { why = w2; occluderIndex = oi; occluderVersion = ov; }
@@ -235,42 +227,12 @@ namespace JunctionRules.Core
             => Look(ref buildings, ref moving, target, index, version, out _, out _) == Seen;
 
         /// <summary>
-        /// A point of the road (not a vehicle: no own elements to skip): is it hidden from the eye by a vehicle (kept
-        /// footprints, the moving tree) or, only when no vehicle hides it, a building? First tests the <paramref name="extra"/>
-        /// footprints the caller holds outside the kept cap (JR-T-045 rulings item 5: the capped vehicles' own; JR-T-049 review
-        /// F3: passed here, no caller tests footprints itself). A point whose moving walk ran out of budget is
-        /// <see cref="HiddenUnread"/> (JR-T-049 review F1: the cautious side for a point). The radius is the caller's (the box
-        /// cuts points by path metres). No eye: never hidden.
-        /// </summary>
-        public byte PointLook<TB, TM, TE>(ref TB buildings, ref TM moving, float x, float z, ref TE extra)
-            where TB : struct, ISightTest where TM : struct, IMovingSight where TE : struct, IFootprints
-        {
-            if (!m_Eye) return Seen;
-            int n = extra.FootprintCount;
-            for (int k = 0; k < n; k++)
-            {
-                VehicleBox b = extra.Footprint(k);
-                if (b.Valid && SightLine.SightBlocked(m_EyeX, m_EyeZ, x, z, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
-                    return HiddenByVehicle;
-            }
-            return Line(ref buildings, ref moving, x, z, 0, 0, true, out _, out _);
-        }
-
-        /// <summary>As above with no extra footprints.</summary>
-        public byte PointLook<TB, TM>(ref TB buildings, ref TM moving, float x, float z)
-            where TB : struct, ISightTest where TM : struct, IMovingSight
-        {
-            NoFootprints none = default;
-            return PointLook(ref buildings, ref moving, x, z, ref none);
-        }
-
-        /// <summary>
         /// One sight line eye -> (tx, tz): kept footprints (not the target's own, not the eye's own), then the moving tree
         /// (likewise), then buildings. Stops at the first hit. JR-T-049 (review F1): a moving walk cut short by the budget without
-        /// a hit = <see cref="HiddenUnread"/> when <paramref name="cutHides"/> (a road point), else the line goes on as clear of
-        /// vehicles (a target: read).
+        /// a hit goes on as clear of vehicles (a target: read, the cautious side). JR-T-054: the road-point reading (the cap's)
+        /// is gone.
         /// </summary>
-        private byte Line<TB, TM>(ref TB buildings, ref TM moving, float tx, float tz, int index, int version, bool cutHides, out int occluderIndex, out int occluderVersion)
+        private byte Line<TB, TM>(ref TB buildings, ref TM moving, float tx, float tz, int index, int version, out int occluderIndex, out int occluderVersion)
             where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             occluderIndex = 0; occluderVersion = 0;
@@ -288,11 +250,7 @@ namespace JunctionRules.Core
             MovingTests++;
             if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, AllBlock, out occluderIndex, out occluderVersion, out bool cut))
                 return HiddenByVehicle;
-            if (cut)
-            {
-                BudgetCuts++;
-                if (cutHides) return HiddenUnread;
-            }
+            if (cut) BudgetCuts++;
             BuildingTests++;
             if (!buildings.LineClear(m_EyeX, m_EyeZ, tx, tz, BuildingInset)) return HiddenByBuilding;
             return Seen;
@@ -358,24 +316,6 @@ namespace JunctionRules.Core
             occluderIndex = 0; occluderVersion = 0; cut = false;
             return false;
         }
-    }
-
-    /// <summary>
-    /// JR-T-049 (review F3): footprints a caller holds outside the kept cap that hide road points (the box: each capped
-    /// vehicle's own, Core RoomScan CapSet). Burst: used only as a generic struct constraint.
-    /// </summary>
-    public interface IFootprints
-    {
-        int FootprintCount { get; }
-        /// <summary>Footprint k (0 .. FootprintCount - 1); an invalid box is skipped.</summary>
-        VehicleBox Footprint(int k);
-    }
-
-    /// <summary>No extra footprints.</summary>
-    public struct NoFootprints : IFootprints
-    {
-        public int FootprintCount => 0;
-        public VehicleBox Footprint(int k) => default;
     }
 
     /// <summary>No buildings (every line clear), or every line blocked (<see cref="AllHidden"/>: a caller's precomputed verdict).</summary>

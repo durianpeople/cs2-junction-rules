@@ -434,12 +434,13 @@ namespace JunctionRules.Core
         /// line, in the box, past it), not only the room free now. JR-T-027 (1.2.0) / JR-T-040 (1.6.0, owner ruling 22 Nov 2026:
         /// every seen vehicle, any size, is judged alike): a vehicle moving away at <see cref="MinSpeed"/> or faster carries on
         /// and stops only behind the back of a visible standing vehicle / queue or at a red stop line (the scan reads these where
-        /// they are); slower ones count where they are. JR-T-029 (1.3.0): the sight is <see cref="SightMetres"/> around the
+        /// they are); slower ones count where they are. JR-T-054 (1.6.4, owner ruling 25 Nov 2026: "unseen exit should not count
+        /// as a block"): the carry-on credit is full whether or not the road past the vehicle is seen (the JR-T-042 cap is gone). JR-T-029 (1.3.0): the sight is <see cref="SightMetres"/> around the
         /// driver; a vehicle beyond it is not read; when nothing within sight is standing or slow the car goes; when it sees a
         /// standing / slow vehicle or a red stop line, every vehicle between the box and that blocker is packed nose to tail
         /// behind it, skipping the places nobody may stand in (<see cref="NoStopZone"/>). The look-past is refused when a
-        /// vehicle the car follows through the box (queued ahead of it before / inside the box) is slower than that speed, and
-        /// every other block (a standing vehicle, a red / amber light, people on a further zebra, a further box) holds as
+        /// vehicle the car follows through the box (queued ahead of it before / inside the box) is slower than that speed
+        /// (JR-T-054, 1.6.4: one that hides the road past it holds the car: it counts where it stands), and every other block (a standing vehicle, a red / amber light, people on a further zebra, a further box) holds as
         /// before. The decision runs again at every step while the car can still stop at the line. False = 1.0.1 behaviour bit
         /// for bit (every new path tests this flag first).
         /// JR-T-040 (1.6.0, owner rule B + rulings 3 / 4, 22 Nov 2026): the driver sees what a straight 2D line from its eye
@@ -474,20 +475,6 @@ namespace JunctionRules.Core
 
         /// <summary>JR-T-040 / JR-T-045 (setting "What blocks the view", A3): every vehicle blocks the view, not only SizeClass Large (the module's).</summary>
         public bool AllVehiclesBlock { readonly get => Sight.AllBlock; set => Sight.AllBlock = value; }
-
-        /// <summary>
-        /// JR-T-042 (1.6.0-cap, main 23 Nov 2026, wording binding: "A vehicle ahead is assumed to carry on only through road the
-        /// driver can see is free; road hidden behind it gives it no credit."): ONE uniform sight rule, any vehicle class. A
-        /// vehicle that hides road (a view-blocking one, <see cref="AllVehiclesBlock"/> / SizeClass Large: setting A3) and is
-        /// credited to carry on (moving at <see cref="MinSpeed"/> or faster past the box, or queued ahead of the car before /
-        /// inside the box) is credited only up to where the driver's view of the road past it ends: with the eye, the last path
-        /// point seen before the first point past its front that its footprint, any other blocking footprint or a building hides
-        /// (<see cref="PathPoint{T}"/>, within the sight); the vehicle then counts as standing with its front there. Without the
-        /// eye (path order) the view ends at its own front: it counts as standing where it is. A vehicle that hides nothing keeps
-        /// the full carry-on; the room's end still needs no sight (rule 3); hidden vehicles are still not read (ruling 4). Set by
-        /// <see cref="Begin"/> (true); false = 1.6.0 exactly (tests only, no setting).
-        /// </summary>
-        public bool CapCarryOn;
 
         /// <summary>
         /// JR-T-022b (owner sight rule 19 Nov 2026, replaces the 50 m along the path): the driver's line of sight is a RADIUS
@@ -536,9 +523,9 @@ namespace JunctionRules.Core
         public bool LookPastUsed;
 
         private float m_MinPred;
-        private int m_MinPredIndex, m_MinPredVersion;
         private bool m_LookSlow;
         private int m_SlowIndex, m_SlowVersion;
+        private int m_MinPredIndex, m_MinPredVersion;
         /// <summary>
         /// JR-T-022b / 022d path order, JR-T-040: used only when the driver's position is unknown (no <see cref="SetEye"/>): a
         /// blocking vehicle was read (or queued ahead), so every vehicle after it in path order is NOT READ AT ALL. JR-T-022c:
@@ -584,7 +571,7 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-045 (1.6.0-gap, owner ruling 1): the look-past's sight: the ONE module every give-way uses too. Holds the eye,
         /// the radius (A1), who blocks (A3) and the kept footprints; the look-past asks it whether a vehicle is seen
-        /// (<see cref="SightView.Look{TB,TM}"/>) and whether a path point is (<see cref="PathPoint{TB,TM}"/>).
+        /// (<see cref="SightView.Look{TB,TM}"/>).
         /// </summary>
         public SightView Sight;
 
@@ -633,128 +620,6 @@ namespace JunctionRules.Core
 
         /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
         private readonly bool Blocks(bool large) => Sight.Blocks(large);
-
-        // ---- JR-T-042: carry-on credit only through road seen free (the cap) ----
-        /// <summary>JR-T-042: most capped vehicles waiting for their view end per scan (as <see cref="MaxBlockers"/>; more = standing where they are).</summary>
-        public const int MaxCaps = MaxBlockers;
-        /// <summary>JR-T-042: the caller's path point spacing for <see cref="PathPoint{T}"/> (m along the path).</summary>
-        public const float CapSampleStep = 2f;
-        private CapSet m_Caps;
-        /// <summary>JR-T-042 (tests / probe): blocking vehicles credited to carry on that the cap applied to (with or without the eye).</summary>
-        public int CapsMade;
-        /// <summary>JR-T-042 (tests / probe / why slowed): the scan was held because a capped vehicle's view end left too little room.</summary>
-        public int CapsHeld;
-        /// <summary>JR-T-042 (tests / probe): path points tested against the blockers / buildings for a view end.</summary>
-        public int CapPoints;
-        /// <summary>JR-T-042 (tests / probe): building line tests asked for path points (only for points no vehicle hides).</summary>
-        public int CapBuildingTests;
-
-        /// <summary>JR-T-042: a capped vehicle (with the eye) still waits for its view end: the caller feeds path points.</summary>
-        public readonly bool CapsPending
-        {
-            get
-            {
-                if (!LookPastOn || Blocked || !HasEye) return false;
-                for (int k = 0; k < m_Caps.Count; k++) if (!m_Caps.Get(k).Resolved) return true;
-                return false;
-            }
-        }
-
-        /// <summary>JR-T-042: a vehicle whose view end is found on the path points past <paramref name="front"/>; false = no slot left.</summary>
-        private bool NewCap(float front, float len, int index, int version, bool queued, float credit, in VehicleBox own)
-        {
-            if (m_Caps.Count >= MaxCaps) return false;
-            CapRecord c = default;
-            c.Front = front; c.Len = len; c.LastSeen = front; c.PackN = m_PackN; c.Index = index; c.Version = version; c.Queued = queued;
-            c.Credit = credit;
-            c.Own = own;   // JR-T-045 (rulings item 5): its own footprint, tested outside the kept cap
-            m_Caps.Add(c);
-            return true;
-        }
-
-        /// <summary>JR-T-042 / 022c: a further element of the capped vehicle just read joined it: the view is taken past the whole object.</summary>
-        private void CapStretch(int index, int version, float front, float len, in VehicleBox element)
-        {
-            int k = m_Caps.Count - 1;
-            if (k < 0) return;
-            CapRecord c = m_Caps.Get(k);
-            if (c.Resolved || c.Queued || !SameVehicle(index, version, c.Index, c.Version)) return;
-            c.Front = front; c.Len = len; if (c.LastSeen < front) c.LastSeen = front;
-            if (element.Valid) c.Own2 = element;   // JR-T-045: the joined element's footprint is its own too
-            m_Caps.Set(k, c);
-        }
-
-        /// <summary>JR-T-042 / 022c: a further queued element of the capped vehicle just queued (an artic): one object, longer.</summary>
-        private bool CapJoinQueued(int index, int version, float len, in VehicleBox element)
-        {
-            int k = m_Caps.Count - 1;
-            if (k < 0) return false;
-            CapRecord c = m_Caps.Get(k);
-            if (c.Resolved || !c.Queued || !SameVehicle(index, version, c.Index, c.Version)) return false;
-            c.Len += Spacing + len;
-            if (element.Valid) c.Own2 = element;   // JR-T-045
-            m_Caps.Set(k, c);
-            return true;
-        }
-
-        /// <summary>JR-T-042: a capped vehicle is judged standing with its front at <paramref name="viewEnd"/> (the road it is credited ends there).</summary>
-        private void JudgeCap(int k, float viewEnd)
-        {
-            CapRecord c = m_Caps.Get(k);
-            c.Resolved = true;
-            m_Caps.Set(k, c);
-            float pred = PackedRoom(viewEnd - c.Len, c.PackN, out _);
-            if (pred < m_MinPred) { m_MinPred = pred; m_MinPredIndex = c.Index; m_MinPredVersion = c.Version; }
-            if (Blocked || pred >= Needed) return;
-            Blocked = true; BlockerIndex = c.Index; BlockerVersion = c.Version;
-            // JR-T-044 (as the no-eye path): its moving credit where it is would have given the room
-            if (!c.Queued && PackedRoom(c.Front - c.Len, c.PackN, out _) + c.Credit >= Needed) HeldForMovingQueue = true;
-            Refusal = (byte)LookPastRefusal.HiddenPastCarryOn;
-            CapsHeld++;
-        }
-
-        /// <summary>
-        /// JR-T-042: the next point of the car's path past the window start (<paramref name="s"/> path metres, in path order, at
-        /// <paramref name="x"/> / <paramref name="z"/>), fed by the caller while <see cref="CapsPending"/>. For every capped vehicle
-        /// whose front lies before it: hidden from the eye = the vehicle's view ends at the last point seen (its front when none)
-        /// and it is judged standing there; seen = the view reaches on. Beyond the sight nothing. JR-T-045 / JR-T-049: hidden = the
-        /// sight module's point test: the capped vehicles' own footprints (held with each cap, outside the kept cap, passed as
-        /// its extra footprints), kept footprints, every blocking vehicle around (<paramref name="moving"/>; a walk cut short by
-        /// the budget = hidden), then one building line test (<paramref name="buildings"/>).
-        /// </summary>
-        public void PathPoint<TB, TM>(ref TB buildings, ref TM moving, float s, float x, float z) where TB : struct, ISightTest where TM : struct, IMovingSight
-        {
-            if (!LookPastOn || Blocked || !HasEye || s > SightLeft) return;
-            bool any = false;
-            for (int k = 0; k < m_Caps.Count && !any; k++) { CapRecord c = m_Caps.Get(k); any = !c.Resolved && s > c.Front; }
-            if (!any) return;
-            CapPoints++;
-            // JR-T-049 (review F3): the capped vehicles' own footprints go to the module as its extra footprints (no occlusion
-            // code here); review F1: a point whose moving walk ran out of budget is hidden (the credit ends there)
-            int before = Sight.BuildingTests;
-            bool hidden = Sight.PointLook(ref buildings, ref moving, x, z, ref m_Caps) != SightView.Seen;
-            CapBuildingTests += Sight.BuildingTests - before;
-            for (int k = 0; k < m_Caps.Count && !Blocked; k++)
-            {
-                CapRecord c = m_Caps.Get(k);
-                if (c.Resolved || !(s > c.Front)) continue;
-                if (hidden) JudgeCap(k, c.LastSeen);
-                else { c.LastSeen = s; m_Caps.Set(k, c); }
-            }
-        }
-
-        /// <summary>JR-T-042: as above with no vehicles beyond the kept footprints and the capped ones (offline scans).</summary>
-        public void PathPoint<T>(ref T buildings, float s, float x, float z) where T : struct, ISightTest
-        {
-            NoMovingSight none = default;
-            PathPoint(ref buildings, ref none, s, x, z);
-        }
-
-        /// <summary>JR-T-042 (tests / probe): capped vehicles whose view end was found (judged) so far.</summary>
-        public readonly int CapsJudged
-        {
-            get { int n = 0; for (int k = 0; k < m_Caps.Count; k++) if (m_Caps.Get(k).Resolved) n++; return n; }
-        }
 
         /// <summary>JR-T-029 (tests / probe): vehicles / stop lines beyond the sight (<see cref="SightLeft"/>), not read.</summary>
         public int BeyondSightSkipped;
@@ -871,15 +736,12 @@ namespace JunctionRules.Core
         /// vehicle whose body would overlap a no-stop zone moving back to stand before it. Without zones exactly
         /// rear - (sum of length + spacing). <paramref name="pushKind"/> = the kind of the last zone that pushed a vehicle back (0 = none).
         /// </summary>
-        public readonly float PackedRoom(float rear, out byte pushKind) => PackedRoom(rear, m_PackN, out pushKind);
-
-        /// <summary>JR-T-042: as above with only the first <paramref name="count"/> vehicles read packed (those before a capped vehicle).</summary>
-        public readonly float PackedRoom(float rear, int count, out byte pushKind)
+        public readonly float PackedRoom(float rear, out byte pushKind)
         {
             pushKind = 0;
             float x = rear;
             int nz = m_ZoneS.Count;
-            for (int i = (count < m_PackN ? count : m_PackN) - 1; i >= 0; i--)
+            for (int i = m_PackN - 1; i >= 0; i--)
             {
                 float size = PackBlock(i);
                 float body = size - Spacing;
@@ -950,7 +812,6 @@ namespace JunctionRules.Core
             r.SightLeft = float.MaxValue;
             r.MinSpeed = LookPastMinSpeed;
             r.Sight = SightView.Begin(LookPastSightMetres, false);   // JR-T-045: the sight module (radius A1, A3 set by the caller)
-            r.CapCarryOn = true;
             return r;
         }
 
@@ -1038,7 +899,6 @@ namespace JunctionRules.Core
                     m_GroupFront = rear + len;
                     m_Occupied = m_GroupOccupied + (m_GroupFront - m_GroupRear) + Spacing;
                     if (m_PackN > 0) SetPackBlock(m_PackN - 1, (m_GroupFront - m_GroupRear) + Spacing);   // JR-T-029: one packed body
-                    CapStretch(index, version, m_GroupFront, m_GroupFront - m_GroupRear, box);   // JR-T-042: the view past the whole object
                 }
                 ElementsJoined++;
                 if (blocks) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
@@ -1086,16 +946,8 @@ namespace JunctionRules.Core
             // only at the back of a visible standing queue / standing vehicle or a red stop line, which the scan reads itself.
             // Standing / crawling vehicles and lights: where they are.
             bool carriesOn = !fixedObstacle && speed >= MinSpeed;
-            // JR-T-042 (main 23 Nov 2026): a blocking vehicle that carries on is credited only through the road seen past it.
-            // No eye (path order): the view ends at its own front, so it counts where it is. With the eye: provisionally carries
-            // on; its view end is found on the path points past its front (PathPoint) and it is judged there. JR-T-045 (rulings
-            // item 5): its own footprint travels with the cap (outside the kept cap); JR-T-044's no-eye path only without a valid box.
-            bool capped = false;
-            if (carriesOn && blocks && CapCarryOn)
-            {
-                CapsMade++;
-                if (!HasEye || !box.Valid || !NewCap(rear + len, len, index, version, false, c, box)) { carriesOn = false; capped = true; }
-            }
+            // JR-T-054 (1.6.4, owner ruling 25 Nov 2026: "unseen exit should not count as a block"): full carry-on credit, whether
+            // or not the road past it is seen (the JR-T-042 cap is gone); what it hides is not read (free).
             // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / slow, a red stop line): the vehicles
             // before it pack nose to tail at its back, never in a no-stop zone (zebra, other box, junction)
             byte push = 0;
@@ -1118,8 +970,6 @@ namespace JunctionRules.Core
                     if (now + c >= Needed) HeldForMovingQueue = true;
                     // JR-T-029 (why slowed): held only because the packed queue skipped a no-stop zone: say which kind
                     if (push != 0 && nowFree >= Needed) Refusal = (byte)((byte)LookPastRefusal.QueuePushedByZebra + push - 1);
-                    // JR-T-042: held only because the road past this vehicle is not seen (uncapped it carried on)
-                    if (capped) { Refusal = (byte)LookPastRefusal.HiddenPastCarryOn; CapsHeld++; }
                 }
             }
             m_Occupied += len + Spacing;
@@ -1132,7 +982,7 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-022: as <see cref="AddQueued(float)"/>, with the vehicle's forward speed (m/s): with <see cref="LookPast"/> on, a
         /// vehicle the car follows through the box that is slower than <see cref="MinSpeed"/> refuses the look-past
-        /// (the queue is not clearly moving). With it off exactly AddQueued(length).
+        /// (the queue is not clearly moving); JR-T-054: one that hides the road past it holds the car (it counts where it stands). With it off exactly AddQueued(length).
         /// </summary>
         public void AddQueued(float length, float speed, int index, int version) => AddQueued(length, speed, index, version, false, default);
 
@@ -1149,25 +999,22 @@ namespace JunctionRules.Core
             if (LookPastOn && !Blocked)
             {
                 if (Blocks(large)) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
-                if (!m_LookSlow && !(speed >= MinSpeed)) { m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version; }
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
-                // JR-T-042 (main 23 Nov 2026): the car counts on a vehicle it follows through the box carrying on past it; a
-                // blocking one only through the road seen past it. Its front is taken at the window start (it has not left the
-                // box). No eye: the view ends there: it counts as standing in the box (no room past it now). JR-T-044 / JR-T-045: so
-                // too with the eye when it has no valid footprint (it would hide nothing from itself).
-                if (Blocks(large) && CapCarryOn)
+                // JR-T-054 (1.6.4, owner ruling 25 Nov 2026: "unseen exit should not count as a block. If a car in the box in
+                // front is very slow or stopped, the car behind can reasonably think the exit is probably blocked"): a vehicle the
+                // car follows through the box (queued ahead, before / inside the box; always seen) slower than the moving speed
+                // that hides the road past it (setting "What blocks the view") counts where it stands: the car, packed behind it,
+                // cannot clear the box. One that hides nothing leaves the exit seen: JR-T-022 as before (the look-past is refused,
+                // the free-now room decides). A moving one carries on (it takes its length past the box first).
+                if (!(speed >= MinSpeed))
                 {
-                    float qlen = length > 0f ? length : 0f;
-                    if (!(HasEye && CapJoinQueued(index, version, qlen, box)))
+                    if (Blocks(large))
                     {
-                        CapsMade++;
-                        if (!HasEye || !box.Valid || !NewCap(0f, qlen, index, version, true, 0f, box))
-                        {
-                            Blocked = true; BlockerIndex = index; BlockerVersion = version;
-                            Refusal = (byte)LookPastRefusal.HiddenPastCarryOn; CapsHeld++;
-                            return;
-                        }
+                        Blocked = true; BlockerIndex = index; BlockerVersion = version;
+                        Refusal = (byte)LookPastRefusal.SlowAhead;
+                        return;
                     }
+                    if (!m_LookSlow) { m_LookSlow = true; m_SlowIndex = index; m_SlowVersion = version; }
                 }
             }
             AddQueued(length);
@@ -1175,7 +1022,8 @@ namespace JunctionRules.Core
 
         /// <summary>
         /// JR-T-022: the look-past verdict, after the whole stretch is read: room the free-now rule would refuse is accepted
-        /// only when no vehicle the car follows through the box is slow; else the car is held as before, naming that vehicle.
+        /// only when no vehicle the car follows through the box is slow; else the car is held as before, naming that vehicle
+        /// (JR-T-054: a slow one that hides the road past it already held the car when it was read).
         /// JR-T-040 (rulings 3 / 4): no view-end or room-end test, no building hold (hidden = not read, at read time).
         /// </summary>
         public void FinishLookPast()
@@ -1283,8 +1131,6 @@ namespace JunctionRules.Core
             if (Blocked) return true;
             if (!LookPastOn) return pathRead >= Needed + m_Occupied;
             // JR-T-029: nothing beyond the sight is read; a blocker past the packed reach (no-stop zones skipped) leaves the room
-            // JR-T-042: no extra read for a capped vehicle: standing with its front at its view end matters only when that end lies
-            // before PackedReach(before it) + its length, which the packed reach (it packs itself + spacing) already exceeds
             return pathRead >= SightLeft || pathRead >= PackedReach();
         }
 
@@ -1403,74 +1249,6 @@ namespace JunctionRules.Core
                 case 5: b = m_B5; index = m_I5; version = m_V5; return;
                 case 6: b = m_B6; index = m_I6; version = m_V6; return;
                 default: b = m_B7; index = m_I7; version = m_V7; return;
-            }
-        }
-    }
-
-    /// <summary>
-    /// JR-T-042: a capped vehicle (RoomScan.CapCarryOn): its front and length in the scan's path metres (a queued one: front at the
-    /// window start), the vehicles packed before it, its name, the last path point seen past it.
-    /// </summary>
-    public struct CapRecord
-    {
-        public float Front, Len, LastSeen, Credit;
-        public int PackN, Index, Version;
-        public bool Queued, Resolved;
-        /// <summary>JR-T-045 (rulings item 5): the capped vehicle's own footprint (and a joined element's), always tested for its view end.</summary>
-        public VehicleBox Own, Own2;
-    }
-
-    /// <summary>
-    /// JR-T-042: up to <see cref="RoomScan.MaxCaps"/> capped vehicles (fixed fields, no allocation). JR-T-049 (review F3): also
-    /// the extra footprints of the sight module's point test (each cap's Own then Own2; Core SightView.PointLook).
-    /// </summary>
-    public struct CapSet : IFootprints
-    {
-        public readonly int FootprintCount => 2 * Count;
-
-        public readonly VehicleBox Footprint(int k)
-        {
-            CapRecord c = Get(k >> 1);
-            return (k & 1) == 0 ? c.Own : c.Own2;
-        }
-
-        private CapRecord m_C0, m_C1, m_C2, m_C3, m_C4, m_C5, m_C6, m_C7;
-        public int Count;
-
-        public void Add(in CapRecord c)
-        {
-            if (Count >= RoomScan.MaxCaps) return;
-            Set(Count, c);
-            Count++;
-        }
-
-        public void Set(int k, in CapRecord c)
-        {
-            switch (k)
-            {
-                case 0: m_C0 = c; break;
-                case 1: m_C1 = c; break;
-                case 2: m_C2 = c; break;
-                case 3: m_C3 = c; break;
-                case 4: m_C4 = c; break;
-                case 5: m_C5 = c; break;
-                case 6: m_C6 = c; break;
-                case 7: m_C7 = c; break;
-            }
-        }
-
-        public readonly CapRecord Get(int k)
-        {
-            switch (k)
-            {
-                case 0: return m_C0;
-                case 1: return m_C1;
-                case 2: return m_C2;
-                case 3: return m_C3;
-                case 4: return m_C4;
-                case 5: return m_C5;
-                case 6: return m_C6;
-                default: return m_C7;
             }
         }
     }

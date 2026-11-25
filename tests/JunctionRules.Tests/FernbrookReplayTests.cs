@@ -75,7 +75,6 @@ namespace JunctionRules.Tests
             scan = RoomScan.Begin(x.Length, RoomScan.DefaultMargin);
             scan.FreeNow = true;
             scan.LookPast = lookPast;
-            scan.CapCarryOn = s_SimCap;   // JR-T-042 (the replay has no eye: path order, a capped vehicle counts where it is)
             if (scan.LookPast) scan.SightLeft = x.S + RoomScan.LookPastSightMetres - FbExit;   // straight road: the radius from the driver's point
             var ahead = new List<FbVehicle>();
             foreach (FbVehicle v in f.Vs) if (v.Id != x.Id && v.S > x.S) ahead.Add(v);

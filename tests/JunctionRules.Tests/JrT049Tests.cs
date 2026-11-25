@@ -53,36 +53,8 @@ namespace JunctionRules.Tests
 
         private static void JrT049Tests()
         {
-            // ======== F1: an exhausted budget on a cap point = hidden (the credit ends there), not credited
-            // the bend of BoxCapTests: the road past the lorry is seen free -> full carry-on; with the budget spent the first
-            // point past the lorry's front is not known to be clear -> the lorry is judged standing at its front -> X held
-            void East(float s, out float x, out float z) { x = 16f + (s - 13f); z = 20f; }
-            RoomScan Bend(ListMoving moving)
-            {
-                RoomScan r = EyeScan(16.5f);
-                r.Add(1f, 12f, 10f, 3, 1, 10f, true, VehicleBox.At(10f, 21f, 1f, 0f, -1.25f, 1.25f, -6f, 6f));
-                var b = new BoxLines();
-                for (float s = 14f; ; s += RoomScan.CapSampleStep)
-                {
-                    float t = s > 100f ? 100f : s;
-                    East(t, out float px, out float pz);
-                    r.PathPoint(ref b, ref moving, t, px, pz);
-                    if (t >= 100f || !r.CapsPending) break;
-                }
-                r.FinishLookPast();
-                return r;
-            }
-            RoomScan open = Bend(new ListMoving()), spent = Bend(SpentMoving());
-            Check(open.HasRoom && open.CapsJudged == 0, "F1 control: bend, budget open: the road past the lorry is seen free, full carry-on (X goes)");
-            Check(!spent.HasRoom && spent.BlockerIndex == 3 && spent.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && spent.CapsHeld == 1
-                && spent.Sight.BudgetCuts >= 1 && Math.Abs(spent.MinRoomPredicted - 1f) < 1e-4f,
-                "F1: budget exhausted on a cap point: the point counts as hidden: the lorry is credited only to its front (held, naming it), not past it");
-            SightView pv = EyeAt(0f, 0f);
+            // ======== F1: an exhausted budget (JR-T-054: the cap's road points, read as hidden, are gone with the cap)
             var nb = new BoxLines();
-            ListMoving pm = SpentMoving();
-            Check(pv.PointLook(ref nb, ref pm, 0f, 50f) == SightView.HiddenUnread && pv.BudgetCuts == 1 && pv.BuildingTests == 0,
-                "F1: a road point whose moving walk was cut = HiddenUnread (no building test)");
-
             // targets (give-way and box targets) with the budget spent: read (the cautious side), even behind a lorry
             var lorry = (VehicleBox.At(1.75f, 21f, 0f, -1f, -1.25f, 1.25f, -6f, 6f), 5, true);
             VehicleBox oncoming = Veh(5.25f, 62f, 0f, -1f, 4.2f);
@@ -98,7 +70,7 @@ namespace JunctionRules.Tests
             ListMoving small = ListMoving.Of(cars);
             small.Budget = 2;
             SightView sv = EyeAt(0f, 0f);
-            Check(sv.PointLook(ref nb, ref small, 0f, 50f) == SightView.Seen && small.Visited == 40 && small.Tested == 0 && small.Cuts == 0,
+            Check(sv.Look(ref nb, ref small, Veh(0f, 52f, 0f, 1f, 4.2f), 9, 1, out _, out _) == SightView.Seen && small.Visited >= 40 && small.Tested == 0 && small.Cuts == 0,
                 "F1: vehicles the class filter drops (cars, default A3) do not spend the budget");
             string root = RepoRoot();
             string js = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRSight.cs"));
@@ -125,10 +97,10 @@ namespace JunctionRules.Tests
                 "F1: why slowed slot 17 (appended) carries the budget cuts");
             Check(js.Contains("t.SightBudgetHits = m_SightBudgetHits;"), "F1: the tracked car's why record takes the cuts (box and give-way)");
 
-            // ======== F3: no occlusion code outside the module; the caps' own footprints go through PointLook
+            // ======== F3: no occlusion code outside the module (JR-T-054: the cap and its road points are gone)
             string zs = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Core", "ZebraSections.cs"));
-            Check(!zs.Contains("OwnHides") && zs.Contains("Sight.PointLook(ref buildings, ref moving, x, z, ref m_Caps)") && zs.Contains("public struct CapSet : IFootprints"),
-                "F3: RoomScan.PathPoint passes the caps' Own / Own2 to SightView.PointLook (OwnHides deleted)");
+            Check(!zs.Contains("OwnHides") && !zs.Contains("PathPoint") && !zs.Contains("CapSet") && !zs.Contains("CapCarryOn"),
+                "F3 / JR-T-054: no occlusion code in RoomScan; no cap (PathPoint / CapSet / CapCarryOn) left");
 
             // ======== F4: one near band in the module (10 m), S2-10 and feeding alike
             // the conflict starts at x = -2: front at x = -7 is 5 m before it, at x = -17 15 m before it; both hidden by the corner lot

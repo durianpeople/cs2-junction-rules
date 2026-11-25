@@ -1002,14 +1002,8 @@ namespace JunctionRules.Stage2
                     if (scan.LookPastOn) scan.NoStopOnLane(sameBands[i].x, sameBands[i].y, fromDriving, 1f, length, 0f, RoomScan.ZoneBox);
                 }
             }
-            // JR-T-042: the path span whose points are fed to the cap next (one lane behind the vehicles read: an artic's tractor on
-            // the next lane joins its trailer first, so the view is taken past the whole vehicle)
-            PathSpan capSpan = default;
             if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))
-            {
                 SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);   // JR-T-022b
-                capSpan = PathSpan.Of(boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);
-            }
             ScanLane(ref scan, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f, false, self, safeTimeStep, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight);
             if (!scan.Done(read) && m_HasPath)
@@ -1041,11 +1035,6 @@ namespace JunctionRules.Stage2
                     if (!inBox && scan.LookPastOn) NoStopZones(ref scan, nav, navInverse, navCurve, read, span, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes);
                     ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, inBox ? 0f : read, inBox, self, safeTimeStep, ref laneObjects,
                         ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight);
-                    if (hasEye && !inBox)
-                    {
-                        CapPoints(ref scan, capSpan, sight);   // JR-T-042: the previous span, now that this lane's vehicles are read
-                        capSpan = PathSpan.Of(navCurve, nav.m_CurvePosition.x, nav.m_CurvePosition.y, navCurve.m_Length, read);
-                    }
                     if (!inBox) read += span;
                 }
             }
@@ -1054,7 +1043,6 @@ namespace JunctionRules.Stage2
             // past what was read is not seen (the radius cut is found only on the lanes read).
             if (scan.LookPast)
             {
-                if (hasEye) CapPoints(ref scan, capSpan, sight);   // JR-T-042: the last span read
                 if (hasEye) scan.LimitSight(read);
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
@@ -1610,43 +1598,6 @@ namespace JunctionRules.Stage2
             Bezier4x3 b = c.m_Bezier;
             if (scan.Sight.LeavesSight(b.a.x, b.a.z, b.b.x, b.b.z, b.c.x, b.c.z, b.d.x, b.d.z, tFrom, tTo, out float t))   // JR-T-045: the module's radius
                 scan.LimitSight(baseDistance + math.abs(t - tFrom) * length);
-        }
-
-        /// <summary>JR-T-042: a span of the car's path (game curve offsets tFrom..tTo of a lane, starting baseDistance path metres past the window start).</summary>
-        private struct PathSpan
-        {
-            public Bezier4x3 Bez;
-            public float From, To, Length, Base;
-            public bool Valid;
-
-            public static PathSpan Of(Curve c, float tFrom, float tTo, float length, float baseDistance)
-            {
-                PathSpan p = default;
-                p.Bez = c.m_Bezier; p.From = tFrom; p.To = tTo; p.Length = length; p.Base = baseDistance; p.Valid = true;
-                return p;
-            }
-        }
-
-        /// <summary>
-        /// JR-T-042 (main 23 Nov 2026: a vehicle ahead carries on only through road the driver can see is free): while a capped
-        /// vehicle waits for its view end (RoomScan.CapsPending), the points of <paramref name="span"/> every
-        /// RoomScan.CapSampleStep metres (and its end), in path order, are tested from the eye (Core RoomScan.PathPoint: blocking
-        /// footprints, then one building line test for a point no vehicle hides). Stops at the sight edge or once nothing waits.
-        /// </summary>
-        private static unsafe void CapPoints(ref RoomScan scan, PathSpan span, SightWorld* sight)
-        {
-            if (!span.Valid || sight == null) return;
-            float len = math.abs(span.To - span.From) * span.Length;
-            int n = (int)math.ceil(len / RoomScan.CapSampleStep);
-            for (int k = 0; k <= n && scan.CapsPending; k++)
-            {
-                float ds = math.min(k * RoomScan.CapSampleStep, len);
-                float sAt = span.Base + ds;
-                if (sAt > scan.SightLeft) break;
-                float t = len > 0f ? span.From + (span.To - span.From) * (ds / len) : span.From;
-                float3 p = MathUtils.Position(span.Bez, t);
-                scan.PathPoint(ref sight->Buildings, ref sight->Moving, sAt, p.x, p.z);
-            }
         }
 
         /// <summary>

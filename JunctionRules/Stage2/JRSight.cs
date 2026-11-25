@@ -15,7 +15,7 @@ namespace JunctionRules.Stage2
 {
     /// <summary>
     /// JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): the job side of the ONE sight module (Core SightView). The yellow box
-    /// look-past (HasRoomPast / ScanLane / CapPoints) and every give-way read of another vehicle (S2-10 conflicting-lane cars,
+    /// look-past (HasRoomPast / ScanLane) and every give-way read of another vehicle (S2-10 conflicting-lane cars,
     /// S2-12 FeedingLaneYield, the building exit / entry scan VehiclesBlock) ask Core SightView whether a target is seen; this
     /// file supplies what the module needs from the game, and nothing decides here:
     /// - the eye: the deciding vehicle's FRONT TIP (owner ruling 23 Nov: Transform position + rotated forward x the front bound

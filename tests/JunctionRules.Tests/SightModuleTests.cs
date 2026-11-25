@@ -311,7 +311,6 @@ namespace JunctionRules.Tests
                     rearOnly.Add(pos, l, cr, 10 + k, 1, sp, lg, vb); keepFirst.Add(pos, l, cr, 10 + k, 1, sp, lg, vb);
                     pos += l + (float)rc.NextDouble() * 8f;
                 }
-                Feed(ref gap, ref none, 0f, 100f); Feed(ref cap, ref none, 0f, 100f); Feed(ref rearOnly, ref none, 0f, 100f); Feed(ref keepFirst, ref none, 0f, 100f);
                 gap.FinishLookPast(); cap.FinishLookPast(); rearOnly.FinishLookPast(); keepFirst.FinishLookPast();
                 n++;
                 if (gap.HasRoom != cap.HasRoom) { flipsBoth++; if (gap.HasRoom) admitMore++; else admitLess++; }

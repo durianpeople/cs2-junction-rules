@@ -61,17 +61,11 @@ namespace JunctionRules.Tests
             // ---- A3: who blocks the view (path order, no eye)
             RoomScan lg = RoomScan.Begin(4.2f, 1f); lg.FreeNow = true; lg.LookPast = true;
             lg.Add(1f, 4.2f, 3f, 1, 1, 8f, false); lg.Add(6f, 4.2f, 0f, 2, 1, 0f, false); lg.FinishLookPast();
-            // JR-T-042: av pins the uncapped 1.6.0 credit (CapCarryOn = false); avCap = the cap (the car ahead hides the road past it)
-            RoomScan av = RoomScan.Begin(4.2f, 1f); av.FreeNow = true; av.LookPast = true; av.AllVehiclesBlock = true; av.CapCarryOn = false;
+            // JR-T-054 (1.6.4): the car ahead carries on with the full credit (the JR-T-042 cap is gone); what it hides is not read
+            RoomScan av = RoomScan.Begin(4.2f, 1f); av.FreeNow = true; av.LookPast = true; av.AllVehiclesBlock = true;
             av.Add(1f, 4.2f, 3f, 1, 1, 8f, false); av.Add(6f, 4.2f, 0f, 2, 1, 0f, false); av.FinishLookPast();
-            RoomScan avCap = RoomScan.Begin(4.2f, 1f); avCap.FreeNow = true; avCap.LookPast = true; avCap.AllVehiclesBlock = true;
-            avCap.Add(1f, 4.2f, 3f, 1, 1, 8f, false); avCap.Add(6f, 4.2f, 0f, 2, 1, 0f, false); avCap.FinishLookPast();
-            RoomScan lgCap = RoomScan.Begin(4.2f, 1f); lgCap.FreeNow = true; lgCap.LookPast = true;
-            lgCap.Add(1f, 4.2f, 3f, 1, 1, 8f, false); lgCap.FinishLookPast();
             Check(!lg.HasRoom && lg.BlockerIndex == 2, "A3 large only: a car does not block the view; the standing car past it is read and holds");
             Check(av.HasRoom && av.HiddenSeen == 1 && av.OccluderIndex == 1, "A3 all vehicles: the car hides the standing car past it (not read, named as occluder)");
-            Check(!avCap.HasRoom && avCap.BlockerIndex == 1 && avCap.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && lgCap.HasRoom && lgCap.CapsMade == 0,
-                "JR-T-042 cap with A3 all vehicles: the moving car ahead hides the road past it: no credit past its front (held by it); large only: a car keeps its carry-on");
 
             // ---- A4: the give-way look-ahead
             float oy = 0.2f, sy = 0.2f + 0.3f;   // stock projection v * 2 / len = 0.3
@@ -127,14 +121,11 @@ namespace JunctionRules.Tests
         /// </summary>
         private static void ViewBlockerNumbersTests()
         {
-            // JR-T-042: every mode with the cap off (1.6.0) and on (1.6.0-cap), for the digest's before / after table
-            var split = new System.Collections.Generic.Dictionary<bool, string>();
-            foreach (bool cap in new[] { false, true })
+            // JR-T-054 (1.6.4): every mode without the JR-T-042 cap (1.6.3 numbers: the JR-T-054 digest)
             foreach (int mode in new[] { 0, 1, 2 })
             {
-                string name = (cap ? "1.6.0-cap, " : "1.6.0, ") + (mode == 0 ? "large only (default)" : mode == 1 ? "all vehicles block" : "no vehicle blocks (split only)");
+                string name = "1.6.4, " + (mode == 0 ? "large only (default)" : mode == 1 ? "all vehicles block" : "no vehicle blocks (split only)");
                 s_SimBlockers = mode;
-                s_SimCap = cap;
                 try
                 {
                     int viol = 0, nose = 0; bool drained = true;
@@ -159,12 +150,9 @@ namespace JunctionRules.Tests
                         + $" seen stop: set {vs.SetViolOn}, nose {vs.SetNoseOn}, scenes pauses {vs.PausesOn}, needless {vs.NeedOn}, stood {vs.StoodOn}, let in {vs.StoodLook} + {vs.StoodLookDead} dead;"
                         + $" Fernbrook held / needless / stood {fb.Held} / {fb.Needless} / {fb.Misjudged}");
                     Check(drained && vs.Drained, $"JR-T-040 numbers, {name}: everything drains (no deadlock)");
-                    if (mode == 2) split[cap] = $"{viol}/{nose}/{pauses}/{need}/{stood}/{look}/{dead}/{vs.SetViolOn}/{vs.PausesOn}/{fb.Held}";
                 }
-                finally { s_SimBlockers = 0; s_SimCap = true; }
+                finally { s_SimBlockers = 0; }
             }
-            // JR-T-042: with no vehicle blocking the view nothing is capped: the cap changes nothing (= 1.6.0 numbers)
-            Check(split[false] == split[true], $"JR-T-042: no view-blocking vehicle -> the cap changes no number ({split[false]} = {split[true]})");
         }
     }
 }

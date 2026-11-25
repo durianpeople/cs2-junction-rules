@@ -178,13 +178,6 @@ namespace JunctionRules.Tests
         /// </summary>
         private static int s_SimBlockers;
 
-        /// <summary>
-        /// JR-T-042 sim: the cap (RoomScan.CapCarryOn: a view-blocking vehicle carries on only through road seen past it; the sim
-        /// has no eye, so path order: it counts where it is). True = the build (default); false = 1.6.0 exactly, for the digest's
-        /// before / after numbers and the tests that pin the uncapped 1.6.0 credit.
-        /// </summary>
-        private static bool s_SimCap = true;
-
         private static bool SimLarge(SimVehicle o) => s_SimBlockers == 1 || (s_SimBlockers == 0 && (o.Length >= 12f || o.ArticElement));
 
         private static float SimBraking(SimVehicle o) => o.Speed > 0.001f ? 0.5f * o.Speed * o.Speed / o.Decel + o.Speed * SimDt : 0f;
@@ -199,7 +192,6 @@ namespace JunctionRules.Tests
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
-            scan.CapCarryOn = s_SimCap;   // JR-T-042
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
             // JR-T-022: the next junction (the lane end: a light or a junction; a stop point further on) ended the look-past.
             // JR-T-022d (owner ruling 2): buildings are tested on the straight line instead (the job's FinishSight, which knows

@@ -190,8 +190,8 @@ namespace JunctionRules.Tests
             Check(qL.HasRoom && qL.HiddenByVehicle == 1 && qL.OccluderIndex == 5 && qL.Refusal == 0,
                 "queued: a lorry queued ahead in the box hides the standing car behind it in a straight line");
             Check(!qC.HasRoom && qC.BlockerIndex == 7, "queued: a car queued ahead does not block the view (default): the standing car holds X");
-            // JR-T-042 (was: X goes, 1.6.0 uncapped): no eye, the road past the queued lorry is all hidden: it counts as standing in the box
-            Check(!qPath.HasRoom && qPath.BlockerIndex == 5 && qPath.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn, "queued, driver position unknown: path order, the queued lorry hides all road past it: no credit (held, naming it)");
+            // JR-T-054 (1.6.4; 1.6.3 JR-T-042 held it): no eye, the moving queued lorry hides the standing car (path order): not read, X goes
+            Check(qPath.HasRoom && qPath.HiddenByVehicle == 1 && qPath.OccluderIndex == 5, "queued, driver position unknown: path order, the moving queued lorry hides the standing car behind it (not read): X goes");
             Check(qL.LookPastOn, "queued: the look-past stays on with a lorry queued ahead (JR-T-022f removed)");
 
             // ======== no eye: the 1.5.0 path order for vehicles (no view-end test)
@@ -200,8 +200,8 @@ namespace JunctionRules.Tests
             p.Add(14f, 4.2f, 0f, 4, 1, 0f, false);
             p.Add(40f, 4.2f, 0f, 6, 1, 0f, false);
             p.FinishLookPast();
-            // JR-T-042 (was: X goes on the lorry's carry-on, 1.6.0 uncapped): the lorry is credited only to its own front: held by it
-            Check(!p.HasRoom && p.BlockerIndex == 3 && p.Refusal == (byte)LookPastRefusal.HiddenPastCarryOn && !p.HasEye, "no eye: path order, the lorry counts where it is (JR-T-042) and holds X");
+            // JR-T-054 (1.6.4; 1.6.3 JR-T-042 held it): X goes on the lorry's full carry-on; the two cars behind it are not read
+            Check(p.HasRoom && p.AdmittedByLookPast && p.HiddenSeen == 2 && !p.HasEye, "no eye: path order, X goes on the moving lorry's carry-on; what it hides is not read");
             RoomScan p2 = EyeScan(4.2f, false);
             p2.Add(10f, 12f, 10f, 3, 1, 10f, true);   // the lorry 10 m past the box: standing there leaves the room
             p2.Add(23f, 4.2f, 0f, 4, 1, 0f, false);

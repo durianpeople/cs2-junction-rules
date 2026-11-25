@@ -188,7 +188,7 @@ namespace JunctionRules.Tests
             ("LookPastPredictTests", LookPastPredictTests),
             ("LookTuningTests", LookTuningTests),
             ("ViewBlockerNumbersTests", ViewBlockerNumbersTests),
-            ("BoxCapTests", BoxCapTests),
+            ("JrT054CaseTests", JrT054CaseTests),
             ("Sight100Tests", Sight100Tests),
             ("SightModuleTests", SightModuleTests),
             ("GiveWaySightTests", GiveWaySightTests),
