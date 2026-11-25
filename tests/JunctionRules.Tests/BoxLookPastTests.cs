@@ -511,6 +511,9 @@ namespace JunctionRules.Tests
             // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
             Check(lookNose <= 1150 && lookViol <= 13600, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.4 level (nose {lookNose} <= 1150, {lookViol} <= 13600; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
+            // JR-T-054b (review F2): the light-change residual (vehicles still in a box when the light turns) rose with the cap
+            // removal: 1.6.3 3831, look-past off 5123, 1.6.4 measured 17199. Owner-accepted class; guarded ~2% above the measure.
+            Check(lookResid <= 17550, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.4 level ({lookResid} <= 17550; 1.6.3: 3831, look-past off {offResid})");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
             int totPausesOff = 0, totPausesOn = 0, needOff = 0, needOn = 0, stoodOff = 0, stoodOn = 0, stoodLook = 0, stoodLookDead = 0;

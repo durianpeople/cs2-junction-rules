@@ -5,7 +5,7 @@ namespace JunctionRules.Tests
 {
     /// <summary>
     /// JR-T-049 (1.6.0-gap review fixes, 23 Nov 2026): F1 an exhausted moving-vehicle budget is the cautious side everywhere
-    /// (box cap point = hidden, target = read) and is surfaced; F3 the capped vehicles' own footprints go through the module;
+    /// (target = read; JR-T-054: the box cap point reading went with the cap) and is surfaced; F3 the capped vehicles' own footprints go through the module;
     /// F4 (main ruling "add floor") one 10 m near band in the module for every give-way site.
     /// </summary>
     internal static partial class Program

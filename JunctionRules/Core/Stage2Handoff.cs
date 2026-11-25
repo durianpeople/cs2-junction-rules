@@ -482,7 +482,7 @@ namespace JunctionRules.Core
                    // 0.4.11 (G22): the owner's same-exit-lane exception.
                    (boxMask >= 2 ? "; entered a box under the same-exit-lane exception " + deltas[BoxSameExitEntries].ToString(ci)
                        + " (standing in a box under it " + deltas[BoxSameExitStanding].ToString(ci) + "; admitted with a tail on a zebra " + deltas[BoxSameExitZebraTail].ToString(ci) + ")" : "") +
-                   // JR-T-049 (review F1): the sight module's moving-vehicle walk ran out of its per-car budget (box points held, targets read)
+                   // JR-T-049 (review F1): the sight module's moving-vehicle walk ran out of its per-car budget (a cut-short walk makes a target line read clear: the cautious side)
                    (lookPastMask >= 2 || deltas[SightBudgetHits] > 0 ? "; sight lines cut short by the moving-vehicle budget " + deltas[SightBudgetHits].ToString(ci) : "") +
                    "; " + points;
         }

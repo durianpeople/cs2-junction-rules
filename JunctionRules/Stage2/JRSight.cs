@@ -33,7 +33,7 @@ namespace JunctionRules.Stage2
     ///   class tested per car-update (JR-T-049: items the class filter drops do not count) and at most
     ///   <see cref="MovingVisitCeiling"/> tree items visited in all (the cost bound). A walk cut short without a hit is reported
     ///   to the module, which errs to the cautious side (JR-T-049, review F1): a target's line reads clear (the car waits as
-    ///   before), a box cap point reads hidden (no carry-on credit past it). The cuts are counted (m_SightBudgetHits: the timing
+    ///   before; JR-T-054: the box cap and its road points are gone, so this is the only cautious reading left). The cuts are counted (m_SightBudgetHits: the timing
     ///   log's Stage2Counters.SightBudgetHits and the why-slowed "sightBudgetHits").
     /// Pointers to the job's fields (valid while its Execute runs; the job struct does not move), struct iterators, no
     /// allocations: Burst-safe. Set by block S2-26 for every car the copy drives (SetSight).
