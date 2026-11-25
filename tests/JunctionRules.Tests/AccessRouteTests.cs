@@ -47,15 +47,18 @@ namespace JunctionRules.Tests
                     if (AccessCorridor.Holds(v) && !h) off = false;
                 }
                 Check(off, "family 0 (1.6.6 / the model's baseline): each key switch starts a new episode (the drop-off finding)");
-                var w3 = new AccessCorridor.WalkerState(); uint g3 = f0; bool other = true;
+                // JR-T-058n (merge review F1): two buildings alternating: each keeps its own clock (parked / restored), no restart per switch
+                var w3 = new AccessCorridor.WalkerState(); uint g3 = f0; float lastHeld3 = -1f; int starts3 = 0;
                 for (int i = 0; i < 40 * 60 / 16; i++, g3 += 16)
                 {
                     int ph = i % 10;
                     var v = ph < 4 ? AccessCorridor.Verdict.Hold : ph < 6 ? AccessCorridor.Verdict.Inside : AccessCorridor.Verdict.Hold;
-                    bool h = AccessCorridor.Step(ref w3, i > 0, v, ph < 6 ? k1 : AccessCorridor.Key(6, 1), g3, true, out _, out _, ph < 6 ? fam : AccessCorridor.Key(6, 1));
-                    if (AccessCorridor.Holds(v) && !h) other = false;
+                    bool h = AccessCorridor.Step(ref w3, i > 0, v, ph < 6 ? k1 : AccessCorridor.Key(6, 1), g3, true, out AccessClear.Event e3, out _, ph < 6 ? fam : AccessCorridor.Key(6, 1));
+                    if (h) lastHeld3 = (g3 - f0) / 60f;
+                    if (e3 == AccessClear.Event.HoldStart) starts3++;
                 }
-                Check(!other, "JR-T-058b (review F1): a walker held alternately by two buildings' corridors (judged within RejoinSeconds) keeps ONE episode: the 20 s max wait fires");
+                Check(starts3 == 2 && lastHeld3 > 15f && lastHeld3 <= AccessClear.MaxWaitSeconds + 1.6f,
+                    $"JR-T-058n (merge review F1): a walker held alternately by two buildings' corridors keeps one episode PER building (2 starts, not one per switch): last held at {lastHeld3:0.0} s (<= 20 s + the second's start)");
                 // JR-T-058b: one building = one episode whenever (a car past the access keyed by the building, a new car later)
                 var w4 = new AccessCorridor.WalkerState();
                 AccessCorridor.Step(ref w4, false, AccessCorridor.Verdict.Hold, k1, f0, true, out _, out _, fam);
@@ -66,6 +69,40 @@ namespace JunctionRules.Tests
                 AccessCorridor.Step(ref w5, false, AccessCorridor.Verdict.Hold, k1, f0, true, out _, out _, fam);
                 AccessCorridor.Step(ref w5, true, AccessCorridor.Verdict.Hold, AccessCorridor.RouteKey(7, 1), f0 + (uint)(AccessCorridor.RejoinSeconds * 60) + 32, true, out AccessClear.Event e5, out _, famB);
                 Check(e5 == AccessClear.Event.HoldStart, "another building after RejoinSeconds without a judgement starts a new episode");
+                // JR-T-058n (merge review F1, the reviewer's repro): held every frame 30 s at building A, no judgement for a gap, then
+                // 30 s at building B: B holds 20 s whatever the gap (2c8163c: gap 5 s -> 0.0 s at B); same building: no restart
+                foreach (float gap in new[] { 5f, 25f })
+                {
+                    var wr = new AccessCorridor.WalkerState(); uint fr = f0; float atA = 0f, atB = 0f, atA2 = 0f;
+                    uint famA = AccessCorridor.BuildingFamily(301, 1), famBb = AccessCorridor.BuildingFamily(302, 1);
+                    for (int i = 0; i < 30 * 60 / 16; i++, fr += 16)
+                        if (AccessCorridor.Step(ref wr, i > 0, AccessCorridor.Verdict.Hold, AccessCorridor.Key(301, 1), fr, true, out _, out _, famA)) atA += 16f / 60f;
+                    fr += (uint)(gap * 60);
+                    var ws = wr; uint fs = fr;
+                    for (int i = 0; i < 30 * 60 / 16; i++, fr += 16)
+                        if (AccessCorridor.Step(ref wr, true, AccessCorridor.Verdict.Hold, AccessCorridor.RouteKey(302, 1), fr, true, out _, out _, famBb)) atB += 16f / 60f;
+                    for (int i = 0; i < 30 * 60 / 16; i++, fs += 16)
+                        if (AccessCorridor.Step(ref ws, true, AccessCorridor.Verdict.Hold, AccessCorridor.RouteKey(301, 1), fs, true, out _, out _, famA)) atA2 += 16f / 60f;
+                    Check(Math.Abs(atA - AccessClear.MaxWaitSeconds) <= 0.3f && Math.Abs(atB - AccessClear.MaxWaitSeconds) <= 0.3f,
+                        $"JR-T-058n (merge review F1): gap {gap:0} s: held at building A {atA:0.0} s, then at building B {atB:0.0} s (20 s each: the release is not carried to another building)");
+                    Check(atA2 == 0f, $"JR-T-058n: gap {gap:0} s: the same building (another corridor key) after its max wait: no restart ({atA2:0.0} s)");
+                }
+                // a building's parked episode comes back within RejoinSeconds: A 10 s, B 5 s, A again: A's clock goes on (released ~20 s after its start)
+                {
+                    var wp = new AccessCorridor.WalkerState(); uint fp = f0; float atA = 0f, atB = 0f;
+                    uint famA = AccessCorridor.BuildingFamily(311, 1), famBp = AccessCorridor.BuildingFamily(312, 1);
+                    int i = 0;
+                    for (; i < 10 * 60 / 16; i++, fp += 16) if (AccessCorridor.Step(ref wp, i > 0, AccessCorridor.Verdict.Hold, AccessCorridor.Key(311, 1), fp, true, out _, out _, famA)) atA += 16f / 60f;
+                    for (int k = 0; k < 5 * 60 / 16; k++, fp += 16) if (AccessCorridor.Step(ref wp, true, AccessCorridor.Verdict.Hold, AccessCorridor.Key(312, 1), fp, true, out _, out _, famBp)) atB += 16f / 60f;
+                    bool startAgain = false;
+                    for (int k = 0; k < 20 * 60 / 16; k++, fp += 16)
+                    {
+                        if (AccessCorridor.Step(ref wp, true, AccessCorridor.Verdict.Hold, AccessCorridor.RouteKey(311, 1), fp, true, out AccessClear.Event ep, out _, famA)) atA += 16f / 60f;
+                        if (ep == AccessClear.Event.HoldStart) startAgain = true;
+                    }
+                    Check(!startAgain && atA >= 14f && atA <= 15.5f && atB >= 4.5f,
+                        $"JR-T-058n: back at building A within RejoinSeconds: its parked episode goes on (held there {atA:0.0} s in all = 20 s from its start less the 5 s at B, no new start; B {atB:0.0} s)");
+                }
                 Check(AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.Key(5, 1) && AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.RouteKey(5, 1) && AccessCorridor.BuildingFamily(5, 1) != 0,
                     "a building family never equals a corridor key");
                 // the reviewer's case in Core: one building's route key shared by successive cars (fixed) vs a key per car (8401e35)
@@ -153,8 +190,14 @@ namespace JunctionRules.Tests
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers), out AccessClear.Event ev, out bool entered, cj.Family);") && sys.Contains("j.Family = cor.Family != 0 ? cor.Family : j.Key;")
                 && sys.Contains("if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);"),
                 "one hold episode per building across its mouth and route corridors (family = the building)");
+            Check(sys.Contains("if (bldM == Entity.Null) bldM = AccessBuilding(access);") && sys.Contains("if (building == Entity.Null && accessLane != Entity.Null) building = AccessBuilding(accessLane);")
+                && sys.Contains("PathNode far = !al.m_StartNode.OwnerEquals(roadNode) ? al.m_StartNode : al.m_EndNode;")
+                && sys.Contains("if (far.OwnerEquals(new PathNode(edges[k].m_Edge, (ushort)0))) return OwnerBuilding(edges[k].m_Edge);"),
+                "JR-T-058n (merge review F1): mouth and route corridors take the access lane's own building (its building-end PathNode owner: the building sub-net edge at a node connected to the road edge) when no building lane is read");
+            Check(!core.Contains("|| unchecked(frame - w.Hold.Last) <= RejoinSeconds") && core.Contains("family != 0 && w.Family == family && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0;"),
+                "JR-T-058n (merge review F1): another family (building) never continues an episode (no time window across buildings)");
             int iK = sys.IndexOf("// JR-T-058b (review F1): keyed by the route's BUILDING");
-            string kb = iK > 0 ? sys.Substring(iK, Math.Min(900, sys.Length - iK)) : "";
+            string kb = iK > 0 ? sys.Substring(iK, Math.Min(1200, sys.Length - iK)) : "";
             Check(kb.Contains("cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);") && kb.Contains("cor.Family = AccessCorridor.BuildingFamily(building.Index, building.Version);")
                 && kb.Contains("cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);") && kb.Contains("if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }")
                 && !sys.Contains("RouteKey(car.Index"), "JR-T-058b (review F1): route corridors keyed by the building, else the access lane, never the car");
@@ -351,6 +394,11 @@ namespace JunctionRules.Tests
             public float Waited, ClampWait;
             /// <summary>JR-T-058b: seconds this walker was held (corridor hold true), in all and in the current hold episode.</summary>
             public float Held, EpisodeHeld;
+            /// <summary>JR-T-058n (merge review F1): seconds held per building (hold family), and the order the buildings held them.</summary>
+            public Dictionary<uint, float> HeldBy = new Dictionary<uint, float>();
+            public List<uint> HeldOrder = new List<uint>();
+            /// <summary>JR-T-058n: the buildings whose corridor judged the walker Hold (whether or not the episode held them), in order.</summary>
+            public List<uint> HoldJudgedOrder = new List<uint>();
             /// <summary>JR-T-058b: the 8401e35 episode rule's family (<see cref="Step8401"/>).</summary>
             public uint OldFamily;
             public Dictionary<int, bool> Out = new Dictionary<int, bool>();
@@ -392,6 +440,15 @@ namespace JunctionRules.Tests
             public List<(Func<Random, RPath> Path, float Every, float PetShare, bool Near)> Walkers = new();
             /// <summary>Access mouths: crossing point (x, z) for the 1.6.6 corridor, its id, pedestrian street.</summary>
             public List<(float X, float Z, bool PedStreet)> Accesses = new();
+            /// <summary>JR-T-058n: the building of each access (index as <see cref="Accesses"/>); null = every access is <see cref="ModelBuilding"/>'s.</summary>
+            public int[] AccessBuilding;
+            public int BuildingOf(int ai) => AccessBuilding != null && ai >= 0 && ai < AccessBuilding.Length ? AccessBuilding[ai] : ModelBuilding;
+            /// <summary>A car's building: the building of the first access its path takes.</summary>
+            public int BuildingOfCar(int accessMask)
+            {
+                for (int ai = 0; ai < 32; ai++) if ((accessMask & (1 << ai)) != 0) return BuildingOf(ai);
+                return ModelBuilding;
+            }
             public Func<float, float, AccessCorridor.Zone> ZoneAt;
             public float B1Extra;
         }
@@ -404,6 +461,13 @@ namespace JunctionRules.Tests
             /// <summary>JR-T-058b (review F1): the longest time one walker was held in all (HoldMax) and in one hold episode; walkers held longer than <see cref="HoldBound"/> in all.</summary>
             public float HoldMax, EpisodeHoldMax;
             public int HeldOverBound;
+            /// <summary>
+            /// JR-T-058n (merge review F1): the longest time one walker was held at ONE building; HeldAtBAfterA = walkers held at
+            /// least <see cref="FirstHeldBefore"/> s at the first building whose way a second building's corridor then closed (judged
+            /// Hold); HeldAgainAtB = those of them held at least <see cref="SecondHeldAfter"/> s at that second building.
+            /// </summary>
+            public float BuildingHoldMax;
+            public int HeldAgainAtB, HeldAtBAfterA;
             public double Steps, Built, RouteBuilt, RoutePts, Judged, Searches;
 
             public void Add(RouteResult o)
@@ -413,6 +477,7 @@ namespace JunctionRules.Tests
                 HeldOffRoute += o.HeldOffRoute; Runs += o.Runs;
                 WalkerWaitMax = Math.Max(WalkerWaitMax, o.WalkerWaitMax); EndStandMax = Math.Max(EndStandMax, o.EndStandMax);
                 HoldMax = Math.Max(HoldMax, o.HoldMax); EpisodeHoldMax = Math.Max(EpisodeHoldMax, o.EpisodeHoldMax); HeldOverBound += o.HeldOverBound;
+                BuildingHoldMax = Math.Max(BuildingHoldMax, o.BuildingHoldMax); HeldAgainAtB += o.HeldAgainAtB; HeldAtBAfterA += o.HeldAtBAfterA;
                 Steps += o.Steps; Built += o.Built; RouteBuilt += o.RouteBuilt; RoutePts += o.RoutePts; Judged += o.Judged; Searches += o.Searches;
             }
 
@@ -430,6 +495,10 @@ namespace JunctionRules.Tests
 
         /// <summary>Model versions: 1.6.6 (f98ac11, mouth corridor only), 8401e35 (JR-T-058 as reviewed), 1.6.7-lot with the JR-T-058b fixes.</summary>
         internal const int V166 = 0, V8401 = 1, VFixed = 2;
+        /// <summary>JR-T-058n: 2c8163c's episode rule (another family continued the episode within 20 s: the release carried to the next building), emulated (<see cref="Step2c8"/>).</summary>
+        internal const int V2c8 = 3;
+        /// <summary>JR-T-058n: the two-building measure's thresholds (s).</summary>
+        internal const float FirstHeldBefore = 19f, SecondHeldAfter = 15f;
 
         /// <summary>The model's one building (every scene is one building's accesses and lot): its entity id for the keys.</summary>
         private const int ModelBuilding = 9000;
@@ -450,6 +519,18 @@ namespace JunctionRules.Tests
             bool h = AccessCorridor.Step(ref st, has, v, key, frame, true, out ev, out _, cont ? fam : 0u);
             oldFamily = fam;
             return h;
+        }
+
+        /// <summary>
+        /// JR-T-058n (merge review F1): 2c8163c's episode rule, emulated on the fixed Core: a hold at ANOTHER family within 20 s of
+        /// the last judgement continued the running episode (start, max wait, release), so it is passed the running family.
+        /// </summary>
+        private static bool Step2c8(ref AccessCorridor.WalkerState st, bool has, AccessCorridor.Verdict v, uint key, uint frame, uint fam, out AccessClear.Event ev)
+        {
+            if (AccessCorridor.Holds(v) && fam != 0 && st.Family != 0 && st.Family != fam && st.Hold.Key != 0 && st.Hold.Key != key && st.Hold.Episode != 0
+                && unchecked(frame - st.Hold.Last) <= 20f * AccessClear.FramesPerSecond)
+                fam = st.Family;
+            return AccessCorridor.Step(ref st, has, v, key, frame, true, out ev, out _, fam);
         }
 
         /// <summary>
@@ -530,9 +611,12 @@ namespace JunctionRules.Tests
                 int bit = AccessAhead(c, AccessCorridor.RouteAhead);
                 bool bld = c.Path.KindAt(c.S) == 2 || KindAhead(c, 2, c.S + AccessCorridor.RouteAhead);
                 var m = new MCor { Pts = TPts.Of(pts), Car = c, Route = true, RouteLanesOnly = true, Lead = lead };
-                if (ver == VFixed && bld) { m.Key = AccessCorridor.RouteKey(ModelBuilding, 1); m.Family = AccessCorridor.BuildingFamily(ModelBuilding, 1); }
+                // JR-T-058n: the access lane's own building when no building lane is read (system AccessBuilding)
+                bool keyed = ver == VFixed || ver == V2c8;
+                int cb = bit >= 0 ? sc.BuildingOf(bit) : sc.BuildingOfCar(c.Access);
+                if (keyed && (bld || bit >= 0)) { m.Key = AccessCorridor.RouteKey(cb, 1); m.Family = AccessCorridor.BuildingFamily(cb, 1); }
                 else if (bit >= 0) { m.Key = AccessCorridor.RouteKey(bit + 1, 1); m.Family = AccessCorridor.Key(bit + 1, 1); }
-                else if (ver == VFixed && policy) return null;   // no route lane read: open (BuildRoute's Key 0); the measurement keeps the geometry
+                else if (keyed && policy) return null;   // no route lane read: open (BuildRoute's Key 0); the measurement keeps the geometry
                 else { m.Key = AccessCorridor.RouteKey(10000 + c.Id, 1); m.Family = m.Key; }
                 bool ped = sc.Accesses.Any(a => a.PedStreet);
                 m.Zone = (byte)AccessCorridor.ZoneOf(true, ped);
@@ -612,7 +696,8 @@ namespace JunctionRules.Tests
                 var m = new MCor { Pts = TPts.Of(pts), Car = car, Key = AccessCorridor.Key(ai + 1, 1), Family = AccessCorridor.Key(ai + 1, 1), Zone = (byte)AccessCorridor.ZoneOf(false, ped), RouteLanesOnly = lot && ped };
                 // JR-T-058b (fixed): the family is the building when the car's lanes read for the mouth corridor (its current lane, its
                 // navigation lanes up to Tail past the access) include a lot / building lane (BuildCorridor), else the access key
-                if (ver == VFixed && (car.Path.KindAt(car.S) == 2 || KindAhead(car, 2, sEnd))) m.Family = AccessCorridor.BuildingFamily(ModelBuilding, 1);
+                // JR-T-058n (merge review F1): else the access lane's own building (system AccessBuilding): always one in the model
+                if (ver == VFixed || ver == V2c8) m.Family = AccessCorridor.BuildingFamily(sc.BuildingOf(ai), 1);
                 AccessCorridor.Finish(ref m.Pts, car.Half);
                 m.Box();
                 return m;
@@ -729,11 +814,21 @@ namespace JunctionRules.Tests
                     uint k0 = best == AccessCorridor.Verdict.None ? 0u : key;
                     AccessClear.Event ev;
                     bool hold = ver == V8401 ? Step8401(ref w.St, ref w.OldFamily, w.Has, best, k0, frame, fam, out ev)
+                        : ver == V2c8 ? Step2c8(ref w.St, w.Has, best, k0, frame, fam, out ev)
                         : AccessCorridor.Step(ref w.St, w.Has, best, k0, frame, true, out ev, out _, ver == VFixed ? fam : 0u);
                     w.Has = true;
                     // JR-T-058b (review F1): hold time per walker (all) and per hold episode (a new episode starts at HoldStart)
                     if (ev == AccessClear.Event.HoldStart) w.EpisodeHeld = 0f;
                     if (hold) { w.Held += RDt; w.EpisodeHeld += RDt; res.HoldMax = Math.Max(res.HoldMax, w.Held); res.EpisodeHoldMax = Math.Max(res.EpisodeHoldMax, w.EpisodeHeld); }
+                    // JR-T-058n: hold time per building (the judged corridor's family) and the order of the buildings
+                    if (AccessCorridor.Holds(best) && fam != 0 && !w.HoldJudgedOrder.Contains(fam)) w.HoldJudgedOrder.Add(fam);
+                    if (hold && fam != 0)
+                    {
+                        w.HeldBy.TryGetValue(fam, out float hb);
+                        w.HeldBy[fam] = hb + RDt;
+                        if (!w.HeldOrder.Contains(fam)) w.HeldOrder.Add(fam);
+                        res.BuildingHoldMax = Math.Max(res.BuildingHoldMax, hb + RDt);
+                    }
                     if (ev == AccessClear.Event.HoldStart)
                     {
                         res.Holds[zone]++;
@@ -766,7 +861,7 @@ namespace JunctionRules.Tests
                     w.S += moved;
                     if (want > 1e-4f) w.Waited += RDt * (1f - moved / want);
                     if (hold && !w.HeldOnce) w.HeldOnce = true;
-                    if (w.S >= w.Path.Len - 1e-3f) { w.Done = true; res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; }
+                    if (w.S >= w.Path.Len - 1e-3f) { w.Done = true; res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; TwoBuildings(w, res); }
                     // measurement: stepped into a closing car's route corridor
                     var p1 = w.Path.At(w.S);
                     foreach (var m in routeCors)
@@ -875,8 +970,17 @@ namespace JunctionRules.Tests
                     res.EndStandMax = Math.Max(res.EndStandMax, c.StoodWalker);
                     if (c.StoodWalker > StuckSeconds) res.Stuck++;
                 }
-            foreach (var w in walkers) if (!w.Done) { res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; }
+            foreach (var w in walkers) if (!w.Done) { res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; TwoBuildings(w, res); }
             return res;
+        }
+
+        /// <summary>JR-T-058n: a walker done (or the run's end): held at a second building after the first.</summary>
+        private static void TwoBuildings(RWalker w, RouteResult res)
+        {
+            if (w.HoldJudgedOrder.Count < 2) return;
+            w.HeldBy.TryGetValue(w.HoldJudgedOrder[0], out float a);
+            w.HeldBy.TryGetValue(w.HoldJudgedOrder[1], out float b);
+            if (a >= FirstHeldBefore) { res.HeldAtBAfterA++; if (b >= SecondHeldAfter) res.HeldAgainAtB++; }
         }
 
         // ---------------------------------------------------------------- scenes
@@ -1010,6 +1114,41 @@ namespace JunctionRules.Tests
             return sc;
         }
 
+        /// <summary>
+        /// JR-T-058n (merge review F1): the reviewer's two-building case. A pedestrian street with building A's access at x 0 and
+        /// building B's at x 25 (each an in and an out lane into its own yard, z 1 .. 9 access, then the yard); cars in / out of each
+        /// every <paramref name="every"/> s; walkers walk the street over both access lanes (z 1.5 .. 5.5). A walker the max wait
+        /// released at A reaches B within 20 s: 2c8163c carried the release there (never held at B); the fix holds them at B as
+        /// at A (each building its own 20 s).
+        /// </summary>
+        private static RouteScene TwoBuildingStreetScene(float every)
+        {
+            const float xa = 0f, xb = 25f;
+            byte Kind(float x, float z) => z < 1f ? (byte)0 : (z < 9f && (Math.Abs(x - xa) < 4f || Math.Abs(x - xb) < 4f)) ? (byte)1 : (byte)2;
+            var sc = new RouteScene { Name = $"two buildings 25 m apart on a pedestrian street: cars in / out of each every {every:0} s, street walkers over both accesses", ZoneAt = (x, z) => AccessCorridor.Zone.PedStreet };
+            sc.Accesses.Add((xa - 1.5f, 3f, true));   // A in
+            sc.Accesses.Add((xa + 1.5f, 3f, true));   // A out
+            sc.Accesses.Add((xb - 1.5f, 3f, true));   // B in
+            sc.Accesses.Add((xb + 1.5f, 3f, true));   // B out
+            sc.AccessBuilding = new[] { 9001, 9001, 9002, 9002 };
+            int bit = 0;
+            foreach (float x0 in new[] { xa, xb })
+            {
+                var inPath = RPath.Of(new[] { (-60f, 0f), (x0 - 1.5f, 0f), (x0 - 1.5f, 16f) }, 4f, Kind);
+                var outPath = RPath.Of(new[] { (x0 + 1.5f, 17f), (x0 + 1.5f, 0f), (80f, 0f) }, 4f, Kind);
+                sc.Cars.Add((inPath, every, 4.5f, 0.95f, -1f, 0f, -1f, 0f, 1 << bit, false));
+                sc.Cars.Add((outPath, every, 4.5f, 0.95f, -1f, 0f, -1f, 0f, 1 << (bit + 1), false));
+                bit += 2;
+            }
+            sc.Walkers.Add((rng =>
+            {
+                float z = 1.5f + 4f * (float)rng.NextDouble();
+                bool east = rng.NextDouble() < 0.5;
+                return RPath.Of(east ? new[] { (-15f, z), (40f, z) } : new[] { (40f, z), (-15f, z) }, 1f, (x, zz) => 1);
+            }, 3f, 0f, true));
+            return sc;
+        }
+
         /// <summary>JR-T-053 school gate in 2-D: a two-way drive at x 0 (lot lane to 1.8 m past the pavement start), the pavement stream, the school's own gate path joining beside the drive.</summary>
         private static RouteScene SchoolGateScene(string name, float carEvery, float carOut, float roadHold, float stream, float gate, float pets)
         {
@@ -1039,7 +1178,8 @@ namespace JunctionRules.Tests
         private static string RouteRow(RouteResult r) =>
             $"entered occupied {r.EnteredAll} (mouth {r.Entered[0]}, lot {r.Entered[1]}, ped-street {r.Entered[2]}) | cars through {r.Cars} | car-steps held by a walker {r.CarHeldSteps}"
             + $" | stuck cars {r.Stuck} (longest {r.EndStandMax:0} s) | walker wait max {r.WalkerWaitMax:0.0} s | max-wait releases {r.MaxWaits} | holds mouth/lot/ped {r.Holds[0]}/{r.Holds[1]}/{r.Holds[2]}"
-            + $" | hold max per walker {r.HoldMax:0.0} s (episode {r.EpisodeHoldMax:0.0} s, walkers over {HoldBound:0.0} s: {r.HeldOverBound})"
+            + $" | hold max per walker {r.HoldMax:0.0} s (episode {r.EpisodeHoldMax:0.0} s, per building {r.BuildingHoldMax:0.0} s, walkers over {HoldBound:0.0} s: {r.HeldOverBound})"
+            + (r.HeldAtBAfterA > 0 ? $" | held >= {FirstHeldBefore:0} s at a first building then closed at a second {r.HeldAtBAfterA}, held >= {SecondHeldAfter:0} s there {r.HeldAgainAtB}" : "")
             + $" | held off any route {r.HeldOffRoute} | walkers {r.Walkers} (pets {r.Pets}) | held inside {r.Trapped} | in a car body {r.InBody}"
             + $" | per update: corridors {r.Built / r.Steps:0.00}, routes {r.RouteBuilt / r.Steps:0.00} ({(r.RouteBuilt > 0 ? r.RoutePts / r.RouteBuilt : 0):0.0} pts), judged {r.Judged / r.Steps:0.0}, searches {r.Searches / r.Steps:0.00}";
 
@@ -1180,6 +1320,22 @@ namespace JunctionRules.Tests
                         Check(m.HoldMax > HoldBound && b.HoldMax <= HoldBound,
                             $"JR-T-058b (review F1) {n}: cars past the access no longer restart a walker's 20 s (longest hold 8401e35 {m.HoldMax:0.0} s -> {b.HoldMax:0.0} s <= {HoldBound:0.0} s)");
                 }
+            // JR-T-058n (merge review F1): two buildings in a row; 2c8163c (the release carried to the next building) vs the fix
+            foreach (float every in new[] { 3f, 5f })
+            {
+                RouteScene sc = TwoBuildingStreetScene(every);
+                string n = $"{sc.Name} [B1 off]";
+                int seed = 58470 + (int)every;
+                RouteResult c = RouteSum(sc, seed, V2c8), b = RouteSum(sc, seed, VFixed);
+                Console.WriteLine($"  ROUTE {n}: 2c8163c   [{RouteRow(c)}]");
+                Console.WriteLine($"  ROUTE {n}: 1.6.8     [{RouteRow(b)}]");
+                Check(b.InBody == 0 && b.Trapped == 0, $"JR-T-058n {n}: never in a car body, never held inside the car's path");
+                Check(b.BuildingHoldMax <= HoldBound, $"JR-T-058n (merge review F1) {n}: hold max per walker and building <= {HoldBound:0.0} s ({b.BuildingHoldMax:0.0} s)");
+                Check(c.HeldAgainAtB == 0 && c.HeldAtBAfterA > 0,
+                    $"JR-T-058n {n}: 2c8163c emulation: a walker held {FirstHeldBefore:0} s at A is never held {SecondHeldAfter:0} s at B ({c.HeldAgainAtB} of {c.HeldAtBAfterA})");
+                Check(b.HeldAgainAtB > 0 && b.HeldAgainAtB * 10 >= b.HeldAtBAfterA,
+                    $"JR-T-058n (merge review F1) {n}: walkers held {FirstHeldBefore:0} s at A are held again at B (>= {SecondHeldAfter:0} s: {b.HeldAgainAtB} of {b.HeldAtBAfterA}, at least a tenth; 2c8163c none)");
+            }
             var old = new (Func<RouteScene> Make, int Seed)[]
             {
                 (() => SchoolGateScene("school gate: stream 0.6 s + gate path 3 s, cars 10 s (80% leaving), pets 10%", 10f, 0.8f, 0f, 0.6f, 3f, 0.1f), 58500),

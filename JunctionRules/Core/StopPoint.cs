@@ -53,8 +53,8 @@ namespace JunctionRules.Core
 
         /// <summary>
         /// JR-T-057 (1.6.7, review F3 of JR-T-056, main decided: one rule): a seen vehicle's braking-distance credit in a zebra
-        /// room in credit mode (look-past off): none when it stands (<see cref="Stands"/>: at or below the walking pace), else
-        /// <paramref name="credit"/> unchanged.
+        /// room scan (any look-past setting) and, from JR-T-058m (1.6.8), in a building exit's join room scan (the lane it joins):
+        /// none when it stands (<see cref="Stands"/>: at or below the walking pace), else <paramref name="credit"/> unchanged.
         /// </summary>
         public static float ZebraCredit(float speed, float credit, float walkingPace) => Stands(speed, walkingPace) ? 0f : credit;
 

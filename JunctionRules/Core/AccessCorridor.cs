@@ -136,19 +136,27 @@ namespace JunctionRules.Core
             /// JR-T-058: the episode's FAMILY (<see cref="Step"/>'s family; 0 = none). JR-T-058b (review F1): the building the
             /// corridor's route belongs to (<see cref="BuildingFamily"/>; the access lane's key when no building is read). A hold
             /// at another key of the same family goes on with the same episode (same start, same max wait, same release), however
-            /// long ago the last judgement was; another family only within <see cref="RejoinSeconds"/> (<see cref="ContinuesEpisode"/>).
+            /// long ago the last judgement was (<see cref="ContinuesEpisode"/>). JR-T-058n (merge review F1): another family (another
+            /// building) never continues it: the 20 s are per walker PER BUILDING.
             /// </summary>
             public uint Family;
+            /// <summary>
+            /// JR-T-058n (merge review F1): the episode of the PREVIOUS building (family), parked when a hold at another building
+            /// starts; restored when the walker is held at that building again within <see cref="RejoinSeconds"/> of its last
+            /// judgement (a walker held alternately by two buildings' corridors keeps each building's clock; no restart per switch).
+            /// </summary>
+            public AccessClear.State Parked;
+            public uint ParkedFamily;
+            public byte ParkedCap;
         }
 
         /// <summary>
-        /// JR-T-058: a hold at a key of ANOTHER family this soon after the last judgement continues the episode (JR-T-058b, review
-        /// F1: the 20 s max wait is per walker, whichever car or corridor holds them; a walker held alternately by the corridors
-        /// of two buildings keeps one episode). Live-like drop-off model (JR-T-058): a walker at the margin of a queue switched
-        /// between corridors 135 times in 189 s, each switch a fresh episode, so the 20 s max wait never fired. The same family
-        /// goes on without a time limit (as the same key always did, until the sweep drops the state). JR-T-058b: 20 s (was 5 s):
-        /// a walker held again by another family within one max wait keeps its clock; at 5 s the model's pedestrian-street
-        /// walkers were held 23.7-29.3 s in all over two episodes (aisle, mouth key vs building key).
+        /// JR-T-058n (merge review F1): a parked building episode (<see cref="WalkerState.Parked"/>) is restored when the walker is
+        /// held at that building again within this many seconds of its last judgement; later, that building starts a fresh
+        /// episode (another visit). History: JR-T-058 / 058b continued the running episode at ANY other family within 5 s / 20 s,
+        /// so a walker released by the max wait at building A was never held at building B (reviewer repro: gap 5 s, held at B
+        /// 0.0 s). Live-like drop-off model (JR-T-058): a walker at the margin of a queue switched between corridors 135 times in
+        /// 189 s; one building is one family since 058b, and two alternating buildings keep their own clocks by the parked slot.
         /// </summary>
         public const float RejoinSeconds = 20f;
 
@@ -519,7 +527,31 @@ namespace JunctionRules.Core
             {
                 w.OutsideKey = key;
                 w.OutsideFrame = frame;
-                // JR-T-058: another corridor of the same access goes on with the episode (start, max wait, release)
+                // JR-T-058n (merge review F1): another building: park this building's episode, restore that building's parked one
+                // (judged within RejoinSeconds), else it starts its own (AccessClear.Step: another key starts one)
+                if (SwitchesBuilding(w, family))
+                {
+                    if (w.ParkedFamily == family && unchecked(frame - w.Parked.Last) <= RejoinSeconds * AccessClear.FramesPerSecond)
+                    {
+                        AccessClear.State cur = w.Hold;
+                        uint curFam = w.Family;
+                        byte curCap = w.CapLatch;
+                        w.Hold = w.Parked;
+                        w.CapLatch = w.ParkedCap;
+                        w.Parked = cur;
+                        w.ParkedFamily = curFam;
+                        w.ParkedCap = curCap;
+                        w.Family = family;
+                        fresh = AccessClear.Fresh(has, w.Hold, frame);
+                    }
+                    else
+                    {
+                        w.Parked = w.Hold;
+                        w.ParkedFamily = w.Family;
+                        w.ParkedCap = w.CapLatch;
+                    }
+                }
+                // JR-T-058: another corridor of the same building goes on with the episode (start, max wait, release)
                 if (ContinuesEpisode(w, key, family, frame)) w.Hold.Key = key;
                 w.Family = family;
                 // re-review L3: the cap is latched per hold (the car's blocker flips while it creeps; the max wait must not fire
@@ -534,15 +566,20 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
-        /// JR-T-058 / JR-T-058b (review F1): a hold at <paramref name="key"/> continues the walker's running episode (another key):
-        /// always when both belong to the same family (<paramref name="family"/> != 0: one building, whichever car or corridor
-        /// holds them); for another family only when the episode was judged within <see cref="RejoinSeconds"/>. Family 0 (no
-        /// family read) never continues: each key is its own episode (1.6.6).
+        /// JR-T-058 / JR-T-058b (review F1) / JR-T-058n (merge review F1): a hold at <paramref name="key"/> continues the walker's
+        /// running episode (another key) only when both belong to the same family (<paramref name="family"/> != 0: one building,
+        /// whichever car or corridor holds them), with no time limit. Another family (another building) never continues it: the
+        /// release, the start and the max wait are per building (<see cref="SwitchesBuilding"/> parks / restores instead). Family 0
+        /// (no family read) never continues: each key is its own episode (1.6.6).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ContinuesEpisode(in WalkerState w, uint key, uint family, uint frame) =>
-            family != 0 && w.Family != 0 && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0
-            && (w.Family == family || unchecked(frame - w.Hold.Last) <= RejoinSeconds * AccessClear.FramesPerSecond);
+            family != 0 && w.Family == family && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0;
+
+        /// <summary>JR-T-058n: a hold of family <paramref name="family"/> comes after a running episode of ANOTHER building (both families read).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool SwitchesBuilding(in WalkerState w, uint family) =>
+            family != 0 && w.Family != 0 && w.Family != family && w.Hold.Key != 0 && w.Hold.Episode != 0;
 
         // ---- JR-T-058 (JR 1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route between the road edge and the spot ----
         //

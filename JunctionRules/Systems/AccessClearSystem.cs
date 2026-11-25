@@ -210,6 +210,8 @@ namespace JunctionRules.Systems
                 m_LaneOverlaps = GetBufferLookup<LaneOverlap>(true),
                 m_LaneObjects = GetBufferLookup<LaneObject>(true),
                 m_SubLanes = GetBufferLookup<Game.Net.SubLane>(true),
+                m_ConnectedNodes = GetBufferLookup<Game.Net.ConnectedNode>(true),   // JR-T-058n: the building of an access lane
+                m_ConnectedEdges = GetBufferLookup<Game.Net.ConnectedEdge>(true),
                 m_NavigationLanes = GetBufferLookup<CarNavigationLane>(true),
                 m_CarLaneObjData = GetComponentLookup<CarCurrentLane>(true),
                 m_MovingTree = m_ObjectSearchSystem.GetMovingSearchTree(true, out JobHandle treeDeps),
@@ -394,6 +396,8 @@ namespace JunctionRules.Systems
             [ReadOnly] public BufferLookup<LaneOverlap> m_LaneOverlaps;
             [ReadOnly] public BufferLookup<LaneObject> m_LaneObjects;
             [ReadOnly] public BufferLookup<Game.Net.SubLane> m_SubLanes;
+            [ReadOnly] public BufferLookup<Game.Net.ConnectedNode> m_ConnectedNodes;
+            [ReadOnly] public BufferLookup<Game.Net.ConnectedEdge> m_ConnectedEdges;
             [ReadOnly] public BufferLookup<CarNavigationLane> m_NavigationLanes;
             [ReadOnly] public ComponentLookup<CarCurrentLane> m_CarLaneObjData;
             [ReadOnly] public NativeQuadTree<Entity, QuadTreeBoundsXZ> m_MovingTree;
@@ -860,6 +864,46 @@ namespace JunctionRules.Systems
                 return top;
             }
 
+            /// <summary>
+            /// JR-T-058n (merge review F1): the building an access lane (SideConnection car lane, owned by the road edge) leads to. The
+            /// game (LaneSystem CreateEdgeConnectionLane / middle connections) makes its building end PathNode from the building
+            /// sub-net edge at a node connected to the road edge (ConnectPosition.m_Owner); that edge (or node) is found among the road
+            /// edge's ConnectedNode / their ConnectedEdge and its top owner building is the answer. Null: not found (the access key
+            /// stays the family).
+            /// </summary>
+            private Entity AccessBuilding(Entity access)
+            {
+                if (!m_LaneData.TryGetComponent(access, out Lane al) || !m_OwnerData.TryGetComponent(access, out Owner ow)) return Entity.Null;
+                Entity road = ow.m_Owner;
+                var roadNode = new PathNode(road, (ushort)0);
+                PathNode far = !al.m_StartNode.OwnerEquals(roadNode) ? al.m_StartNode : al.m_EndNode;
+                if (far.OwnerEquals(roadNode)) return Entity.Null;
+                if (m_ConnectedNodes.HasBuffer(road)) return ConnectedBuilding(road, far);
+                // an access lane of a road NODE (its middle connections come from the node's edges' connected nodes)
+                if (!m_ConnectedEdges.TryGetBuffer(road, out DynamicBuffer<Game.Net.ConnectedEdge> roadEdges)) return Entity.Null;
+                for (int i = 0; i < roadEdges.Length; i++)
+                {
+                    Entity b = ConnectedBuilding(roadEdges[i].m_Edge, far);
+                    if (b != Entity.Null) return b;
+                }
+                return Entity.Null;
+            }
+
+            /// <summary>JR-T-058n: the top owner building of the node / edge connected to road edge <paramref name="edge"/> whose PathNode owner is <paramref name="far"/>'s.</summary>
+            private Entity ConnectedBuilding(Entity edge, PathNode far)
+            {
+                if (!m_ConnectedNodes.TryGetBuffer(edge, out DynamicBuffer<Game.Net.ConnectedNode> nodes)) return Entity.Null;
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    Entity node = nodes[i].m_Node;
+                    if (far.OwnerEquals(new PathNode(node, (ushort)0))) return OwnerBuilding(node);
+                    if (!m_ConnectedEdges.TryGetBuffer(node, out DynamicBuffer<Game.Net.ConnectedEdge> edges)) continue;
+                    for (int k = 0; k < edges.Length; k++)
+                        if (far.OwnerEquals(new PathNode(edges[k].m_Edge, (ushort)0))) return OwnerBuilding(edges[k].m_Edge);
+                }
+                return Entity.Null;
+            }
+
             /// <summary>JR-T-058: Core AccessCorridor.RouteLane for a lane of a car's path; an access lane on a pedestrian street sets pedStreet.</summary>
             private bool IsRouteLane(Entity lane, ref bool pedStreet)
             {
@@ -1110,6 +1154,8 @@ namespace JunctionRules.Systems
                     }
                 }
                 AddCarLane(ref cor.Lanes, access);
+                // JR-T-058n (merge review F1): no building lane among the lanes read: the access lane's own building (its building end)
+                if (bldM == Entity.Null) bldM = AccessBuilding(access);
                 if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);
                 // fallback: the path was not read (no lanes): the access lane itself
                 if (cor.Pts.Count < 2)
@@ -1195,6 +1241,7 @@ namespace JunctionRules.Systems
                 cor.Zone = (byte)AccessCorridor.ZoneOf(true, ped);
                 // JR-T-058b (review F1): keyed by the route's BUILDING (every car on it shares the key, also a car already past the
                 // access), else by its access lane; never by the car (a new car must not restart a walker's 20 s)
+                if (building == Entity.Null && accessLane != Entity.Null) building = AccessBuilding(accessLane);   // JR-T-058n: as the mouth corridor
                 if (building != Entity.Null)
                 {
                     cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);
