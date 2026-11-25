@@ -152,7 +152,7 @@ namespace JunctionRules.Stage2
                 // vehicles standing ahead on its path in the box (the 0.4.10 Highway Code 174 chain went with the turn spot).
                 bool room = HasRoomPast(lane, 1f, inverse, laneLength, 0f, owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                    frontToStart: wait0 + margin + laneLength * (1f - start));   // JR-T-022 sight: front bumper to the box's far end
+                    frontToStart: wait0 + margin + laneLength * (1f - start), proved: true);   // JR-T-022 sight: front bumper to the box's far end; JR-T-057 box entry
                 // JR-T-024 (look-past setting only): the box lets the car in; people on its exit zebra may still hold it at the line
                 if (!BoxDriving.Holds(a, room)) return m_BoxLookPast ? ExitZebraHold(lane, laneLength, inverse, hold, margin, owner.m_Owner, wait0 + margin + laneLength * (1f - start),
                     self, safeTimeStep, ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars,
@@ -233,7 +233,7 @@ namespace JunctionRules.Stage2
                 // 0.4.10 (G19): room free NOW past the band, for through traffic and for a vehicle leaving into it alike.
                 bool room = HasRoomPast(lane, b1, inverse, laneLength, entry, joined, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, role == BoxDriving.EntranceRole.Main,
-                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start));   // JR-T-022 sight: front bumper to the band end
+                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start), proved: true);   // JR-T-022 sight: front bumper to the band end; JR-T-057 box entry
                 if (!BoxDriving.Holds(a, room)) { m_LastBlocker = keepBand; continue; }
                 // 0.4.12 (G28): a vehicle leaving a drive into this band under the same-exit-lane exception (S2-29 G28Check this
                 // update: near-side merge, footprint over only this lane's own traffic) waits in the box at the back of the queue.

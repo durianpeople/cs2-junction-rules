@@ -173,7 +173,7 @@ namespace JunctionRules.Tests
                 "G12: NoteExit counts the crossing once per episode where the front passes the spot");
             Check(exit.Contains("if (ExitGiveWay.Committed(true, goStands, currentSpeed >= ExitGiveWay.CommitMovingSpeed))") && exit.Contains("m_DriveCommitted = true;"), "G12: a standing Go commits (no re-judgement on the pavement)");
             Check(exit.Contains("&& !m_ExitWaiting && m_DrivePast"), "G12: 'standing on the road' only with the front past the sidewalk spot");
-            Check(nav.Contains("// 0.4.9 (JR-T-015): the event table for driving") && nav.Contains("carLaneSpeedIterator.m_JR.SetEvents(m_JRSafetyEvents, m_SimulationFrame);"), "S2-26 hands the event table in for driving");
+            Check(nav.Contains("// 0.4.9 (JR-T-015): the event table for driving") && nav.Contains("carLaneSpeedIterator.m_JR.SetEvents(m_JRSafetyEvents, m_SimulationFrame, m_JRProvedBlocked);"), "S2-26 hands the event table in for driving");
             Check(nav.Contains("if (laneIterator.m_JR.m_ExitRule)\n\t\t\t{\n\t\t\t\tlaneIterator.m_JR.NoteExit("), "S2-22: NoteExit (Go records) runs whenever the exit rule is on");
             int s51 = nav.IndexOf("JR-STAGE2 BEGIN S2-51:", StringComparison.Ordinal), s51b = nav.IndexOf("JR-STAGE2 BEGIN S2-51b:", StringComparison.Ordinal);
             int rq = nav.IndexOf("m_LaneReservations.Enqueue(new CarNavigationHelpers.LaneReservation(currentLaneData.m_Lane, 0f, 96));", StringComparison.Ordinal);

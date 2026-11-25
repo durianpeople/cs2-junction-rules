@@ -539,13 +539,16 @@ namespace JunctionRules.Tests
             // walking pace alone 28843 / 2459; the two-update read alone 69919 / 8605: the late brake read lets cars in behind a
             // queue that started braking one update ago (the sim's step is 0.5 s, so the delay is 1 s here vs 0.53 s in the game).
             // Guarded ~3% above the measure.
-            Check(lookNose <= 5450 && lookViol <= 45900, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.6 level (nose {lookNose} <= 5450, {lookViol} <= 45900; 1.6.5: 4750 / 48926; 1.6.4: 1094 / 12983; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
+            // JR-T-057 (1.6.7, owner 26 Nov 2026: once a box has proved blocked, only the room free now counts): measured 9965 standing
+            // / 730 nose (1.6.6: 44544 / 5293): far fewer. Split proved-blocked off = 1.6.6 exactly. Guarded ~3% above the measure.
+            Check(lookNose <= 760 && lookViol <= 10300, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.7 level (nose {lookNose} <= 760, {lookViol} <= 10300; 1.6.6: 5293 / 44544; 1.6.5: 4750 / 48926; 1.6.4: 1094 / 12983; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
             // JR-T-054b (review F2): the light-change residual (vehicles still in a box when the light turns) rose with the cap
             // removal: 1.6.3 3831, look-past off 5123, 1.6.4 measured 17199. Owner-accepted class; guarded ~2% above the measure.
             // JR-T-055 (1.6.5): measured 18533 (1.6.4: 17199): guarded ~3% above.
             // JR-T-056 (1.6.6): measured 18454: guarded ~3% above.
-            Check(lookResid <= 19000, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.6 level ({lookResid} <= 19000; 1.6.5: 18533; 1.6.4: 17199; 1.6.3: 3831, look-past off {offResid})");
+            // JR-T-057 (1.6.7): measured 15513: guarded ~3% above.
+            Check(lookResid <= 16000, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.7 level ({lookResid} <= 16000; 1.6.6: 18454; 1.6.5: 18533; 1.6.4: 17199; 1.6.3: 3831, look-past off {offResid})");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
             int totPausesOff = 0, totPausesOn = 0, needOff = 0, needOn = 0, stoodOff = 0, stoodOn = 0, stoodLook = 0, stoodLookDead = 0;
@@ -583,7 +586,10 @@ namespace JunctionRules.Tests
             // pauses, more standing in a box. Guarded ~3% above the measure.
             // JR-T-056 (1.6.6): measured 10973 / 2004, pauses 5441, needless 250: WORSE than 1.6.5 (the two-update brake read lets
             // cars in one update later; the walking pace alone lowers it: ViewBlockerNumbersTests splits). Guarded ~3% above.
-            Check(stoodLook <= 11300 && stoodLookDead <= 2070, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.6 level ({stoodLook} <= 11300, dead stop {stoodLookDead} <= 2070; 1.6.5: 9938 / 1794; 1.6.4: 7226 / 1033; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
+            // JR-T-057 (1.6.7): measured 7740 / 1000 (1.6.6: 10973 / 2004), pauses 9226 (5441), needless 821 (250): fewer let in,
+            // MORE pauses and needless pauses (a car waits for the room to open physically). Guarded ~3% above.
+            Check(stoodLook <= 8000 && stoodLookDead <= 1040, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.7 level ({stoodLook} <= 8000, dead stop {stoodLookDead} <= 1040; 1.6.6: 10973 / 2004; 1.6.5: 9938 / 1794; 1.6.4: 7226 / 1033; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
+            // JR-T-057 (1.6.7): pauses 9226, needless 821 sit under this 1.6.0-cap ceiling (kept: the owner's bound on pausing).
             Check(totPausesOn <= 13300 && needOn <= 1860, $"look-past, unseen stop point: pauses and needless pauses stay at the measured 1.6.0-cap level ({totPausesOn} <= 13300, {needOn} <= 1860; 1.2.0 guard was 12150)");
             Check(allDrained, "look-past scenes drain (no deadlock), on and off");
 

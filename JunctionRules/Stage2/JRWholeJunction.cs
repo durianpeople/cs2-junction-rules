@@ -323,6 +323,12 @@ namespace JunctionRules.Stage2
         private bool m_HasEvents;
         private NativeArray<long> m_Events;
         private uint m_EventFrame;
+        /// <summary>
+        /// JR-T-057 (S2-26 SetEvents): the proved-blocked memory (JRStage2Bridge.ProvedBlockedTable, Core ProvedBlocked; always
+        /// created). Each car reads and writes only its own records (keyed by its entity), on its own update.
+        /// </summary>
+        private bool m_HasProvedTable;
+        private NativeArray<long> m_ProvedTable;
         /// <summary>G12: this update the vehicle's front is past its driveway exit's sidewalk spot (or past every road conflict).</summary>
         private bool m_DrivePast;
         /// <summary>G12: of those, past the spot while its exit's lanes are still ahead (a crossing in progress: counted once per episode).</summary>
@@ -855,7 +861,7 @@ namespace JunctionRules.Stage2
             float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, m_Stretch.Wait(m_Stretch.Spots[k]), safeTimeStep), speedRange);
             if (!(hold < currentMax)) return SoftOnly(softHold, softBlocker);
             if (HasRoomPast(lane, layout.SectionEnd(k), inverse, length, -1f, Entity.Null, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes))
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, zebraRoom: true))
             {
                 return SoftOnly(softHold, softBlocker);
             }
@@ -912,7 +918,7 @@ namespace JunctionRules.Stage2
             float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, front.m_S.Wait(zebraStart), safeTimeStep), speedRange);
             if (!(hold < currentMax)) return float.MaxValue;
             if (HasRoomPast(lane, roomFrom, inverse, length, -1f, Entity.Null, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes))
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, zebraRoom: true))
             {
                 return float.MaxValue;
             }
@@ -943,7 +949,7 @@ namespace JunctionRules.Stage2
             ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars,
             ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, bool sideObstacles = false, bool freeNow = false,
-            float frontToStart = -1f, bool lookPast = true)
+            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false)
         {
             RoomScan scan = RoomScan.Begin(m_VehicleLength, m_RoomMargin);
             // 0.4.10 (G19): yellow boxes count only room that is free now (no credit for a moving queue); zebras keep the credit.
@@ -957,6 +963,8 @@ namespace JunctionRules.Stage2
             scan.Sight.SetSelf(self.Index, self.Version);
             scan.Sight.SetViewer(ViewerLarge(self, ref prefabRefs, ref prefabCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
             scan.WalkingPace = LookTuning.WalkingPace(m_Tuning);   // JR-T-056: a seen vehicle this slow or slower stands (0 = off)
+            // JR-T-057 (review F3 of JR-T-056): a zebra room in credit mode gives a vehicle at or below the walking pace no credit
+            scan.ZebraWalkingPace = zebraRoom && !freeNow;
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's
             // position unknown: the 50 m along the path fallback (never longer than the radius allows); no distance = nothing seen.
             float2 eye = default;
@@ -994,6 +1002,24 @@ namespace JunctionRules.Stage2
             // following another into a box was judged with the leader's room and could be past its braking point when the
             // leader took it (it then rolled in unable to stop).
             float boxEntry = queueFrom >= 0f && queueFrom < fromDriving ? queueFrom : fromDriving;
+            // JR-T-057 (owner ruling 26 Nov 2026): at a box ENTRY (the caller says so) the car's memory of a vehicle it saw standing
+            // in this box / its room past the exit (Core ProvedBlocked; its own record, keyed by itself and the box). A remembered
+            // vehicle that no longer exists (despawned) is forgotten.
+            bool useProved = proved && scan.LookPast && m_HasProvedTable;
+            long provedBox = 0L;
+            if (useProved)
+            {
+                scan.BoxStart = -((fromDriving - boxEntry) * length + boxAfter);
+                provedBox = ProvedBlocked.BoxKey(lane.Index, boxNode.Index);
+                TableWords words = ProvedWords();
+                if (ProvedBlocked.Find(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames, out int pIndex, out int pVersion))
+                {
+                    Entity provedEntity = default;
+                    provedEntity.Index = pIndex; provedEntity.Version = pVersion;
+                    if (prefabRefs.HasComponent(provedEntity)) scan.SetProved(pIndex, pVersion);
+                    else ProvedBlocked.Remove(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames);
+                }
+            }
             if (freeNow) AheadFirst(ref scan, lane, inverse, length, boxEntry, (fromDriving - boxEntry) * length + boxAfter, self, safeTimeStep,
                 ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight, frames);
             if (queueFrom >= 0f && fromDriving > queueFrom)
@@ -1071,6 +1097,15 @@ namespace JunctionRules.Stage2
             // this lane's objects (the game lists a car only on its current lane), so the scan above did not see it.
             if (sideObstacles && scan.HasRoom) SideObstacles(ref scan, lane, queueFrom >= 0f && queueFrom < fromDriving ? queueFrom : fromDriving, fromDriving, inverse, length, self,
                 ref carLanes, ref laneObjects, ref controllers, ref prefabRefs, ref geometries, ref curves, ref overlapData);
+            if (useProved)
+            {
+                // JR-T-057: remember (refresh) the evidence, or forget the proved vehicle once read clear of the box and the room
+                TableWords words = ProvedWords();
+                if (scan.ProvedOutcome == ProvedBlocked.Set)
+                    ProvedBlocked.Put(ref words, self.Index, self.Version, provedBox, scan.EvidenceIndex, scan.EvidenceVersion, m_EventFrame, ProvedBlocked.ExpiryFrames);
+                else if (scan.ProvedOutcome == ProvedBlocked.Clear)
+                    ProvedBlocked.Remove(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames);
+            }
             NoteRoomBlocker(scan);
             m_FreeNowHeld = scan.HeldForMovingQueue;
             if (scan.LookPast && Counting && scan.AdmittedByLookPast) m_LookPastAdmitted = true;   // JR-T-022 (probe)
@@ -1557,7 +1592,8 @@ namespace JunctionRules.Stage2
                     if (scan.FreeNow && !(moving.TryGetComponent(e, out Moving qm) && math.lengthsq(qm.m_Velocity) >= Stage2Counters.StandingSpeed * Stage2Counters.StandingSpeed))
                     {
                         Entity qw = controllers.TryGetComponent(e, out Controller qc) && qc.m_Controller != Entity.Null ? qc.m_Controller : e;
-                        scan.BlockBy(qw.Index, qw.Version);
+                        // JR-T-057: standing in the box = evidence (look-past on); before the line it only blocks, as before
+                        scan.BlockByQueued(qw.Index, qw.Version, baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z));
                         continue;
                     }
                     if (scan.LookPast)
@@ -1580,6 +1616,8 @@ namespace JunctionRules.Stage2
                     float3 dir = math.normalizesafe(MathUtils.Tangent(curve.m_Bezier, o.m_CurvePosition.x));
                     float v = math.dot(m.m_Velocity, inverse ? -dir : dir);
                     if (v > 0.001f) credit = VehicleUtils.GetBrakingDistance(cd, v, safeTimeStep);
+                    // JR-T-057 (review F3 of JR-T-056): zebra room, credit mode: at or below the walking pace = no credit
+                    if (scan.ZebraWalkingPace) credit = StopPoint.ZebraCredit(v, credit, scan.WalkingPace);
                 }
                 // 0.4.9 (G17): the vehicle (its controller for a trailer) is named, for the hold's Blocker.
                 Entity who = controllers.TryGetComponent(e, out Controller wc) && wc.m_Controller != Entity.Null ? wc.m_Controller : e;
@@ -2238,6 +2276,30 @@ namespace JunctionRules.Stage2
             Add(m_Counters, Stage2Counters.ArrivalSumMs, (long)(delta * 1000f));
             Add(m_Counters, Stage2Counters.DistanceHistogram + PointBuckets.Distance(d), 1);
             Add(m_Counters, Stage2Counters.ArrivalHistogram + PointBuckets.Arrival(delta), 1);
+        }
+
+        /// <summary>JR-T-057: the proved-blocked table as Core's atomic words.</summary>
+        private unsafe TableWords ProvedWords()
+        {
+            TableWords w = default;
+            w.m_P = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(m_ProvedTable);
+            w.m_N = m_ProvedTable.Length;
+            return w;
+        }
+
+        /// <summary>JR-T-057: the proved-blocked table (a persistent NativeArray&lt;long&gt;) as atomic words (Core ProvedBlocked).</summary>
+        private unsafe struct TableWords : IAtomicWords
+        {
+            public long* m_P;
+            public int m_N;
+
+            public int Length => m_N;
+
+            public long Read(int i) => Interlocked.Read(ref m_P[i]);
+
+            public bool CompareExchange(int i, long value, long comparand) => Interlocked.CompareExchange(ref m_P[i], value, comparand) == comparand;
+
+            public void Write(int i, long value) => Interlocked.Exchange(ref m_P[i], value);
         }
 
         /// <summary>The safety-event table (a persistent NativeArray&lt;long&gt;) as atomic slots.</summary>

@@ -3,7 +3,7 @@
 A Cities: Skylines II mod that makes traffic behave more like real (UK-style) traffic at junctions, crossings and
 building driveways, and adds painted **yellow box junctions** that drivers actually obey.
 
-Status: 1.6.6, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
+Status: 1.6.8, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
 
 **Getting started:** Options → Junction Rules → set **Car driving** to **Junction Rules** (it starts on the game's own
 driving, so nothing changes until you switch); for the whole-junction gap rule also set **Junction gap rule** to
@@ -57,7 +57,7 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
   entrance or depot gate (its whole width) while a car could reach it or a car stands at it waiting for them, and don't stop on it;
   from 1.6.3 they also keep out of the whole path the car will drive through (the full width of the car, including the
   swing of its turn, on the pavement and on footpaths and gate paths beside it), and anyone already in it keeps walking;
-  from 1.6.7 the whole way the car drives from the road to its parking space, drop-off or entrance (car park aisles
+  from 1.6.8 the whole way the car drives from the road to its parking space, drop-off or entrance (car park aisles
   and the turn into the bay included, and back out again) is car space too; at a pedestrian street the street itself
   stays the walkers', only the way into the building is car space; a person who would wait on it, such as
   someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them. Cars
@@ -94,6 +94,7 @@ A yellow box marks an area drivers must not stop in.
 - A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to stop where it actually will: a standing vehicle, or one at walking pace or slower (5 km/h by default), where it stands; a vehicle visibly braking (brake lights on over its last two moves, so a short ease-off does not count) after its own stopping distance, from how fast it is slowing (never faster than that vehicle can brake: buses and lorries brake less hard than cars); any other vehicle keeps going and stops only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 100 m by default; nothing stopped in sight means it goes). A vehicle that keeps going does so whether or not the road past it is in view (road the driver cannot see counts as free); a vehicle the car follows through the box that stands or brakes to a stop where the car would have no room keeps the car at the line. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
   The only speed threshold is the walking pace setting (a queue creeping on faster than that without braking keeps
   going). Lorries, buses and articulated vehicles are judged like cars.
+- Once the driver has seen a vehicle standing (walking pace or slower) in the box or in the room it needs past the exit, the box has proved blocked: until that vehicle has left the box and that room (or 10 s pass without the driver reading it there), the driver counts only the room that is free right now, for that vehicle and the ones packed behind it, even after it starts to move off. A vehicle that never stood is judged as before.
 - The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (large vehicles only
   by default, or every vehicle; for the driver of a large vehicle only other large vehicles) hide what lies behind them, and a hidden vehicle is not counted at all. A red light ahead
   is always seen. The room the car relies on past the box does not itself need to be in view.

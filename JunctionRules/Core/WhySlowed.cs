@@ -139,6 +139,13 @@ namespace JunctionRules.Core
         /// walking-pace vehicle past the box reports as a standing one did before (blocker, no new id).
         /// </summary>
         FollowedStops = 10,
+        /// <summary>
+        /// JR-T-057 (1.6.7, owner ruling 26 Nov 2026: "benefit of the doubt until there is evidence the exit is blocked; none
+        /// after"): the car saw this vehicle standing in the box or in the room it needs past the exit (Core ProvedBlocked), and it
+        /// has not yet left the box and that room: it counts where it is now (no carry-on / stop-point credit), though the 1.6.6
+        /// look-past would have let the car in. Readout: "box proved blocked: waiting for real room".
+        /// </summary>
+        ProvedBlocked = 11,
     }
 
     public static class WhyRules
@@ -251,6 +258,9 @@ namespace JunctionRules.Core
             }
         }
 
+        /// <summary>JR-T-057: the readout words of <see cref="LookPastRefusal.ProvedBlocked"/>.</summary>
+        public const string ProvedBlockedText = "box proved blocked: waiting for real room";
+
         public static string RefusalId(LookPastRefusal r)
         {
             switch (r)
@@ -265,6 +275,7 @@ namespace JunctionRules.Core
                 case LookPastRefusal.QueuePushedByJunction: return "queue_pushed_back_by_junction";
                 case LookPastRefusal.HiddenPastCarryOn: return "road_hidden_past_vehicle";
                 case LookPastRefusal.FollowedStops: return "followed_vehicle_stops";
+                case LookPastRefusal.ProvedBlocked: return "box_proved_blocked";
                 default: return "none";
             }
         }
@@ -744,7 +755,10 @@ namespace JunctionRules.Core
             if (float.IsNaN(extra)) return "none";
             switch (r)
             {
-                case WhyRule.JrBoxLookPastRefused: return "look-past refused: " + WhyRules.RefusalId((LookPastRefusal)(int)extra);
+                case WhyRule.JrBoxLookPastRefused:
+                    // JR-T-057: the proved-blocked hold says what it waits for
+                    if ((int)extra == (int)LookPastRefusal.ProvedBlocked) return "look-past refused: " + WhyRules.RefusalId(LookPastRefusal.ProvedBlocked) + " (" + WhyRules.ProvedBlockedText + ")";
+                    return "look-past refused: " + WhyRules.RefusalId((LookPastRefusal)(int)extra);
                 case WhyRule.JrPeopleWaitSpot: return "reason " + ZebraDriveUp.ReasonId((ZebraDriveUp.Reason)(int)extra);   // JR-T-033
                 case WhyRule.JrBoxRoom:
                 case WhyRule.JrBoxSpotRoom:

@@ -52,6 +52,10 @@ namespace JunctionRules.Tests
             public float PrevSpeed = float.NaN;
             /// <summary>JR-T-056 sim: its speed two steps before (NaN = no such history: no two-update brake read, judged steady).</summary>
             public float PrevSpeed2 = float.NaN;
+            /// <summary>JR-T-057 sim: its proved-blocked memory (Core ProvedBlocked; one box at a time): the vehicle (0 = none), the box line, the step it was last set.</summary>
+            public int ProvedId;
+            public float ProvedLine = float.NaN;
+            public int ProvedStep;
 
             public SimVehicle Clone() => (SimVehicle)MemberwiseClone();
         }
@@ -131,6 +135,31 @@ namespace JunctionRules.Tests
 
         /// <summary>JR-T-056 sim: the walking pace (m/s) the sims read with (default = the setting's default; 0 = off, attribution split).</summary>
         private static float s_SimWalk = StopPoint.DefaultWalkingPace;
+
+        /// <summary>JR-T-057 sim: the proved-blocked memory on (1.6.7; false = the split "proved-blocked off (zebra F3 only)" = 1.6.6 here).</summary>
+        private static bool s_SimProved = true;
+
+        /// <summary>JR-T-057 sim (numbers): decisions held by a proved-blocked vehicle where the 1.6.6 look-past would have let the car in.</summary>
+        private static int s_SimProvedHeld;
+
+        /// <summary>
+        /// JR-T-057 sim: the job's memory around one box ENTRY room test (Stage2 HasRoomPast with proved): before the vehicles, the
+        /// remembered vehicle for this box line (not expired, still in the model = not despawned); after, set / refresh / forget.
+        /// </summary>
+        private static void SimProvedBegin(ref RoomScan scan, SimVehicle me, float line, float boxStartInScan, int step, Func<int, bool> exists)
+        {
+            if (!s_SimProved || !scan.LookPastOn) return;
+            scan.BoxStart = boxStartInScan;
+            if (me.ProvedId != 0 && me.ProvedLine == line && (step - me.ProvedStep) * SimDt <= ProvedBlocked.ExpirySeconds && exists(me.ProvedId)) scan.SetProved(me.ProvedId, 1);
+        }
+
+        private static void SimProvedEnd(in RoomScan scan, SimVehicle me, float line, int step)
+        {
+            if (!s_SimProved || !scan.LookPastOn) return;
+            if (scan.ProvedOutcome == ProvedBlocked.Set) { me.ProvedId = scan.EvidenceIndex; me.ProvedLine = line; me.ProvedStep = step; }
+            else if (scan.ProvedOutcome == ProvedBlocked.Clear) me.ProvedId = 0;
+            if (scan.ProvedHeld) s_SimProvedHeld++;
+        }
 
         /// <summary>JR-T-056 sim: the 1.6.5 one-update brake read instead of the two-update read (attribution split).</summary>
         private static bool s_SimOneUpdate;
@@ -260,6 +289,7 @@ namespace JunctionRules.Tests
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
+            if (!legacy) SimProvedBegin(ref scan, me, b0, b0 - b1, step, id => vs.Exists(x => x.Id == id));   // JR-T-057
             // JR-T-022: the next junction (the lane end: a light or a junction; a stop point further on) ended the look-past.
             // JR-T-022d (owner ruling 2): buildings are tested on the straight line instead (the job's FinishSight, which knows
             // the driver's position); the sim's road is straight with nothing beside it, so every target within the radius is
@@ -276,7 +306,7 @@ namespace JunctionRules.Tests
                     if (rear < b1 && (robust || o.Front > b0))
                     {
                         // 0.4.10 (chains): a STANDING vehicle ahead in the box / before its line blocks (free now); a moving one goes first
-                        if (robust && o.Speed < 0.5f) scan.BlockBy(o.Id, 1);
+                        if (robust && o.Speed < 0.5f) scan.BlockByQueued(o.Id, 1, rear - b1, o.Length);   // JR-T-057: in the box = evidence
                         else if (legacy) scan.AddQueued(o.Length);
                         else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimLarge(o), default);   // JR-T-055: at its stop point
                     }
@@ -328,6 +358,7 @@ namespace JunctionRules.Tests
                 Extensions();
             }
             if (!legacy) scan.FinishLookPast();
+            if (!legacy) SimProvedEnd(scan, me, b0, step);   // JR-T-057
             lightBlocked = !scan.HasRoom && scan.BlockerIndex == -1;
             return scan.HasRoom;
         }

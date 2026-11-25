@@ -1141,6 +1141,19 @@ namespace JunctionRules.Stage2
             m_HasEvents = true;
         }
 
+        /// <summary>
+        /// JR-T-057 (S2-26): as above, with the proved-blocked memory (JRStage2Bridge.ProvedBlockedTable, Core ProvedBlocked):
+        /// the box look-past remembers a vehicle it saw standing in the box or in its room past the exit.
+        /// </summary>
+        public void SetEvents(NativeArray<long> events, uint frame, NativeArray<long> proved)
+        {
+            SetEvents(events, frame);
+            m_EventFrame = frame;
+            if (!proved.IsCreated) return;
+            m_ProvedTable = proved;
+            m_HasProvedTable = true;
+        }
+
         /// <summary>0.4.9 (G15): vehicle 'other' was held before a box this or the last navigation updates because its way INTO a building is full.</summary>
         private unsafe bool EnteringHeld(Entity other)
         {
@@ -1556,7 +1569,7 @@ namespace JunctionRules.Stage2
                 // 0.4.10 (G19): a vehicle leaving into a box needs room free NOW past it, as road traffic does.
                 bool room = HasRoomPast(road, b1, false, length, t, joined, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                    frontToStart: (b1 - t) * length);   // JR-T-022 sight: from the join point (the vehicle waits at it) to the band end
+                    frontToStart: (b1 - t) * length, proved: true);   // JR-T-022 sight: from the join point (the vehicle waits at it) to the band end; JR-T-057 box entry
                 // review R1: a leaving vehicle held for a light asks it for green. Review 3 F4: recorded as binding (speed 0), not tied
                 // to the vehicle's final limit as the other three sites are: at worst one extra signal request (harmless).
                 if (!room) { NoteLightPetition(0f); return true; }

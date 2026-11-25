@@ -387,6 +387,10 @@ public class JRCarNavigationSystem : GameSystemBase
 		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
 		public NativeArray<long> m_JRSafetyEvents;
 
+		[NativeDisableParallelForRestriction]
+		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+		public NativeArray<long> m_JRProvedBlocked;   // JR-T-057
+
 		[ReadOnly]
 		public BufferLookup<ConnectedEdge> m_JRConnectedEdges;
 
@@ -1670,7 +1674,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			if (carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_BoxRule)
 			{
 				// 0.4.9 (JR-T-015): the event table for driving reads (G12 a driveway exit's standing Go; G15 entrants held for room)
-				carLaneSpeedIterator.m_JR.SetEvents(m_JRSafetyEvents, m_SimulationFrame);
+				carLaneSpeedIterator.m_JR.SetEvents(m_JRSafetyEvents, m_SimulationFrame, m_JRProvedBlocked);   // JR-T-057: + the proved-blocked memory
 			}
 			if (carLaneSpeedIterator.m_JR.m_ExitRule)
 			{
@@ -3365,6 +3369,7 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRTuning = JunctionRules.Stage2.JRStage2Bridge.AppliedTuning;   // JR-T-040
 		jobData.m_JRCounters = JunctionRules.Stage2.JRStage2Bridge.Counters;
 		jobData.m_JRSafetyEvents = JunctionRules.Stage2.JRStage2Bridge.SafetyEvents;
+		jobData.m_JRProvedBlocked = JunctionRules.Stage2.JRStage2Bridge.ProvedBlockedTable;   // JR-T-057
 		jobData.m_JRConnectedEdges = GetBufferLookup<ConnectedEdge>(isReadOnly: true);
 		jobData.m_JRTractorData = GetComponentLookup<CarTractorData>(isReadOnly: true);
 		jobData.m_JRTrailerData = GetComponentLookup<CarTrailerData>(isReadOnly: true);
