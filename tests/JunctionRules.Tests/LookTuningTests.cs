@@ -96,7 +96,9 @@ namespace JunctionRules.Tests
             // ---- retired refusals keep their ids (never renumbered)
             Check((byte)LookPastRefusal.SlowAhead == 1 && (byte)LookPastRefusal.FollowedStops == 10 && (byte)LookPastRefusal.ViewEndsAtLarge == 2 && (byte)LookPastRefusal.BeyondSight == 3
                 && (byte)LookPastRefusal.Building == 4 && (byte)LookPastRefusal.LargeQueuedAhead == 5 && (byte)LookPastRefusal.QueuePushedByZebra == 6
-                && (byte)LookPastRefusal.QueuePushedByBox == 7, "why-slowed: refusal ids unchanged (1, 2, 4, 5 retired, never reused; 10 = followed_vehicle_stops, JR-T-055)");
+                && (byte)LookPastRefusal.QueuePushedByBox == 7 && (byte)LookPastRefusal.QueuePushedByJunction == 8 && (byte)LookPastRefusal.HiddenPastCarryOn == 9
+                && (byte)LookPastRefusal.ProvedBlocked == 11,
+                "why-slowed: refusal ids unchanged (1, 2, 4, 5, 9 retired, never reused; 10 = followed_vehicle_stops, JR-T-055; 11 = box_proved_blocked, JR-T-057)");
             string zs = File.ReadAllText(Path.Combine(RepoRoot(), "JunctionRules", "Core", "ZebraSections.cs"));
             Check(!zs.Contains("LookPastRefusal.SlowAhead") && !zs.Contains("LookPastRefusal.ViewEndsAtLarge") && !zs.Contains("LookPastRefusal.Building") && !zs.Contains("LookPastRefusal.LargeQueuedAhead"),
                 "why-slowed: the scan never sets a retired refusal");
@@ -150,17 +152,22 @@ namespace JunctionRules.Tests
             // JR-T-054 (1.6.4): every mode without the JR-T-042 cap (1.6.3 numbers: the JR-T-054 digest)
             // JR-T-055 (1.6.5): + two attribution runs (large only): no brake lights read, and the 1.6.4 moving speed kept on top
             // JR-T-056 (1.6.6): + walking pace off (setting 0), the 1.6.5 one-update brake read, and 1.6.5 itself (both) per A3 choice
-            foreach (int run in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 })
+            // JR-T-057 (1.6.7): runs 0-6 with the proved-blocked memory; + the split "proved-blocked off (zebra F3 only)" per A3
+            // choice (the sims have no credit-mode zebra room, so that split is the 1.6.6 rule here); 1.6.5 runs without it
+            foreach (int run in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
             {
-                int mode = run == 1 || run == 8 ? 1 : run == 2 ? 2 : 0;
-                string name = run == 0 ? "1.6.6, large only (default)" : run == 1 ? "1.6.6, all vehicles block" : run == 2 ? "1.6.6, no vehicle blocks (split only)"
-                    : run == 3 ? "1.6.6 split: no brake lights read (moving above walking pace = carries on)" : run == 4 ? "1.6.6 split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)"
-                    : run == 5 ? "1.6.6 split: walking pace off (setting 0), two-update brake read" : run == 6 ? "1.6.6 split: one-update brake read (1.6.5), walking pace 5 km/h"
-                    : run == 7 ? "1.6.5 (walking pace off + one-update read), large only" : "1.6.5 (walking pace off + one-update read), all vehicles block";
+                int mode = run == 1 || run == 8 || run == 10 ? 1 : run == 2 ? 2 : 0;
+                string name = run == 0 ? "1.6.7, large only (default)" : run == 1 ? "1.6.7, all vehicles block" : run == 2 ? "1.6.7, no vehicle blocks (split only)"
+                    : run == 3 ? "1.6.7 split: no brake lights read (moving above walking pace = carries on)" : run == 4 ? "1.6.7 split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)"
+                    : run == 5 ? "1.6.7 split: walking pace off (setting 0), two-update brake read" : run == 6 ? "1.6.7 split: one-update brake read (1.6.5), walking pace 5 km/h"
+                    : run == 7 ? "1.6.5 (walking pace off + one-update read), large only" : run == 8 ? "1.6.5 (walking pace off + one-update read), all vehicles block"
+                    : run == 9 ? "1.6.7 split: proved-blocked off (zebra F3 only), large only" : "1.6.7 split: proved-blocked off (zebra F3 only), all vehicles block";
                 s_SimBlockers = mode;
                 s_SimStopSplit = run == 3 ? 1 : run == 4 ? 2 : 0;
-                s_SimWalk = run == 5 || run >= 7 ? 0f : StopPoint.DefaultWalkingPace;
-                s_SimOneUpdate = run >= 6;
+                s_SimWalk = run == 5 || run == 7 || run == 8 ? 0f : StopPoint.DefaultWalkingPace;
+                s_SimOneUpdate = run == 6 || run == 7 || run == 8;
+                s_SimProved = run <= 6;
+                s_SimProvedHeld = 0;
                 try
                 {
                     int viol = 0, nose = 0, resid = 0; bool drained = true;
@@ -181,12 +188,18 @@ namespace JunctionRules.Tests
                         }
                     VisibleStopTotals vs = VisibleStopRuns(false);
                     FbTally fb = FbReplay(FbLoad(), true);
-                    Console.WriteLine($"  JR-T-056 numbers, {name}: box set standing {viol}, nose {nose}, light-change residual {resid}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through};"
+                    Console.WriteLine($"  JR-T-057 numbers, {name}: box set standing {viol}, nose {nose}, light-change residual {resid}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through};"
                         + $" seen stop: set {vs.SetViolOn}, nose {vs.SetNoseOn}, scenes pauses {vs.PausesOn}, needless {vs.NeedOn}, stood {vs.StoodOn}, let in {vs.StoodLook} + {vs.StoodLookDead} dead;"
-                        + $" Fernbrook held / needless / stood {fb.Held} / {fb.Needless} / {fb.Misjudged}");
-                    Check(drained && vs.Drained, $"JR-T-056 numbers, {name}: everything drains (no deadlock)");
+                        + $" Fernbrook held / needless / stood {fb.Held} / {fb.Needless} / {fb.Misjudged}; proved-blocked holds {s_SimProvedHeld}");
+                    Check(drained && vs.Drained, $"JR-T-057 numbers, {name}: everything drains (no deadlock)");
+                    // JR-T-057: throughput of the default measured 32210 (1.6.6: 32503; look-past off: 31393): guarded ~1% below,
+                    // and never below look-past off (the stricter reading 'held until it leaves the box' measured 30473: rejected)
+                    if (run == 0) Check(through >= 31900, $"JR-T-057 numbers, {name}: throughput stays above look-past off ({through} >= 31900; 1.6.6: 32503; off: 31393)");
+                    // the split without the memory is 1.6.6 exactly (the sims have no credit-mode zebra room)
+                    if (run == 9) Check(viol == 44544 && nose == 5293 && pauses == 5441 && through == 32503 && vs.SetNoseOn == 5364 && s_SimProvedHeld == 0,
+                        $"JR-T-057 numbers, {name}: = 1.6.6 ({viol} / {nose} / {pauses} / {through} / {vs.SetNoseOn})");
                 }
-                finally { s_SimBlockers = 0; s_SimStopSplit = 0; s_SimWalk = StopPoint.DefaultWalkingPace; s_SimOneUpdate = false; }
+                finally { s_SimBlockers = 0; s_SimStopSplit = 0; s_SimWalk = StopPoint.DefaultWalkingPace; s_SimOneUpdate = false; s_SimProved = true; s_SimProvedHeld = 0; }
             }
         }
     }

@@ -12,6 +12,7 @@ namespace JunctionRules.Stage2
     {
         private static NativeArray<long> s_Counters;
         private static NativeArray<long> s_SafetyEvents;
+        private static NativeArray<long> s_ProvedBlocked;   // JR-T-057
         private static NativeArray<long> s_TraceRing;
         private static readonly ExitTraceReader s_TraceReader = new ExitTraceReader();
         private static readonly LineRateLimiter s_TraceLimiter = new LineRateLimiter(ExitTrace.MaxLinesPerSecond);
@@ -39,6 +40,8 @@ namespace JunctionRules.Stage2
         {
             if (!s_Counters.IsCreated) s_Counters = new NativeArray<long>(Stage2Counters.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             if (!s_SafetyEvents.IsCreated) s_SafetyEvents = new NativeArray<long>(SafetyEventSlots, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+            // JR-T-057: the proved-blocked memory (Core ProvedBlocked: 16384 records x 4 longs = 512 KiB, bounded)
+            if (!s_ProvedBlocked.IsCreated) s_ProvedBlocked = new NativeArray<long>(ProvedBlocked.Records * ProvedBlocked.Words, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             if (!s_TraceRing.IsCreated) s_TraceRing = new NativeArray<long>(ExitTrace.RingLength, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             AppliedMode = Stage2Handoff.Requested;
             AppliedTuning = TuningHandoff.Requested;   // JR-T-040
@@ -288,6 +291,12 @@ namespace JunctionRules.Stage2
         public static NativeArray<long> SafetyEvents => s_SafetyEvents;
 
         /// <summary>
+        /// JR-T-057: the box look-past's proved-blocked memory (Core ProvedBlocked; one record per deciding car and box, written
+        /// only by that car's own update: compare-exchange claims, single-writer payload).
+        /// </summary>
+        public static NativeArray<long> ProvedBlockedTable => s_ProvedBlocked;
+
+        /// <summary>
         /// Copies the running totals (main thread, never waits). A job of the current step may still be adding; a car-step
         /// that lands a moment late is counted in the next window, which is fine for a debug count.
         /// </summary>
@@ -306,6 +315,8 @@ namespace JunctionRules.Stage2
             s_Counters = default;
             if (s_SafetyEvents.IsCreated) s_SafetyEvents.Dispose();
             s_SafetyEvents = default;
+            if (s_ProvedBlocked.IsCreated) s_ProvedBlocked.Dispose();   // JR-T-057
+            s_ProvedBlocked = default;
             if (s_TraceRing.IsCreated) s_TraceRing.Dispose();
             s_TraceRing = default;
             if (s_EntranceRing.IsCreated) s_EntranceRing.Dispose();   // JR-T-014c (G9)

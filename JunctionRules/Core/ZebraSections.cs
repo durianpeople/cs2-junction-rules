@@ -567,6 +567,74 @@ namespace JunctionRules.Core
         /// <summary>JR-T-022c (tests / probe): further elements of a vehicle just read, taken as part of it (artic tractors).</summary>
         public int ElementsJoined;
 
+        // ---- JR-T-057 (1.6.7, owner ruling 26 Nov 2026): once a box has proved blocked, only real room counts (Core ProvedBlocked) ----
+        /// <summary>
+        /// JR-T-057: where the box starts (its entry line) in the scan's coordinates (negative: metres before the window start,
+        /// the box's far end). A vehicle queued ahead of the car is IN the box when its front is past it (position not known:
+        /// in the box, as <see cref="AddQueuedSeen"/> places it). <see cref="Begin"/>: -infinity (every queued vehicle in the box).
+        /// </summary>
+        public float BoxStart;
+        /// <summary>
+        /// JR-T-057 (review F3 of JR-T-056, main decided: one rule): a zebra room in credit mode (no <see cref="FreeNow"/>): a seen
+        /// vehicle at or below <see cref="WalkingPace"/> gets no braking-distance credit (<see cref="StopPoint.ZebraCredit"/>,
+        /// applied by the caller where it knows the speed). False = the 1.6.6 credit.
+        /// </summary>
+        public bool ZebraWalkingPace;
+        private bool m_HasProved;
+        private int m_ProvedIndex, m_ProvedVersion;
+        /// <summary>JR-T-057: what the caller does with its memory after the scan (<see cref="ProvedBlocked.Keep"/> / Set / Clear).</summary>
+        public byte ProvedOutcome;
+        /// <summary>JR-T-057: with <see cref="ProvedOutcome"/> Set: the vehicle to remember (the nearest seen standing in the box / room, or the proved one again).</summary>
+        public int EvidenceIndex, EvidenceVersion;
+        /// <summary>JR-T-057 (probe / tests): the proved vehicle held the car where the 1.6.6 look-past would have let it in.</summary>
+        public bool ProvedHeld;
+        /// <summary>
+        /// JR-T-057 offline split only (never set by the job): the stricter reading "a proved vehicle still in the box holds the
+        /// car until it has left the box and the room" (it stands where it is). False (the rule): it goes first and takes its
+        /// length past the exit, and from it on only the room free now counts (<see cref="ProvedFreeNow"/>).
+        /// </summary>
+        public bool ProvedHoldsInBox;
+        private bool m_ProvedFreeNow;
+        /// <summary>JR-T-057: the proved vehicle was read still in the box: the rest of the scan counts only room free now.</summary>
+        public readonly bool ProvedFreeNow => m_ProvedFreeNow;
+
+        /// <summary>
+        /// JR-T-057: the car remembers this vehicle as proved blocked for this box (seen standing in it or in its room past the
+        /// exit on an earlier update; Core <see cref="ProvedBlocked"/>). Call after <see cref="Begin"/>, before the vehicles.
+        /// Unnamed (0 / 0) = none.
+        /// </summary>
+        public void SetProved(int index, int version)
+        {
+            if (index == 0 && version == 0) return;
+            m_HasProved = true; m_ProvedIndex = index; m_ProvedVersion = version;
+        }
+
+        /// <summary>JR-T-057: a vehicle is remembered as proved blocked for this scan.</summary>
+        public readonly bool HasProved => m_HasProved;
+
+        /// <summary>JR-T-057: the vehicle named is the proved one.</summary>
+        private readonly bool IsProved(int index, int version) => m_HasProved && SameVehicle(index, version, m_ProvedIndex, m_ProvedVersion);
+
+        /// <summary>
+        /// JR-T-057: evidence: a named vehicle seen standing in the box or in the room (or the proved one still there). The
+        /// nearest in path order is kept (it ends the room first; a further one can only be clear when it is).
+        /// </summary>
+        private void NoteEvidence(int index, int version)
+        {
+            if ((index == 0 && version == 0) || ProvedOutcome == ProvedBlocked.Set) return;
+            ProvedOutcome = ProvedBlocked.Set; EvidenceIndex = index; EvidenceVersion = version;
+        }
+
+        /// <summary>JR-T-057: the proved vehicle was read clear of the box and the room (forgotten unless new evidence is seen).</summary>
+        private void NoteClear()
+        {
+            if (ProvedOutcome == ProvedBlocked.Keep) ProvedOutcome = ProvedBlocked.Clear;
+        }
+
+        /// <summary>JR-T-057: a queued vehicle (rear in the scan's coordinates, NaN = not known) is in the box.</summary>
+        private readonly bool QueuedInBox(float rear, float length)
+            => float.IsNaN(rear) || rear + (length > 0f ? length : 0f) > BoxStart + WholePathRule.SpotEpsilon;
+
         // ---- JR-T-040 / JR-T-045: the driver's eye and what blocks the view = the Core sight module (SightView) ----
         /// <summary>JR-T-040 / JR-T-045: most footprints kept per scan (nearest the eye first, Core SightView).</summary>
         public const int MaxBlockers = SightView.MaxBlockers;
@@ -815,6 +883,7 @@ namespace JunctionRules.Core
             r.SightLeft = float.MaxValue;
             r.Sight = SightView.Begin(LookPastSightMetres, false);   // JR-T-045: the sight module (radius A1, A3 set by the caller)
             r.WalkingPace = StopPoint.DefaultWalkingPace;          // JR-T-056: the default; the job sets the setting's value
+            r.BoxStart = float.NegativeInfinity;                   // JR-T-057: queued vehicles are in the box unless the caller says where it starts
             return r;
         }
 
@@ -979,6 +1048,34 @@ namespace JunctionRules.Core
                 if (packed < pred) pred = packed; else push = 0;
             }
             if (!carriesOn && stands) now = pred;   // standing: its packed room is the room now (as 1.6.4)
+            // JR-T-057 (owner ruling 26 Nov 2026): evidence = a seen vehicle standing in the box or in the room the car needs past
+            // the exit (its room free now, rear - the vehicles before it, is short of Needed). While the proved vehicle is still
+            // there the car counts only the room free NOW past the exit (G19): the proved vehicle past the exit counts where it is
+            // (no carry-on / stop-point credit; the vehicles read before it, packed behind it, get none through it); with the
+            // proved vehicle still in the box (m_ProvedFreeNow) every vehicle read past the exit counts where it is. Clear of the
+            // box and the room: 1.6.6 again.
+            bool provedHold = false;
+            if (!fixedObstacle)
+            {
+                bool inRoom = !(rear - m_Occupied >= Needed);
+                bool named = index != 0 || version != 0;
+                bool proved = named && IsProved(index, version);
+                if (proved && !inRoom) NoteClear();
+                else if (proved) NoteEvidence(index, version);
+                else if (named && stands && inRoom) NoteEvidence(index, version);
+                if (inRoom && (proved || m_ProvedFreeNow))
+                {
+                    float held = rear - m_Occupied;
+                    if (m_ZoneS.Count > 0)
+                    {
+                        float packedNow = PackedRoom(rear, out _);
+                        if (packedNow < held) held = packedNow;
+                    }
+                    provedHold = pred >= Needed;   // 1.6.6 would have let the car in
+                    if (held < pred) pred = held;
+                    if (held < now) now = held;
+                }
+            }
             if (now < m_MinRoom) { m_MinRoom = now; m_MinIndex = index; m_MinVersion = version; }
             if (pred < m_MinPred) { m_MinPred = pred; m_MinPredIndex = index; m_MinPredVersion = version; m_MinPredQueued = false; }
             if (!(pred >= Needed))
@@ -986,7 +1083,8 @@ namespace JunctionRules.Core
                 Blocked = true; BlockerIndex = index; BlockerVersion = version;
                 if (now + c >= Needed) HeldForMovingQueue = true;
                 // JR-T-029 (why slowed): held only because the packed queue skipped a no-stop zone: say which kind
-                if (push != 0 && atFree >= Needed) Refusal = (byte)((byte)LookPastRefusal.QueuePushedByZebra + push - 1);
+                if (provedHold) { Refusal = (byte)LookPastRefusal.ProvedBlocked; ProvedHeld = true; }
+                else if (push != 0 && atFree >= Needed) Refusal = (byte)((byte)LookPastRefusal.QueuePushedByZebra + push - 1);
             }
             // JR-T-027: behind a vehicle that carries on (or stops further on), X counts on it moving clear of X's room;
             // JR-T-029 / JR-T-040 (rulings 2 / 3): the road up to its predicted front need not be seen.
@@ -1029,6 +1127,34 @@ namespace JunctionRules.Core
             {
                 if (Blocks(large)) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
+                // JR-T-057: a followed vehicle standing in the box is evidence; the proved one, still in the box, stands where it is
+                // now (held until it has left the box and the room, read then past the box)
+                bool provedHold = false;
+                if (index != 0 || version != 0)
+                {
+                    bool inBox = QueuedInBox(rear, length);
+                    if (IsProved(index, version))
+                    {
+                        if (inBox && !ProvedHoldsInBox)
+                        {
+                            // only the room free now past the exit counts from here on (G19: it goes first and takes its
+                            // length; the vehicles past the exit count where they are)
+                            NoteEvidence(index, version);
+                            m_ProvedFreeNow = true;
+                        }
+                        else if (inBox)
+                        {
+                            NoteEvidence(index, version);
+                            float at0 = float.IsNaN(rear) ? 0f : rear + (stop > 0f && stop < StopPoint.CarriesOn ? stop : 0f);
+                            float pred0 = at0 - m_Occupied;
+                            if (m_ZoneS.Count > 0 && at0 > 0f) { float pk = PackedRoom(at0, out _); if (pk < pred0) pred0 = pk; }
+                            provedHold = !(stop < StopPoint.CarriesOn) || pred0 >= Needed;   // 1.6.6 would have let the car in
+                            stop = 0f;
+                        }
+                        else NoteClear();
+                    }
+                    else if (inBox && !(stop > 0f)) NoteEvidence(index, version);
+                }
                 if (stop < StopPoint.CarriesOn)
                 {
                     // its rear where it stands; position not known: it stands in the box (at most at the window start)
@@ -1043,7 +1169,8 @@ namespace JunctionRules.Core
                     if (!(pred >= Needed))
                     {
                         Blocked = true; BlockerIndex = index; BlockerVersion = version;
-                        Refusal = (byte)LookPastRefusal.FollowedStops;
+                        Refusal = provedHold ? (byte)LookPastRefusal.ProvedBlocked : (byte)LookPastRefusal.FollowedStops;
+                        if (provedHold) ProvedHeld = true;
                         return;
                     }
                 }
@@ -1128,6 +1255,18 @@ namespace JunctionRules.Core
             Blocked = true;
             BlockerIndex = index;
             BlockerVersion = version;
+        }
+
+        /// <summary>
+        /// 0.4.10 (owner, chains of boxes) with JR-T-057: a vehicle queued ahead STANDING (under 0.5 m/s) in a box room test:
+        /// no room now, naming it (<see cref="BlockBy"/>). With the look-past on and the vehicle in the box (<see cref="BoxStart"/>;
+        /// <paramref name="rear"/> NaN = not known: in the box) it is also evidence (Core <see cref="ProvedBlocked"/>).
+        /// </summary>
+        public void BlockByQueued(int index, int version, float rear, float length)
+        {
+            if (Blocked) return;
+            if (LookPastOn && QueuedInBox(rear, length)) NoteEvidence(index, version);
+            BlockBy(index, version);
         }
 
         /// <summary>

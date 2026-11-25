@@ -52,6 +52,13 @@ namespace JunctionRules.Core
             => !(speed > StandingSpeed) || !(speed > walkingPace);
 
         /// <summary>
+        /// JR-T-057 (1.6.7, review F3 of JR-T-056, main decided: one rule): a seen vehicle's braking-distance credit in a zebra
+        /// room in credit mode (look-past off): none when it stands (<see cref="Stands"/>: at or below the walking pace), else
+        /// <paramref name="credit"/> unchanged.
+        /// </summary>
+        public static float ZebraCredit(float speed, float credit, float walkingPace) => Stands(speed, walkingPace) ? 0f : credit;
+
+        /// <summary>
         /// The game's brake lights (CarMoveSystem: TransformFlags.Braking): the new speed is at or below
         /// old * (1 - step / (1 + old)) + 0.1 * step (speeds as magnitudes, m/s). A standing vehicle shows them too.
         /// </summary>

@@ -100,7 +100,7 @@ namespace JunctionRules.Stage2
             if (!(hold < currentMax)) return float.MaxValue;
             // the zebra rule's own room scan (moving credit, as at the spot): the car is already inside and must not wait longer than that
             if (HasRoomPast(lane, math.min(layout.SectionEnd(c), 1f), inverse, length, -1f, Entity.Null, self, safeTimeStep, ref carLanes, ref laneObjects,
-                    ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes))
+                    ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, zebraRoom: true))
             {
                 return float.MaxValue;
             }

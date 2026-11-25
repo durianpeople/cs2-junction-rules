@@ -70,7 +70,8 @@ namespace JunctionRules.Tests
             // JR-T-055 (1.6.5, stop point; not-braking slow vehicles carry on): measured 5078 (1.6.4: 1135): WORSE; guarded ~3% above
             // JR-T-056 (1.6.6, walking pace + two-update brake read): measured 5364: WORSE than 1.6.5 (the two-update read; the
             // walking pace alone: 2438); guarded ~3% above
-            Check(t.SetNoseOn <= 5530, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.6 level ({t.SetNoseOn} <= 5530; 1.6.5: 5078; 1.6.4: 1135; 1.6.0: 3491; 1.6.0-cap 50; 1.5.0: 3)");
+            // JR-T-057 (1.6.7, proved blocked: only the room free now): measured 545 (1.6.6: 5364): far fewer; guarded ~3% above
+            Check(t.SetNoseOn <= 565, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.7 level ({t.SetNoseOn} <= 565; 1.6.6: 5364; 1.6.5: 5078; 1.6.4: 1135; 1.6.0: 3491; 1.6.0-cap 50; 1.5.0: 3)");
             Check(t.NeedOn < t.NeedOff && t.PausesOn < t.PausesOff, $"seen stop: fewer needless pauses ({t.NeedOff} -> {t.NeedOn}) and pauses ({t.PausesOff} -> {t.PausesOn})");
             // measured 1.2.0 levels (1.1.0 on the same runs: scenario set 0, scenes let in 8 + 0), guarded against growth
             // JR-T-028 (LookPastMinSpeed 5 m/s, was 3: 579 / 282 / 335, pauses 12233, needless 1790): measured 57 / 247 / 288,
@@ -87,8 +88,11 @@ namespace JunctionRules.Tests
             // JR-T-055 (1.6.5): measured 45451 / 8074 / 585 (1.6.4: 11956 / 5562 / 328), pauses 6189 (9916), needless 339 (1183):
             // WORSE standing, far fewer pauses. Guarded ~3% above the measure.
             // JR-T-056 (1.6.6): measured 41508 / 8540 / 450, pauses 6666, needless 445: set better, scenes WORSE than 1.6.5. Guarded ~3% above.
-            Check(t.SetViolOn <= 42800 && t.StoodLook <= 8800 && t.StoodLookDead <= 465,
-                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.6 level (set {t.SetViolOn} <= 42800, scenes {t.StoodLook} <= 8800, dead {t.StoodLookDead} <= 465; 1.6.5: 45451 / 8074 / 585; 1.6.4: 11956 / 5562 / 328; 1.6.0: 19167 / 6203 / 555; 1.6.0-cap 320 / 240 / 360; 1.5.0: 211 / 261 / 309)");
+            // JR-T-057 (1.6.7): measured 9392 / 5940 / 318, pauses 10314 (6666), needless 916 (445): far less standing, MORE
+            // pauses and needless pauses. Guarded ~3% above.
+            Check(t.SetViolOn <= 9700 && t.StoodLook <= 6150 && t.StoodLookDead <= 330,
+                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.7 level (set {t.SetViolOn} <= 9700, scenes {t.StoodLook} <= 6150, dead {t.StoodLookDead} <= 330; 1.6.6: 41508 / 8540 / 450; 1.6.5: 45451 / 8074 / 585; 1.6.4: 11956 / 5562 / 328; 1.6.0: 19167 / 6203 / 555; 1.6.0-cap 320 / 240 / 360; 1.5.0: 211 / 261 / 309)");
+            // JR-T-057 (1.6.7): pauses 10314, needless 916 sit under this 1.6.0-cap ceiling (kept).
             Check(t.PausesOn <= 13850 && t.NeedOn <= 1960, $"seen stop: pauses and needless pauses stay at the measured 1.6.0-cap level ({t.PausesOn} <= 13850, {t.NeedOn} <= 1960; 1.6.0 guard 13050)");
             // JR-T-055 (1.6.5): the clearly moving speed (JR-T-028, 5 m/s) is gone: a decelerating queue tail counts at its stop point
 

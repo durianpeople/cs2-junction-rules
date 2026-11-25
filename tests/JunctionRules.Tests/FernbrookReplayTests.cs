@@ -93,7 +93,13 @@ namespace JunctionRules.Tests
         private static bool FbBlocks(in FbVehicle v) => (s_SimBlockers == 1 && !s_SimViewerLarge) || (s_SimBlockers != 2 && v.Large);
 
         /// <summary>The job's box room test for car <paramref name="x"/> in this poll (look-past on / off).</summary>
-        private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan)
+        private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan) => FbRoom(f, x, lookPast, out scan, null);
+
+        /// <summary>
+        /// JR-T-057: as above with the deciding cars' proved-blocked memory (<paramref name="mem"/>: car -> remembered vehicle and
+        /// the poll frame it was last set; null = no memory). Box = the node from its line (FbBoxLine) to the exit (FbExit).
+        /// </summary>
+        private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan, Dictionary<int, (int id, int frame)> mem)
         {
             scan = RoomScan.Begin(x.Length, RoomScan.DefaultMargin);
             scan.WalkingPace = s_SimWalk;   // JR-T-056
@@ -101,6 +107,13 @@ namespace JunctionRules.Tests
             scan.FreeNow = true;
             scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = x.S + RoomScan.LookPastSightMetres - FbExit;   // straight road: the radius from the driver's point
+            bool useMem = mem != null && s_SimProved && scan.LookPastOn;
+            if (useMem)
+            {
+                scan.BoxStart = FbBoxLine - FbExit;
+                if (mem.TryGetValue(x.Id, out var m) && m.id != 0 && (f.Frame - m.frame) * FbFrameSeconds <= ProvedBlocked.ExpirySeconds && f.Vs.Exists(v => v.Id == m.id))
+                    scan.SetProved(m.id, 1);
+            }
             var ahead = new List<FbVehicle>();
             foreach (FbVehicle v in f.Vs) if (v.Id != x.Id && v.S > x.S) ahead.Add(v);
             ahead.Sort((a, b) => a.S.CompareTo(b.S));
@@ -112,7 +125,7 @@ namespace JunctionRules.Tests
                 if (v.S + 0.5f * v.Length < FbExit)
                 {
                     // AheadFirst / in the box: a standing one blocks (named); a moving one takes exit room first
-                    if (v.Speed < 0.5f) scan.BlockBy(v.Id, 1);
+                    if (v.Speed < 0.5f) scan.BlockByQueued(v.Id, 1, v.S - 0.5f * v.Length - FbExit, v.Length);   // JR-T-057: in the box = evidence
                     else scan.AddQueuedSeen(v.Length, v.S - 0.5f * v.Length - FbExit, FbStopTravel(v), v.Id, 1, FbBlocks(v), default);   // JR-T-055
                 }
                 else past.Add(v);
@@ -123,6 +136,12 @@ namespace JunctionRules.Tests
                 scan.AddSeen(v.S - 0.5f * v.Length - FbExit, v.Length, credit, v.Id, 1, FbStopTravel(v), FbBlocks(v), default);   // JR-T-055
             }
             scan.FinishLookPast();
+            if (useMem)
+            {
+                if (scan.ProvedOutcome == ProvedBlocked.Set) mem[x.Id] = (scan.EvidenceIndex, f.Frame);
+                else if (scan.ProvedOutcome == ProvedBlocked.Clear) mem.Remove(x.Id);
+                if (scan.ProvedHeld) s_SimProvedHeld++;
+            }
             return scan.HasRoom;
         }
 
@@ -206,6 +225,7 @@ namespace JunctionRules.Tests
             var lastCanStop = new Dictionary<int, (int frame, bool room)>();
             var seenBefore = new HashSet<int>();
             var crossed = new HashSet<int>();
+            var mem = new Dictionary<int, (int id, int frame)>();   // JR-T-057: each car's proved-blocked memory
             for (int i = 0; i < frames.Count; i++)
             {
                 foreach (FbVehicle x in frames[i].Vs)
@@ -220,7 +240,7 @@ namespace JunctionRules.Tests
                     float bd = FbBrakingDistance(x.Speed);
                     bool canStop = bd <= d;
                     if (!canStop || bd + x.Speed * FbPollSeconds < d) continue;
-                    bool room = FbRoom(frames[i], x, lookPast, out RoomScan sc);
+                    bool room = FbRoom(frames[i], x, lookPast, out RoomScan sc, mem);
                     if (s_FbDebug == x.Id)
                         Console.WriteLine($"      dbg {(lookPast ? "on " : "off")} poll {frames[i].Frame} s {x.S:0.0} v {x.Speed:0.0} d {d:0.0} room {room} blocker {sc.BlockerIndex} refusal {sc.Refusal} minNow {sc.MinRoomNow:0.0} needed {sc.Needed:0.0} red {FbRed(frames)[i]}");
                     lastCanStop[x.Id] = (i, room);
@@ -267,6 +287,7 @@ namespace JunctionRules.Tests
             // two-update read carries it on). 878880 is still held (followed_vehicle_stops): 878085 slowed 5.9 -> 1.0 m/s, braking
             // shown over two updates and then at 3.6 km/h (at or below the walking pace; the walking-pace-off split holds it too),
             // and then drove on. Guarded at the measure.
+            // JR-T-057 (1.6.7, proved blocked): measured 1 / 1 / 0, unchanged (the same hold). Guarded at the measure.
             Check(on.Needless <= 1 && on.Held <= 1 && on.Misjudged == 0,
                 $"JR-T-029 Fernbrook replay: needless holds 7 (1.2.0) -> {on.Needless}, held 9 -> {on.Held}, no car let go that would stand in the box ({on.Misjudged})");
             Check(!on.HeldIds.Contains(878675) && !on.HeldIds.Contains(878522) && !on.HeldIds.Contains(878444),
