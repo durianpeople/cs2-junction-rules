@@ -254,6 +254,14 @@ PROBE-STAGE3-PAINT.md section 10.
   a seen slower one within the sight counts where it stands (packing); hidden or beyond sight = not read = free. A vehicle
   queued ahead (before / inside the box) slower than the moving speed that hides the road (A3) holds the car at read time
   (`slow_vehicle_ahead`); one that hides nothing refuses the look-past only (`FinishLookPast`). Refusal 9 retired.
+  JR-T-055 (1.6.5, owner ruling 25 Nov 2026): no speed threshold. A seen vehicle counts at its predicted stop point
+  (Core `StopPoint.Travel`): standing (<= 0.01 m/s) where it is; brake lights on (the game's CarMoveSystem formula over
+  its last two TransformFrame speeds, read through the copy's `m_JRFrames`) at v^2 / (2 min(b_obs, CarData.m_Braking));
+  otherwise it carries on and packs behind a seen standing queue / red light. Same for queued vehicles the car follows
+  (`AddQueuedSeen`, refusal `followed_vehicle_stops` 10; 1 retired). A2 slider removed. Sight addendum: a large viewer
+  (A3's large class) is blocked only by large vehicles for every caller (`SightView.SetViewer`). Offline harnesses carry
+  a speed history (`PrevSpeed`) and prefab braking rates; `s_SimStopSplit` splits the effect (1 = no brake lights,
+  2 = 1.6.4 moving speed kept). Standing in a box rises (slow, not braking queues now carry on); pauses fall.
   JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
   look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
   rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns

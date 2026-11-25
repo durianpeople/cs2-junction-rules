@@ -3,7 +3,7 @@
 A Cities: Skylines II mod that makes traffic behave more like real (UK-style) traffic at junctions, crossings and
 building driveways, and adds painted **yellow box junctions** that drivers actually obey.
 
-Status: 1.6.4, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
+Status: 1.6.5, on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows), tested on a left-hand-traffic city. Expect rough edges.
 
 **Getting started:** Options → Junction Rules → set **Car driving** to **Junction Rules** (it starts on the game's own
 driving, so nothing changes until you switch); for the whole-junction gap rule also set **Junction gap rule** to
@@ -28,7 +28,7 @@ approaching.
 entering a building) or looks past a yellow box, an approaching vehicle counts only if the driver can see it: within
 the driver's sight distance (100 m by default) of the front of its vehicle, on a straight line to the other vehicle's
 front or rear that passes no building and no vehicle that blocks the view (lorries, buses and articulated vehicles by
-default, wherever they drive). A vehicle on the conflict or within 10 m of it always counts, seen or not.
+default, wherever they drive; a large vehicle's driver sits high and is blocked only by other large vehicles). A vehicle on the conflict or within 10 m of it always counts, seen or not.
 A building hides only its plot made smaller by the building shadow inset (2 m by default) on every side, so front
 gardens and forecourts near the road are seen across; a plot no wider or deeper than twice the inset hides nothing.
 
@@ -88,11 +88,11 @@ A yellow box marks an area drivers must not stop in.
 - No parking inside a box.
 
 **How drivers obey them.**
-- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to keep going and to stop only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 100 m by default; nothing slow in sight means it goes). A vehicle moving at the clearly moving speed or faster is expected to keep going whether or not the road past it is in view (road the driver cannot see counts as free); a slower vehicle the car follows through the box that hides the road past it counts as standing where it is. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
-  A queue creeping slower than the clearly moving speed (18 km/h by default) counts as standing. Lorries, buses and
-  articulated vehicles are judged like cars.
+- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to stop where it actually will: a standing vehicle where it stands; a vehicle visibly braking (brake lights on) after its own stopping distance, from how fast it is slowing (never faster than that vehicle can brake: buses and lorries brake less hard than cars); any other vehicle keeps going and stops only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 100 m by default; nothing stopped in sight means it goes). A vehicle that keeps going does so whether or not the road past it is in view (road the driver cannot see counts as free); a vehicle the car follows through the box that stands or brakes to a stop where the car would have no room keeps the car at the line. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
+  There is no speed threshold: a queue creeping on without braking keeps going. Lorries, buses and articulated vehicles
+  are judged like cars.
 - The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (large vehicles only
-  by default, or every vehicle) hide what lies behind them, and a hidden vehicle is not counted at all. A red light ahead
+  by default, or every vehicle; for the driver of a large vehicle only other large vehicles) hide what lies behind them, and a hidden vehicle is not counted at all. A red light ahead
   is always seen. The room the car relies on past the box does not itself need to be in view.
 - If it can't clear the box, it stops with its front bumper at the line, not in the box.
 - Once its exit has room it drives in as at any junction: up to just before its first crossing with live traffic
@@ -127,10 +127,10 @@ Options → Junction Rules. The main groups:
 - **Car driving:** the game's own or Junction Rules; the junction gap rule; turning across oncoming traffic; crossing
   and zebra rules; building exits give way; people give way at unmarked crossings; people keep building accesses
   clear (default on); the driver's sight distance (default 100 m), the building shadow inset (default 2 m) and what
-  blocks the view (large vehicles only, or all vehicles), used when giving way and at boxes.
+  blocks the view (large vehicles only, or all vehicles; a large vehicle's driver is blocked only by large vehicles),
+  used when giving way and at boxes.
 - **Yellow boxes:** the tool shortcut; cars obey yellow boxes; the turning-across exception; no parking in boxes;
-  hiding markings under boxes; the gap to road markings; look past the car in front at a box, with its clearly moving
-  speed (default 18 km/h).
+  hiding markings under boxes; the gap to road markings; look past the car in front at a box.
 - **Give-way look-ahead time** (Car driving, default 2 s, the game's own): how far ahead a car pictures the other cars
   when it judges a gap under the Whole junction rule and when a vehicle leaving a building gives way.
 - **Developer options** (hidden; shown only when the game is started with the `-developerMode` launch option): timing
