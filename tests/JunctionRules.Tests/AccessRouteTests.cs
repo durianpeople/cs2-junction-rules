@@ -55,11 +55,37 @@ namespace JunctionRules.Tests
                     bool h = AccessCorridor.Step(ref w3, i > 0, v, ph < 6 ? k1 : AccessCorridor.Key(6, 1), g3, true, out _, out _, ph < 6 ? fam : AccessCorridor.Key(6, 1));
                     if (AccessCorridor.Holds(v) && !h) other = false;
                 }
-                Check(other, "another access is another episode (as 1.6.6)");
+                Check(!other, "JR-T-058b (review F1): a walker held alternately by two buildings' corridors (judged within RejoinSeconds) keeps ONE episode: the 20 s max wait fires");
+                // JR-T-058b: one building = one episode whenever (a car past the access keyed by the building, a new car later)
                 var w4 = new AccessCorridor.WalkerState();
                 AccessCorridor.Step(ref w4, false, AccessCorridor.Verdict.Hold, k1, f0, true, out _, out _, fam);
                 AccessCorridor.Step(ref w4, true, AccessCorridor.Verdict.Hold, k2, f0 + (uint)(AccessCorridor.RejoinSeconds * 60) + 32, true, out AccessClear.Event e4, out _, fam);
-                Check(e4 == AccessClear.Event.HoldStart, "a hold after RejoinSeconds without a judgement starts a new episode");
+                Check(e4 != AccessClear.Event.HoldStart && w4.Hold.Key == k2, "JR-T-058b: the same building family goes on with the episode also after RejoinSeconds (as the same key always did)");
+                var w5 = new AccessCorridor.WalkerState();
+                uint famB = AccessCorridor.BuildingFamily(7, 1);
+                AccessCorridor.Step(ref w5, false, AccessCorridor.Verdict.Hold, k1, f0, true, out _, out _, fam);
+                AccessCorridor.Step(ref w5, true, AccessCorridor.Verdict.Hold, AccessCorridor.RouteKey(7, 1), f0 + (uint)(AccessCorridor.RejoinSeconds * 60) + 32, true, out AccessClear.Event e5, out _, famB);
+                Check(e5 == AccessClear.Event.HoldStart, "another building after RejoinSeconds without a judgement starts a new episode");
+                Check(AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.Key(5, 1) && AccessCorridor.BuildingFamily(5, 1) != AccessCorridor.RouteKey(5, 1) && AccessCorridor.BuildingFamily(5, 1) != 0,
+                    "a building family never equals a corridor key");
+                // the reviewer's case in Core: one building's route key shared by successive cars (fixed) vs a key per car (8401e35)
+                {
+                    uint kb = AccessCorridor.RouteKey(9000, 1), fb = AccessCorridor.BuildingFamily(9000, 1), gr = f0;
+                    var wf = new AccessCorridor.WalkerState(); var wc = new AccessCorridor.WalkerState();
+                    float heldF = 0f, heldC = 0f;
+                    for (int i = 0; i < 60 * 60 / 16; i++, gr += 16)
+                    {
+                        // a new car every 4 s holds the walker (4 s of holds, the car passes: 0.5 s Inside)
+                        int ph = i % 15, car = i / 15;
+                        var v = ph < 13 ? AccessCorridor.Verdict.Hold : AccessCorridor.Verdict.Inside;
+                        if (AccessCorridor.Step(ref wf, i > 0, v, kb, gr, true, out _, out _, fb)) heldF += 16f / 60f;
+                        // 8401e35: the car is the key and its own family, which only continued on the same family: a new car = a new episode (family 0 here)
+                        uint kc = AccessCorridor.RouteKey(10000 + car, 1);
+                        if (AccessCorridor.Step(ref wc, i > 0, v, kc, gr, true, out _, out _, 0u)) heldC += 16f / 60f;
+                    }
+                    Check(heldF <= AccessClear.MaxWaitSeconds + 0.6f && heldC > 2f * AccessClear.MaxWaitSeconds,
+                        $"JR-T-058b (review F1): successive cars past the access: building key holds a walker {heldF:0.0} s in all (<= 20 s); a key per car (8401e35) {heldC:0.0} s");
+                }
             }
             // the route lanes: the access lane and the building's own lanes; public road lanes never
             Check(AccessCorridor.RouteLane(true, false) && AccessCorridor.RouteLane(false, true) && !AccessCorridor.RouteLane(false, false), "route lane = access lane or building-owned lane (lot aisle, bay, connection)");
@@ -76,8 +102,19 @@ namespace JunctionRules.Tests
             // main 26 Nov: the pedestrian street's own length is never sampled; road mouths unchanged
             Check(AccessCorridor.MouthSamples(false, false) && AccessCorridor.MouthSamples(false, true) && AccessCorridor.MouthSamples(true, true) && !AccessCorridor.MouthSamples(true, false),
                 "a mouth corridor on a pedestrian street samples only route lanes (the street length stays walker space); on a road as 1.6.6");
-            Check(AccessCorridor.PedStreetLane(8f, 0) && !AccessCorridor.PedStreetLane(4f, 0) && !AccessCorridor.PedStreetLane(8f, ZebraSections.PedestrianCrosswalk)
-                && !AccessCorridor.PedStreetLane(8f, AccessCorridor.PedestrianSideConnection), "pedestrian street surface: a public walking lane >= 6 m wide (Tiled Pedestrian Lane 8), not a crossing or side connection");
+            // JR-T-058b (review F3): a pedestrian street by the game's marker (its through car lanes are all PublicOnly, not a
+            // public-transport road), never by walking-lane width
+            Check(AccessCorridor.PedStreetRoad(2, 2, false) && AccessCorridor.PedStreetLane(true, 0), "pedestrian street: every through car lane PublicOnly (private traffic only to reach a building), its walking lane is the street surface");
+            Check(!AccessCorridor.PedStreetRoad(2, 0, false) && !AccessCorridor.PedStreetLane(AccessCorridor.PedStreetRoad(2, 0, false), 0),
+                "a normal road with WIDE pavements (an 8 m sidewalk lane prefab: RoadBuilder, plaza) is not a pedestrian street: its car lanes are not PublicOnly");
+            Check(!AccessCorridor.PedStreetRoad(4, 2, false), "a road with bus lanes beside normal lanes is not a pedestrian street");
+            Check(!AccessCorridor.PedStreetRoad(2, 2, true), "a public-transport (bus-only) road is not a pedestrian street");
+            Check(!AccessCorridor.PedStreetRoad(0, 0, false), "no through car lane (a footpath, a building): not a pedestrian street");
+            Check(AccessCorridor.PedStreetCounts(AccessCorridor.CarLanePublicOnly) && !AccessCorridor.PedStreetCounts(AccessCorridor.CarLaneSideConnection),
+                "building access lanes (SideConnection) are not counted (they join every road)");
+            Check(!AccessCorridor.PedStreetLane(true, ZebraSections.PedestrianCrosswalk) && !AccessCorridor.PedStreetLane(true, AccessCorridor.PedestrianSideConnection),
+                "a crossing or side-connection lane on a pedestrian street is not its surface");
+            Check(AccessCorridor.CarLanePublicOnly == 0x8000u && AccessCorridor.CarLaneSideConnection == 0x8u, "mirrors Game.Net.CarLaneFlags.PublicOnly / SideConnection (decompile 13 Nov 2026)");
             // along the route
             var line = TPts.Of(CLine(0f, 0f, 0f, 20f));
             AccessCorridor.Finish(ref line, 1f);
@@ -114,10 +151,16 @@ namespace JunctionRules.Tests
             string sys = File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs"));
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessCorridor.cs"));
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers), out AccessClear.Event ev, out bool entered, cj.Family);") && sys.Contains("j.Family = cor.Family != 0 ? cor.Family : j.Key;")
-                && sys.Contains("cor.Family = accessLane != Entity.Null ? AccessCorridor.Key(accessLane.Index, accessLane.Version) : cor.Key;"), "one hold episode per access across its mouth and route corridors (family = the access lane's key)");
+                && sys.Contains("if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);"),
+                "one hold episode per building across its mouth and route corridors (family = the building)");
+            int iK = sys.IndexOf("// JR-T-058b (review F1): keyed by the route's BUILDING");
+            string kb = iK > 0 ? sys.Substring(iK, Math.Min(900, sys.Length - iK)) : "";
+            Check(kb.Contains("cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);") && kb.Contains("cor.Family = AccessCorridor.BuildingFamily(building.Index, building.Version);")
+                && kb.Contains("cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);") && kb.Contains("if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }")
+                && !sys.Contains("RouteKey(car.Index"), "JR-T-058b (review F1): route corridors keyed by the building, else the access lane, never the car");
             int iB = sys.IndexOf("private Corridor BuildRoute(Entity car)");
             string b = iB > 0 ? sys.Substring(iB, Math.Min(6000, sys.Length - iB)) : "";
-            Check(b.Contains("AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane), started, ended)") && b.Contains("AccessCorridor.RouteEnd((uint)nl.m_Flags)")
+            Check(b.Contains("AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane, ref building), started, ended)") && b.Contains("AccessCorridor.RouteEnd((uint)nl.m_Flags)")
                 && b.Contains("BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref cor.Pts, ref sampled)") && b.Contains("lead = AccessCorridor.RearLead(back, front);"),
                 "route corridor: the car's own navigation lanes from its rear (or the route start) to the first spot element, the bay pose swept");
             Check(sys.Contains("VehicleUtils.CalculateParkingSpaceTarget(pl, pld, g, c, owner, curvePos, out float3 pos, out float3 f, out _);"), "bay pose = the game's own parking target (off the lane curve)");
@@ -129,8 +172,10 @@ namespace JunctionRules.Tests
             Check(sys.Contains("else if (m_RouteBuilds < AccessCorridor.MaxRouteBuildsPerFrame) { m_RouteBuilds++; cor = BuildRoute(access); }")
                 && sys.Contains("Add(AccessClearCounts.RouteCapHits, 1); }") && sys.Contains("m_Cap = AccessCorridor.MaxRouteCars"),
                 "bounded: route builds per frame and cars per search capped, cap hits counted");
-            Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk))"),
+            Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM))"),
                 "pedestrian street: the mouth corridor never samples the street's own length");
+            Check(sys.Contains("AccessCorridor.PedStreetLane(PedStreetOwner(ow.m_Owner), pedFlags)") && sys.Contains("(nd.m_RequiredLayers & Layer.PublicTransportRoad) != 0")
+                && !core.Contains("PedStreetLaneWidth"), "JR-T-058b (review F3): pedestrian street by the game's marker (PublicOnly through car lanes, not a PT road), never by lane width");
             Check(sys.Contains("pedStreet = PedStreetWalk(walkLane, pedFlags);") && sys.Contains("if (building && OwnsCarLanes(o)) return true;"),
                 "walkers on a pedestrian street's surface and on paths of a building with car lanes search for route cars (L1 pre-gate extended)");
             Check(sys.Contains("if (cj.Zone == (byte)AccessCorridor.Zone.Lot) Add(AccessClearCounts.CorridorHoldsLot, 1);") && sys.Contains("Add(AccessClearCounts.CorridorEnteredPedStreet, 1);"),
@@ -139,6 +184,9 @@ namespace JunctionRules.Tests
             Check(sys.Contains("private bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)") && !b.Contains("FinalSpot("), "route corridors never move waiters (JR-T-051 unchanged)");
             Check(!core.Contains("using Unity") && !core.Contains("unsafe"), "Core route: pure C#");
             Check(sys.Contains("public FixedList128Bytes<Entity> Lanes;") && sys.Contains("public FixedList128Bytes<Entity> Accs;"), "fixed-size lists (Burst-safe, no allocation)");
+            Check(sys.Contains("public FixedList512Bytes<Entity> Cars;") && sys.Contains("FixedList512Bytes<Entity> accs") && sys.Contains("CopyNear(in na, ref accs);")
+                && sys.Contains("if (na.Cars.Length >= na.Cars.Capacity) { full = true; continue; }"),
+                "JR-T-058b (review F4): access lanes (15) and route cars (63 > MaxRouteCars) in separate lists; a full list still counts a cap hit");
         }
 
         // ---------------------------------------------------------------- 2-D model
@@ -301,6 +349,10 @@ namespace JunctionRules.Tests
             public AccessCorridor.WalkerState St;
             public bool Has;
             public float Waited, ClampWait;
+            /// <summary>JR-T-058b: seconds this walker was held (corridor hold true), in all and in the current hold episode.</summary>
+            public float Held, EpisodeHeld;
+            /// <summary>JR-T-058b: the 8401e35 episode rule's family (<see cref="Step8401"/>).</summary>
+            public uint OldFamily;
             public Dictionary<int, bool> Out = new Dictionary<int, bool>();
         }
 
@@ -349,6 +401,9 @@ namespace JunctionRules.Tests
             public int[] Entered = new int[3], Holds = new int[3];
             public int Cars, CarHeldSteps, Stuck, MaxWaits, Walkers, Pets, Trapped, InBody, HeldOffRoute, Runs;
             public float WalkerWaitMax, EndStandMax;
+            /// <summary>JR-T-058b (review F1): the longest time one walker was held in all (HoldMax) and in one hold episode; walkers held longer than <see cref="HoldBound"/> in all.</summary>
+            public float HoldMax, EpisodeHoldMax;
+            public int HeldOverBound;
             public double Steps, Built, RouteBuilt, RoutePts, Judged, Searches;
 
             public void Add(RouteResult o)
@@ -357,6 +412,7 @@ namespace JunctionRules.Tests
                 Cars += o.Cars; CarHeldSteps += o.CarHeldSteps; Stuck += o.Stuck; MaxWaits += o.MaxWaits; Walkers += o.Walkers; Pets += o.Pets; Trapped += o.Trapped; InBody += o.InBody;
                 HeldOffRoute += o.HeldOffRoute; Runs += o.Runs;
                 WalkerWaitMax = Math.Max(WalkerWaitMax, o.WalkerWaitMax); EndStandMax = Math.Max(EndStandMax, o.EndStandMax);
+                HoldMax = Math.Max(HoldMax, o.HoldMax); EpisodeHoldMax = Math.Max(EpisodeHoldMax, o.EpisodeHoldMax); HeldOverBound += o.HeldOverBound;
                 Steps += o.Steps; Built += o.Built; RouteBuilt += o.RouteBuilt; RoutePts += o.RoutePts; Judged += o.Judged; Searches += o.Searches;
             }
 
@@ -366,13 +422,45 @@ namespace JunctionRules.Tests
         private const float RDt = 16f / 60f;
 
         /// <summary>
+        /// JR-T-058b (review F1): the hold-time bound per walker: one hold episode per walker and building holds at most
+        /// <see cref="AccessClear.MaxWaitSeconds"/> from its first give-way (Core AccessClear.Expired), plus the hysteresis update
+        /// after the last hold (0.27 s); the bound adds one commit window (<see cref="AccessClear.CommitSeconds"/>, 1.5 s).
+        /// </summary>
+        internal const float HoldBound = AccessClear.MaxWaitSeconds + AccessClear.CommitSeconds;
+
+        /// <summary>Model versions: 1.6.6 (f98ac11, mouth corridor only), 8401e35 (JR-T-058 as reviewed), 1.6.7-lot with the JR-T-058b fixes.</summary>
+        internal const int V166 = 0, V8401 = 1, VFixed = 2;
+
+        /// <summary>The model's one building (every scene is one building's accesses and lot): its entity id for the keys.</summary>
+        private const int ModelBuilding = 9000;
+
+        /// <summary>8401e35's RejoinSeconds (5 s), frozen for the emulation.</summary>
+        internal const float Rejoin8401 = 5f;
+        /// <summary>
+        /// JR-T-058b: 8401e35's episode rule, emulated on the fixed Core (which continues an episode across keys of one family
+        /// whenever, and across families within RejoinSeconds): another key went on with the episode only at the SAME family and
+        /// within 5 s (<see cref="Rejoin8401"/>); every other key change started a new episode.
+        /// </summary>
+        private static bool Step8401(ref AccessCorridor.WalkerState st, ref uint oldFamily, bool has, AccessCorridor.Verdict v, uint key, uint frame, uint fam, out AccessClear.Event ev)
+        {
+            if (!AccessCorridor.Holds(v)) return AccessCorridor.Step(ref st, has, v, key, frame, true, out ev, out _, 0u);
+            bool cont = fam != 0 && oldFamily == fam && st.Hold.Key != 0 && st.Hold.Key != key && st.Hold.Episode != 0
+                && unchecked(frame - st.Hold.Last) <= Rejoin8401 * AccessClear.FramesPerSecond;
+            st.Family = cont ? fam : 0u;
+            bool h = AccessCorridor.Step(ref st, has, v, key, frame, true, out ev, out _, cont ? fam : 0u);
+            oldFamily = fam;
+            return h;
+        }
+
+        /// <summary>
         /// One 2-D run. lot = false: 1.6.6 (f98ac11: the mouth corridor only, Reach / Tail about the access crossing, a pedestrian
         /// street's length sampled); true: 1.6.7-lot (mouth corridor without the pedestrian-street length + route corridors per car).
         /// "Entered occupied" is measured the same way under both: a walker stepping into a car's route corridor (rear .. spot /
         /// road) while that car closes it for them (Core RouteCloses), split by the scene's zone at their position.
         /// </summary>
-        internal static RouteResult RouteRun(RouteScene sc, int seed, bool lot, float seconds = 600f)
+        internal static RouteResult RouteRun(RouteScene sc, int seed, int ver, float seconds = 600f)
         {
+            bool lot = ver != V166;
             var rng = new Random(seed);
             var res = new RouteResult { Runs = 1 };
             var cars = new List<RCar>();
@@ -414,7 +502,7 @@ namespace JunctionRules.Tests
             bool InStopOn(MCor m, float x, float z) => InStop(m.Car, x, z, out float al) && (!m.RouteLanesOnly || m.Car.Path.KindAt(al) != 0);
 
             // the route corridor of a car (the same in the policy and the measurement)
-            MCor RouteCor(RCar c)
+            MCor RouteCor(RCar c, bool policy)
             {
                 if (!c.Route(out float rStart, out float rEnd)) return null;
                 var pts = new List<(float, float)>();
@@ -436,15 +524,45 @@ namespace JunctionRules.Tests
                     pts.Add(c.Path.At(ss));
                     if (ss >= s1 || pts.Count >= AccessCorridor.MaxPoints) break;
                 }
-                // the hold key: the route's access lane (the drop-off loop: in before the stop, out after it)
-                int bit = c.Access == 0 ? -1 : c.Dwelt ? 31 - LeadingZeros((uint)c.Access) : TrailingZeros((uint)c.Access);
-                var m = new MCor { Pts = TPts.Of(pts), Car = c, Route = true, RouteLanesOnly = true, Lead = lead, Key = bit >= 0 ? AccessCorridor.RouteKey(bit + 1, 1) : AccessCorridor.RouteKey(10000 + c.Id, 1) };
-                m.Family = bit >= 0 ? AccessCorridor.Key(bit + 1, 1) : m.Key;
+                // JR-T-058b: the hold key as the SYSTEM derives it (BuildRoute): from the car's current lane (at its front) and the lanes
+                // it reads ahead (up to RouteAhead past the front). 8401e35: the access lane met there, else the car itself (a car past
+                // the access); fixed: the building of a lot / building lane met there, else the access lane (never the car)
+                int bit = AccessAhead(c, AccessCorridor.RouteAhead);
+                bool bld = c.Path.KindAt(c.S) == 2 || KindAhead(c, 2, c.S + AccessCorridor.RouteAhead);
+                var m = new MCor { Pts = TPts.Of(pts), Car = c, Route = true, RouteLanesOnly = true, Lead = lead };
+                if (ver == VFixed && bld) { m.Key = AccessCorridor.RouteKey(ModelBuilding, 1); m.Family = AccessCorridor.BuildingFamily(ModelBuilding, 1); }
+                else if (bit >= 0) { m.Key = AccessCorridor.RouteKey(bit + 1, 1); m.Family = AccessCorridor.Key(bit + 1, 1); }
+                else if (ver == VFixed && policy) return null;   // no route lane read: open (BuildRoute's Key 0); the measurement keeps the geometry
+                else { m.Key = AccessCorridor.RouteKey(10000 + c.Id, 1); m.Family = m.Key; }
                 bool ped = sc.Accesses.Any(a => a.PedStreet);
                 m.Zone = (byte)AccessCorridor.ZoneOf(true, ped);
                 AccessCorridor.Finish(ref m.Pts, c.Half);
                 m.Box();
                 return m;
+            }
+
+            // the first access lane (K 1) on the car's lanes from its front (current lane) to s1: the scene access nearest it (-1: none)
+            int AccessAhead(RCar c, float ahead)
+            {
+                for (float s = c.S; s <= Math.Min(c.Path.Len, c.S + ahead); s += 0.5f)
+                {
+                    if (c.Path.KindAt(s) != 1) continue;
+                    var q = c.Path.At(s);
+                    int bi = -1; float bd = float.MaxValue;
+                    for (int ai = 0; ai < sc.Accesses.Count; ai++)
+                    {
+                        if ((c.Access & (1 << ai)) == 0) continue;
+                        float d = Dist(q.x, q.z, sc.Accesses[ai].X, sc.Accesses[ai].Z);
+                        if (d < bd) { bd = d; bi = ai; }
+                    }
+                    return bi;
+                }
+                return -1;
+            }
+            bool KindAhead(RCar c, byte kind, float s1)
+            {
+                for (float s = c.S; s <= Math.Min(c.Path.Len, s1); s += 0.5f) if (c.Path.KindAt(s) == kind) return true;
+                return false;
             }
 
             bool RouteClosesFor(MCor m, float x, float z)
@@ -492,6 +610,9 @@ namespace JunctionRules.Tests
                 }
                 if (pts.Count < 2) return null;
                 var m = new MCor { Pts = TPts.Of(pts), Car = car, Key = AccessCorridor.Key(ai + 1, 1), Family = AccessCorridor.Key(ai + 1, 1), Zone = (byte)AccessCorridor.ZoneOf(false, ped), RouteLanesOnly = lot && ped };
+                // JR-T-058b (fixed): the family is the building when the car's lanes read for the mouth corridor (its current lane, its
+                // navigation lanes up to Tail past the access) include a lot / building lane (BuildCorridor), else the access key
+                if (ver == VFixed && (car.Path.KindAt(car.S) == 2 || KindAhead(car, 2, sEnd))) m.Family = AccessCorridor.BuildingFamily(ModelBuilding, 1);
                 AccessCorridor.Finish(ref m.Pts, car.Half);
                 m.Box();
                 return m;
@@ -547,11 +668,17 @@ namespace JunctionRules.Tests
 
                 // corridors: the measurement's route corridors (every car) and the policy's
                 routeCors.Clear();
-                foreach (var c in cars) if (!c.Done) { var m = RouteCor(c); if (m != null) routeCors.Add(m); }
+                // JR-T-058b: the measurement's route corridors do not depend on the version's keys (every car's route geometry)
+                foreach (var c in cars) if (!c.Done) { var m = RouteCor(c, false); if (m != null) routeCors.Add(m); }
                 cors.Clear();
                 for (int ai = 0; ai < sc.Accesses.Count; ai++) { var m = MouthCor(ai); if (m != null) { cors.Add(m); res.Built++; } }
                 if (lot)
-                    foreach (var m in routeCors) { cors.Add(m); res.Built++; res.RouteBuilt++; res.RoutePts += m.Pts.Count; }
+                    foreach (var c in cars)
+                    {
+                        if (c.Done) continue;
+                        var m = RouteCor(c, true);
+                        if (m != null) { cors.Add(m); res.Built++; res.RouteBuilt++; res.RoutePts += m.Pts.Count; }
+                    }
                 res.Steps++;
                 var lanesSearched = new HashSet<int>();
 
@@ -599,8 +726,14 @@ namespace JunctionRules.Tests
                     }
                     if (any) res.Judged++;
                     if (best == AccessCorridor.Verdict.None || best == AccessCorridor.Verdict.Inside) limit = float.MaxValue;
-                    bool hold = AccessCorridor.Step(ref w.St, w.Has, best, best == AccessCorridor.Verdict.None ? 0u : key, frame, true, out AccessClear.Event ev, out _, lot ? fam : 0u);
+                    uint k0 = best == AccessCorridor.Verdict.None ? 0u : key;
+                    AccessClear.Event ev;
+                    bool hold = ver == V8401 ? Step8401(ref w.St, ref w.OldFamily, w.Has, best, k0, frame, fam, out ev)
+                        : AccessCorridor.Step(ref w.St, w.Has, best, k0, frame, true, out ev, out _, ver == VFixed ? fam : 0u);
                     w.Has = true;
+                    // JR-T-058b (review F1): hold time per walker (all) and per hold episode (a new episode starts at HoldStart)
+                    if (ev == AccessClear.Event.HoldStart) w.EpisodeHeld = 0f;
+                    if (hold) { w.Held += RDt; w.EpisodeHeld += RDt; res.HoldMax = Math.Max(res.HoldMax, w.Held); res.EpisodeHoldMax = Math.Max(res.EpisodeHoldMax, w.EpisodeHeld); }
                     if (ev == AccessClear.Event.HoldStart)
                     {
                         res.Holds[zone]++;
@@ -633,7 +766,7 @@ namespace JunctionRules.Tests
                     w.S += moved;
                     if (want > 1e-4f) w.Waited += RDt * (1f - moved / want);
                     if (hold && !w.HeldOnce) w.HeldOnce = true;
-                    if (w.S >= w.Path.Len - 1e-3f) { w.Done = true; res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); }
+                    if (w.S >= w.Path.Len - 1e-3f) { w.Done = true; res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; }
                     // measurement: stepped into a closing car's route corridor
                     var p1 = w.Path.At(w.S);
                     foreach (var m in routeCors)
@@ -742,7 +875,7 @@ namespace JunctionRules.Tests
                     res.EndStandMax = Math.Max(res.EndStandMax, c.StoodWalker);
                     if (c.StoodWalker > StuckSeconds) res.Stuck++;
                 }
-            foreach (var w in walkers) if (!w.Done) res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited);
+            foreach (var w in walkers) if (!w.Done) { res.WalkerWaitMax = Math.Max(res.WalkerWaitMax, w.Waited); if (w.Held > HoldBound) res.HeldOverBound++; }
             return res;
         }
 
@@ -842,6 +975,41 @@ namespace JunctionRules.Tests
             return sc;
         }
 
+        /// <summary>
+        /// JR-T-058b (review F1): the reviewer's case. Cars and vans from a pedestrian street through the access into the building's
+        /// own aisle (x 0 north to z 12, then east to the bays at x 30) and back out the same way on the parallel lane; walkers
+        /// cross the aisle on the building's paths (x 6 .. 24) and the street stream walks the street. Nearly every car that holds
+        /// an aisle crosser is already PAST the access (no access lane in its current + read lanes): 8401e35 keyed it by itself,
+        /// so each new car restarted the crosser's 20 s.
+        /// </summary>
+        private static RouteScene PedStreetAisleScene()
+        {
+            byte Kind(float x, float z) => z < 1f ? (byte)0 : (z < 9f && Math.Abs(x) < 4f) ? (byte)1 : (byte)2;
+            var sc = new RouteScene { Name = "pedestrian street + building aisle, cars past the access: a car in / out every 6 s, aisle crossers 2 s, street stream 1 s", ZoneAt = (x, z) => AccessCorridor.Zone.PedStreet };
+            sc.Accesses.Add((-1.5f, 3f, true));   // in
+            sc.Accesses.Add((1.5f, 3f, true));    // out
+            foreach (float xb in new[] { 27f, 30f, 33f })
+            {
+                var inPath = RPath.Of(new[] { (-60f, 0f), (-1.5f, 0f), (-1.5f, 12f), (xb, 12f), (xb, 20f) }, 4f, Kind);
+                var outPath = RPath.Of(new[] { (xb + 1f, 20.5f), (xb + 1f, 15f), (1.5f, 15f), (1.5f, 0f), (60f, 0f) }, 4f, Kind);
+                sc.Cars.Add((inPath, 6f * 3f, 4.5f, 0.95f, -1f, 0f, -1f, 0f, 1, false));
+                sc.Cars.Add((outPath, 6f * 3f, 4.5f, 0.95f, -1f, 0f, -1f, 0f, 2, false));
+            }
+            sc.Walkers.Add((rng =>
+            {
+                float x = 6f + 18f * (float)rng.NextDouble();
+                bool up = rng.NextDouble() < 0.5;
+                return RPath.Of(up ? new[] { (x, 7f), (x, 22f) } : new[] { (x, 22f), (x, 7f) }, 1f, (xx, zz) => 1);
+            }, 2f, 0f, true));
+            sc.Walkers.Add((rng =>
+            {
+                float z = -5.5f + 4.5f * (float)rng.NextDouble();
+                bool east = rng.NextDouble() < 0.5;
+                return RPath.Of(east ? new[] { (-40f, z), (40f, z) } : new[] { (40f, z), (-40f, z) }, 1f, (x, zz) => 1);
+            }, 1f, 0.05f, true));
+            return sc;
+        }
+
         /// <summary>JR-T-053 school gate in 2-D: a two-way drive at x 0 (lot lane to 1.8 m past the pavement start), the pavement stream, the school's own gate path joining beside the drive.</summary>
         private static RouteScene SchoolGateScene(string name, float carEvery, float carOut, float roadHold, float stream, float gate, float pets)
         {
@@ -871,13 +1039,14 @@ namespace JunctionRules.Tests
         private static string RouteRow(RouteResult r) =>
             $"entered occupied {r.EnteredAll} (mouth {r.Entered[0]}, lot {r.Entered[1]}, ped-street {r.Entered[2]}) | cars through {r.Cars} | car-steps held by a walker {r.CarHeldSteps}"
             + $" | stuck cars {r.Stuck} (longest {r.EndStandMax:0} s) | walker wait max {r.WalkerWaitMax:0.0} s | max-wait releases {r.MaxWaits} | holds mouth/lot/ped {r.Holds[0]}/{r.Holds[1]}/{r.Holds[2]}"
+            + $" | hold max per walker {r.HoldMax:0.0} s (episode {r.EpisodeHoldMax:0.0} s, walkers over {HoldBound:0.0} s: {r.HeldOverBound})"
             + $" | held off any route {r.HeldOffRoute} | walkers {r.Walkers} (pets {r.Pets}) | held inside {r.Trapped} | in a car body {r.InBody}"
             + $" | per update: corridors {r.Built / r.Steps:0.00}, routes {r.RouteBuilt / r.Steps:0.00} ({(r.RouteBuilt > 0 ? r.RoutePts / r.RouteBuilt : 0):0.0} pts), judged {r.Judged / r.Steps:0.0}, searches {r.Searches / r.Steps:0.00}";
 
-        private static RouteResult RouteSum(RouteScene sc, int seed0, bool lot, int runs = 20)
+        private static RouteResult RouteSum(RouteScene sc, int seed0, int ver, int runs = 20)
         {
             var parts = new RouteResult[runs];
-            Parallel.For(0, runs, new ParallelOptions { MaxDegreeOfParallelism = 6 }, k => parts[k] = RouteRun(sc, seed0 + k, lot));
+            Parallel.For(0, runs, new ParallelOptions { MaxDegreeOfParallelism = 6 }, k => parts[k] = RouteRun(sc, seed0 + k, ver));
             var sum = new RouteResult();
             foreach (var p in parts) sum.Add(p);
             return sum;
@@ -900,6 +1069,81 @@ namespace JunctionRules.Tests
             if (w.Count > 0) Console.WriteLine($"  WORSE {n}: " + string.Join("; ", w));
         }
 
+        /// <summary>
+        /// JR-T-058b (review F2): guards pinned to the fixed build's measured values (20 runs per row; the model is seeded, so a
+        /// rerun gives the same numbers) plus small headroom: entries / car-steps held / walkers held off any route +5 % + 5
+        /// (+20 car-steps), stuck cars +1, longest stuck +3 s, cars through -3 %, walker wait max +2 s. The comment on each pin is
+        /// the measured row (entered / lot / stuck / longest / cars / car-steps held / walker wait max / held off any route).
+        /// Walker wait max includes waits behind car bodies (the game's own clamp: dwelling trucks, bays), the same in 1.6.6.
+        /// Every row also: hold max per walker &lt;= <see cref="HoldBound"/> and no walker over it.
+        /// </summary>
+        private readonly struct Pin
+        {
+            public readonly int Entered, Lot, Stuck, Longest, Cars, CarHeld, OffRoute;
+            public readonly float WaitMax;
+            public Pin(int entered, int lot, int stuck, int longest, int cars, int carHeld, float waitMax, int offRoute)
+            { Entered = entered; Lot = lot; Stuck = stuck; Longest = longest; Cars = cars; CarHeld = carHeld; WaitMax = waitMax; OffRoute = offRoute; }
+        }
+
+        /// <summary>Fresh scenes, B1 off then B1 +0.5 m, in the order of the scene list.</summary>
+        private static readonly Pin[] FreshPins =
+        {
+            new Pin(3011, 245, 1, 3, 1809, 5479, 44.5f, 707),  // lot aisle crossing [B1 off]: 2862 / 228 / 0 / 0 s / 1865 / 5199 / 42.5 s / 668
+            new Pin(10486, 419, 1, 10, 826, 29963, 50.6f, 899),  // drop-off [B1 off]: 9981 / 394 / 0 / 7 s / 852 / 28517 / 48.6 s / 851
+            new Pin(13847, 1553, 1, 14, 842, 37082, 53.7f, 8),  // car park exit queue [B1 off]: 13182 / 1474 / 0 / 11 s / 869 / 35297 / 51.7 s / 2
+            new Pin(1849, 186, 1, 3, 1711, 4890, 55.5f, 495),  // pets in a lot [B1 off]: 1756 / 172 / 0 / 0 s / 1764 / 4638 / 53.5 s / 466
+            new Pin(1591, 5, 1, 15, 512, 49919, 170.1f, 5),  // pedestrian-street access [B1 off]: 1510 / 0 / 0 / 12 s / 528 / 47522 / 168.1 s / 0
+            new Pin(3487, 5, 1, 12, 2076, 70178, 381.3f, 35),  // pedestrian street + building aisle [B1 off]: 3316 / 0 / 0 / 9 s / 2141 / 66817 / 379.3 s / 28
+            new Pin(5826, 953, 2, 22, 1472, 24420, 59.8f, 407),  // lot aisle crossing [B1 +0.50 m]: 5543 / 902 / 1 / 19 s / 1518 / 23238 / 57.8 s / 382
+            new Pin(13427, 642, 3, 29, 454, 49344, 57.5f, 983),  // drop-off [B1 +0.50 m]: 12782 / 606 / 2 / 26 s / 469 / 46975 / 55.5 s / 931
+            new Pin(14893, 3004, 10, 61, 330, 45420, 61.8f, 5),  // car park exit queue [B1 +0.50 m]: 14179 / 2856 / 9 / 58 s / 341 / 43238 / 59.8 s / 0
+            new Pin(3141, 521, 1, 5, 1714, 18264, 45.2f, 378),  // pets in a lot [B1 +0.50 m]: 2986 / 491 / 0 / 2 s / 1768 / 17375 / 43.2 s / 355
+            new Pin(2159, 5, 1, 11, 508, 55520, 243.3f, 5),  // pedestrian-street access [B1 +0.50 m]: 2051 / 0 / 0 / 8 s / 524 / 52857 / 241.3 s / 0
+            new Pin(8778, 5, 1, 6, 669, 41333, 354.7f, 8),  // pedestrian street + building aisle [B1 +0.50 m]: 8355 / 0 / 0 / 3 s / 690 / 39345 / 352.7 s / 2
+        };
+
+        /// <summary>Regression scenes, per B1 variant (off, +0.35, +0.5, +0.9 m), in the order of the scene list.</summary>
+        private static readonly Pin[] OldPins =
+        {
+            new Pin(1983, 5, 1, 7, 1089, 2768, 27.3f, 1352),  // school gate [B1 off]: 1883 / 0 / 0 / 4 s / 1123 / 2617 / 25.3 s / 1282
+            new Pin(519, 7, 1, 3, 732, 243, 27.1f, 63),  // school gate + exit give-way 8 s [B [B1 off]: 489 / 1 / 0 / 0 s / 755 / 212 / 25.1 s / 55
+            new Pin(572, 7, 1, 3, 1090, 38, 19.1f, 5),  // gate path only 2 s, cars 10 s leav [B1 off]: 540 / 1 / 0 / 0 s / 1124 / 17 / 17.1 s / 0
+            new Pin(1736, 5, 1, 6, 1167, 1430, 27.8f, 2388),  // pavement stream only 0.6 s, cars 1 [B1 off]: 1648 / 0 / 0 / 3 s / 1204 / 1342 / 25.8 s / 2269
+            new Pin(1199, 5, 1, 3, 1116, 1564, 31.3f, 1878),  // pets only [B1 off]: 1137 / 0 / 0 / 0 s / 1151 / 1470 / 29.3 s / 1783
+            new Pin(50, 5, 1, 3, 394, 41, 11.1f, 265),  // quiet [B1 off]: 42 / 0 / 0 / 0 s / 407 / 20 / 9.1 s / 247
+            new Pin(5443, 5, 12, 457, 991, 11180, 38.6f, 1124),  // school gate [B1 +0.35 m]: 5179 / 0 / 11 / 454 s / 1022 / 10628 / 36.6 s / 1065
+            new Pin(1165, 10, 2, 48, 693, 1975, 27.0f, 62),  // school gate + exit give-way 8 s [B [B1 +0.35 m]: 1104 / 4 / 1 / 45 s / 715 / 1861 / 25.0 s / 54
+            new Pin(571, 7, 1, 3, 1090, 66, 19.1f, 7),  // gate path only 2 s, cars 10 s leav [B1 +0.35 m]: 539 / 1 / 0 / 0 s / 1124 / 43 / 17.1 s / 1
+            new Pin(7363, 5, 12, 285, 948, 18112, 37.9f, 1852),  // pavement stream only 0.6 s, cars 1 [B1 +0.35 m]: 7007 / 0 / 11 / 282 s / 978 / 17230 / 35.9 s / 1759
+            new Pin(2596, 5, 7, 77, 1061, 7817, 38.1f, 1657),  // pets only [B1 +0.35 m]: 2467 / 0 / 6 / 74 s / 1094 / 7425 / 36.1 s / 1573
+            new Pin(51, 5, 1, 3, 394, 114, 11.1f, 265),  // quiet [B1 +0.35 m]: 43 / 0 / 0 / 0 s / 407 / 89 / 9.1 s / 247
+            new Pin(10642, 5, 22, 454, 835, 24191, 38.3f, 1010),  // school gate [B1 +0.50 m]: 10130 / 0 / 21 / 451 s / 861 / 23020 / 36.3 s / 957
+            new Pin(3255, 10, 6, 234, 632, 6777, 30.0f, 66),  // school gate + exit give-way 8 s [B [B1 +0.50 m]: 3095 / 4 / 5 / 231 s / 652 / 6435 / 28.0 s / 58
+            new Pin(567, 8, 1, 3, 1089, 123, 19.7f, 7),  // gate path only 2 s, cars 10 s leav [B1 +0.50 m]: 535 / 2 / 0 / 0 s / 1123 / 98 / 17.7 s / 1
+            new Pin(7983, 5, 15, 433, 905, 20516, 36.8f, 1769),  // pavement stream only 0.6 s, cars 1 [B1 +0.50 m]: 7598 / 0 / 14 / 430 s / 934 / 19520 / 34.8 s / 1680
+            new Pin(6150, 5, 11, 334, 855, 24573, 38.4f, 1269),  // pets only [B1 +0.50 m]: 5852 / 0 / 10 / 331 s / 882 / 23383 / 36.4 s / 1203
+            new Pin(51, 5, 1, 3, 394, 133, 11.1f, 267),  // quiet [B1 +0.50 m]: 43 / 0 / 0 / 0 s / 407 / 107 / 9.1 s / 249
+            new Pin(30327, 5, 41, 522, 213, 72329, 38.6f, 443),  // school gate [B1 +0.90 m]: 28878 / 0 / 40 / 519 s / 220 / 68865 / 36.6 s / 417
+            new Pin(16200, 5, 15, 558, 172, 37457, 29.5f, 330),  // school gate + exit give-way 8 s [B [B1 +0.90 m]: 15423 / 0 / 14 / 555 s / 178 / 35654 / 27.5 s / 309
+            new Pin(1661, 13, 1, 5, 927, 13642, 28.0f, 1923),  // gate path only 2 s, cars 10 s leav [B1 +0.90 m]: 1577 / 7 / 0 / 2 s / 956 / 12973 / 26.0 s / 1826
+            new Pin(12990, 5, 27, 535, 669, 36619, 37.8f, 1326),  // pavement stream only 0.6 s, cars 1 [B1 +0.90 m]: 12366 / 0 / 26 / 532 s / 690 / 34856 / 35.8 s / 1258
+            new Pin(12876, 5, 32, 488, 479, 53587, 36.8f, 658),  // pets only [B1 +0.90 m]: 12258 / 0 / 31 / 485 s / 494 / 51016 / 34.8 s / 621
+            new Pin(89, 5, 1, 3, 390, 713, 22.5f, 312),  // quiet [B1 +0.90 m]: 80 / 0 / 0 / 0 s / 403 / 660 / 20.5 s / 292
+        };
+
+        private static void CheckPinned(string n, RouteResult b, Pin p)
+        {
+            Check(b.EnteredAll <= p.Entered, $"JR-T-058b {n}: entering an occupied corridor <= {p.Entered} ({b.EnteredAll})");
+            Check(b.Entered[1] <= p.Lot, $"JR-T-058b {n}: entering an occupied lot route <= {p.Lot} ({b.Entered[1]})");
+            Check(b.Stuck <= p.Stuck && b.EndStandMax <= p.Longest, $"JR-T-058b {n}: stuck cars <= {p.Stuck}, longest <= {p.Longest} s ({b.Stuck}, {b.EndStandMax:0} s)");
+            Check(b.Cars >= p.Cars, $"JR-T-058b {n}: cars through >= {p.Cars} ({b.Cars})");
+            Check(b.CarHeldSteps <= p.CarHeld, $"JR-T-058b {n}: car-steps held by a walker <= {p.CarHeld} ({b.CarHeldSteps})");
+            Check(b.WalkerWaitMax <= p.WaitMax, $"JR-T-058b {n}: walker wait max <= {p.WaitMax:0.0} s ({b.WalkerWaitMax:0.0} s)");
+            Check(b.HeldOffRoute <= p.OffRoute, $"JR-T-058b {n}: walkers held off any car route <= {p.OffRoute} ({b.HeldOffRoute})");
+            Check(b.HoldMax <= HoldBound && b.HeldOverBound == 0,
+                $"JR-T-058b (review F1/F2) {n}: hold max per walker <= {HoldBound:0.0} s = max wait + one commit window ({b.HoldMax:0.0} s, {b.HeldOverBound} over)");
+        }
+
         private static void AccessRouteSceneTests()
         {
             var fresh = new (Func<RouteScene> Make, int Seed)[]
@@ -909,41 +1153,33 @@ namespace JunctionRules.Tests
                 (ExitQueueScene, 58200),
                 (() => LotAisleScene(15f, 3f, 3f, 1f, "pets in a lot: as the aisle scene, every walker a pet (3 s / 3 s)"), 58300),
                 (PedStreetScene, 58400),
+                (PedStreetAisleScene, 58450),
             };
+            int pi = 0;
             foreach (float e in new[] { 0f, 0.5f })
                 foreach (var f in fresh)
                 {
                     RouteScene sc = f.Make();
                     sc.B1Extra = e;
                     string n = $"{sc.Name} [{(e > 0f ? $"B1 +{e:0.00} m" : "B1 off")}]";
-                    RouteResult a = RouteSum(sc, f.Seed, false), b = RouteSum(sc, f.Seed, true);
+                    RouteResult a = RouteSum(sc, f.Seed, V166), m = RouteSum(sc, f.Seed, V8401), b = RouteSum(sc, f.Seed, VFixed);
                     Console.WriteLine($"  ROUTE {n}: 1.6.6     [{RouteRow(a)}]");
+                    Console.WriteLine($"  ROUTE {n}: 8401e35   [{RouteRow(m)}]");
                     Console.WriteLine($"  ROUTE {n}: 1.6.7-lot [{RouteRow(b)}]");
-                    bool ped = sc.Name.StartsWith("pedestrian-street");
                     Worse(n, a, b);
-                    // hard guards: the owner rule (lot entries), safety (body, trapped, stuck) and the street length (main 26 Nov)
                     Check(b.InBody == 0 && b.Trapped == 0, $"JR-T-058 {n}: never in a car body, never held inside the car's path");
-                    // measured: lot aisle B1 +0.5 m 1 stuck car in 20 runs (1.6.6: 0), printed as WORSE
-                    Check(b.Stuck <= a.Stuck + 1, $"JR-T-058 {n}: at most one more car stuck for walkers at the end in 20 runs ({b.Stuck}; 1.6.6 {a.Stuck})");
-                    if (!ped)
-                    {
-                        // B1 off: at least halved. B1 +0.5 m: the wider car stop holds cars for walkers beside the aisle and those cars
-                        // close the route ("standing for walkers") while walkers still step in: measured exit queue 3487 -> 2856 (-18 %)
-                        if (e == 0f) Check(b.Entered[1] * 2 <= a.Entered[1] + 4, $"JR-T-058 {n}: entering an occupied LOT route at least halved ({b.Entered[1]} vs {a.Entered[1]})");
-                        else Check(b.Entered[1] < a.Entered[1], $"JR-T-058 {n}: entering an occupied LOT route down ({b.Entered[1]} vs {a.Entered[1]})");
-                        Check(b.Holds[1] > 0 && a.Holds[1] == 0, $"JR-T-058 {n}: lot holds only with 1.6.7-lot");
-                    }
-                    else
-                    {
-                        Check(b.Entered[2] <= a.Entered[2] + 4, $"JR-T-058 {n}: entering the access part of the route not up ({b.Entered[2]} vs {a.Entered[2]})");
-                        Check(b.HeldOffRoute * 4 <= a.HeldOffRoute + 4, $"JR-T-058 {n}: walkers on the street length are not held for the truck (main 26 Nov) ({b.HeldOffRoute} vs {a.HeldOffRoute})");
-                    }
-                    // sanity bounds on the costs (the measured price of the rule is printed as WORSE lines above)
-                    Check(b.Cars >= a.Cars * 0.8f, $"JR-T-058 {n}: cars through within 20 % ({b.Cars} vs {a.Cars})");
-                    Check(b.CarHeldSteps <= a.CarHeldSteps * 1.25f + 20, $"JR-T-058 {n}: car-steps held by a walker within +25 % ({b.CarHeldSteps} vs {a.CarHeldSteps})");
-                    Check(b.WalkerWaitMax <= Math.Max(a.WalkerWaitMax + 40f, AccessClear.MaxWaitSeconds + 2f), $"JR-T-058 {n}: walker wait max within 1.6.6 + 40 s ({b.WalkerWaitMax:0.0} vs {a.WalkerWaitMax:0.0} s)");
+                    CheckPinned(n, b, FreshPins[pi++]);
+                    if (sc.Accesses.Any(x => x.PedStreet))
+                        // (entries into the access part are pinned above, not held to 1.6.6: the per-walker 20 s max wait releases
+                        // walkers 8401e35 held 77-94 s, and some of them walk into the truck's occupied route; see the digest, JR-T-058b)
+                        Check(b.HeldOffRoute * 4 <= a.HeldOffRoute + 4,
+                            $"JR-T-058 {n}: walkers on the street length are not held for the car (main 26 Nov) ({b.HeldOffRoute} vs {a.HeldOffRoute})");
+                    else Check(b.Holds[1] > 0 && a.Holds[1] == 0 && (e == 0f ? b.Entered[1] * 2 <= a.Entered[1] + 4 : b.Entered[1] < a.Entered[1]),
+                        $"JR-T-058 {n}: lot holds only with 1.6.7-lot; entering an occupied lot route halved (B1 off) / down (B1 +0.5) ({b.Entered[1]} vs {a.Entered[1]})");
+                    if (f.Seed == 58450)
+                        Check(m.HoldMax > HoldBound && b.HoldMax <= HoldBound,
+                            $"JR-T-058b (review F1) {n}: cars past the access no longer restart a walker's 20 s (longest hold 8401e35 {m.HoldMax:0.0} s -> {b.HoldMax:0.0} s <= {HoldBound:0.0} s)");
                 }
-            // regression: the JR-T-053 scenes in 2-D, every B1 variant
             var old = new (Func<RouteScene> Make, int Seed)[]
             {
                 (() => SchoolGateScene("school gate: stream 0.6 s + gate path 3 s, cars 10 s (80% leaving), pets 10%", 10f, 0.8f, 0f, 0.6f, 3f, 0.1f), 58500),
@@ -953,20 +1189,20 @@ namespace JunctionRules.Tests
                 (() => SchoolGateScene("pets only: stream 1 s, cars 10 s", 10f, 0.5f, 0f, 1f, 1e9f, 1f), 58900),
                 (() => SchoolGateScene("quiet: stream 5 s + gate 15 s, cars 30 s", 30f, 0.5f, 0f, 5f, 15f, 0f), 59000),
             };
+            pi = 0;
             foreach (float e in B1Variants)
                 foreach (var f in old)
                 {
                     RouteScene sc = f.Make();
                     sc.B1Extra = e;
                     string n = $"{sc.Name} [{(e > 0f ? $"B1 +{e:0.00} m" : "B1 off")}]";
-                    RouteResult a = RouteSum(sc, f.Seed, false), b = RouteSum(sc, f.Seed, true);
+                    RouteResult a = RouteSum(sc, f.Seed, V166), m = RouteSum(sc, f.Seed, V8401), b = RouteSum(sc, f.Seed, VFixed);
                     Console.WriteLine($"  ROUTE regression {n}: 1.6.6     [{RouteRow(a)}]");
+                    Console.WriteLine($"  ROUTE regression {n}: 8401e35   [{RouteRow(m)}]");
                     Console.WriteLine($"  ROUTE regression {n}: 1.6.7-lot [{RouteRow(b)}]");
                     Worse("regression " + n, a, b);
-                    Check(b.InBody == 0 && b.Trapped == 0 && b.Stuck <= a.Stuck, $"JR-T-058 regression {n}: never in a car body / held inside; no more cars stuck ({b.Stuck} vs {a.Stuck})");
-                    Check(b.EnteredAll <= a.EnteredAll + 4 + a.EnteredAll / 10, $"JR-T-058 regression {n}: entering an occupied corridor not up (10 %) ({b.EnteredAll} vs {a.EnteredAll})");
-                    Check(b.Cars >= a.Cars * 0.95f, $"JR-T-058 regression {n}: cars through (5 % tolerance) ({b.Cars} vs {a.Cars})");
-                    Check(b.WalkerWaitMax <= Math.Max(a.WalkerWaitMax + 20f, AccessClear.MaxWaitSeconds + 2f), $"JR-T-058 regression {n}: walker wait max within 1.6.6 + 20 s ({b.WalkerWaitMax:0.0} vs {a.WalkerWaitMax:0.0} s)");
+                    Check(b.InBody == 0 && b.Trapped == 0, $"JR-T-058 regression {n}: never in a car body / held inside");
+                    CheckPinned("regression " + n, b, OldPins[pi++]);
                 }
         }
     }

@@ -190,6 +190,7 @@ namespace JunctionRules.Systems
                 m_NodeLaneData = GetComponentLookup<NodeLane>(true),
                 m_PrefabRefData = GetComponentLookup<PrefabRef>(true),
                 m_NetLaneData = GetComponentLookup<NetLaneData>(true),
+                m_NetData = GetComponentLookup<NetData>(true),   // JR-T-058b: a public-transport road is not a pedestrian street
                 m_ParkingLaneData = GetComponentLookup<Game.Net.ParkingLane>(true),   // JR-T-058: the bay target of a car's route
                 m_PrefabParkingLaneData = GetComponentLookup<ParkingLaneData>(true),
                 m_ConnectionLaneData = GetComponentLookup<Game.Net.ConnectionLane>(true),
@@ -310,9 +311,9 @@ namespace JunctionRules.Systems
             public byte Zone;
             /// <summary>JR-T-058 (route corridors): route metres from the car's front to Pts[0] (negative: behind the front), the car's speed along its path, braking distance, length.</summary>
             public float Lead, Speed, Braking, Length;
-            /// <summary>JR-T-058 (route corridors): the hold episode key (Core AccessCorridor.RouteKey: the route's access lane, else the car); 0 = the mouth key of the map entity.</summary>
+            /// <summary>JR-T-058 (route corridors): the hold episode key (Core AccessCorridor.RouteKey: JR-T-058b the route's building, else its access lane; never the car); 0 = the mouth key of the map entity.</summary>
             public uint Key;
-            /// <summary>JR-T-058: the access the corridor belongs to (Core AccessCorridor.Key of the access lane; 0 = the mouth key): holds at its keys are one episode.</summary>
+            /// <summary>JR-T-058b (review F1): the building the corridor belongs to (Core AccessCorridor.BuildingFamily; 0 = the mouth key: no building read): holds at its keys are one episode.</summary>
             public uint Family;
             public CorridorPts Pts;
             /// <summary>JR-T-053c (re-review R1): the car's own lanes (current + navigation, at most 15): its pedestrian test stops it for walkers in their overlap ranges.</summary>
@@ -327,8 +328,12 @@ namespace JunctionRules.Systems
             public byte Searched;
             /// <summary>JR-T-053c (re-review L1): pre-gate, static geometry kept until the sweep: 0 = not read, 1 = no access lane within reach of this walking lane (never searched), 2 = one is (search).</summary>
             public byte Gate;
-            /// <summary>Access lanes and (JR-T-058) cars on a route found near the lane (at most 15; more: counted as a cap hit).</summary>
+            /// <summary>Access lanes found near the lane (at most 15; more: counted as a cap hit).</summary>
             public FixedList128Bytes<Entity> Accs;
+            /// <summary>JR-T-058b (review F4): cars on a route found near the lane, their own list (at most 63 &gt; AccessCorridor.MaxRouteCars 24: never full; a full search is counted as a route cap hit).</summary>
+            public FixedList512Bytes<Entity> Cars;
+            /// <summary>JR-T-058b (review F3): the walking lane is a pedestrian street's own surface: 0 = not read, 1 = no, 2 = yes (static, kept until the sweep).</summary>
+            public byte PedStreet;
         }
 
         /// <summary>JR-T-053: one walker against the closed corridors on their way.</summary>
@@ -369,6 +374,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public ComponentLookup<NodeLane> m_NodeLaneData;
             [ReadOnly] public ComponentLookup<PrefabRef> m_PrefabRefData;
             [ReadOnly] public ComponentLookup<NetLaneData> m_NetLaneData;
+            [ReadOnly] public ComponentLookup<NetData> m_NetData;
             [ReadOnly] public ComponentLookup<Game.Net.ParkingLane> m_ParkingLaneData;
             [ReadOnly] public ComponentLookup<ParkingLaneData> m_PrefabParkingLaneData;
             [ReadOnly] public ComponentLookup<Game.Net.ConnectionLane> m_ConnectionLaneData;
@@ -652,7 +658,8 @@ namespace JunctionRules.Systems
                 if (!m_CurveData.TryGetComponent(lane.m_Lane, out Curve c) || !(c.m_Length > 0.01f)) return j;
                 bool ended = (lane.m_Flags & CreatureLaneFlags.EndReached) != 0;
                 // the access lanes on the way first (cheap: overlap buffers); no access: nothing more is read
-                var accs = default(FixedList128Bytes<Entity>);
+                // JR-T-058b (review F4): overlap accesses (15) + near accesses (15) + route cars (24 per search) fit (63)
+                var accs = default(FixedList512Bytes<Entity>);
                 AddAccesses(lane.m_Lane, ref accs);
                 int nextLanes = 0, first = 0;
                 DynamicBuffer<PathElement> path = default;
@@ -763,7 +770,7 @@ namespace JunctionRules.Systems
                     bool stop = AccessCorridor.Merge(ref best, ref bestD, v, v == AccessCorridor.Verdict.Hold ? entryD : 0f);
                     if (best != before || bestD != beforeD)
                     {
-                        j.Key = cor.Key != 0 ? cor.Key : AccessCorridor.Key(access.Index, access.Version);   // JR-T-058: a route corridor keys by its access lane
+                        j.Key = cor.Key != 0 ? cor.Key : AccessCorridor.Key(access.Index, access.Version);   // JR-T-058b: a route corridor keys by its building (else access lane)
                         j.Family = cor.Family != 0 ? cor.Family : j.Key;
                         j.Car = cor.Car;
                         j.Limit = limit;
@@ -799,51 +806,77 @@ namespace JunctionRules.Systems
                 return pedStreet;
             }
 
-            /// <summary>JR-T-058: the walking lane is a pedestrian street's own surface (Core AccessCorridor.PedStreetLane: its prefab width).</summary>
-            private bool PedStreetWalk(Entity walkLane, int pedFlags) =>
-                m_PrefabRefData.TryGetComponent(walkLane, out PrefabRef pr) && m_NetLaneData.TryGetComponent(pr.m_Prefab, out NetLaneData nl)
-                && AccessCorridor.PedStreetLane(nl.m_Width, pedFlags);
-
-            /// <summary>JR-T-058: the access lane joins a pedestrian street (its owner edge has a pedestrian-street walking lane).</summary>
-            private bool PedStreetAccess(Entity access)
+            /// <summary>
+            /// JR-T-058b (review F3): the walking lane is a pedestrian street's own surface (Core AccessCorridor.PedStreetLane: its
+            /// owner edge / node is a pedestrian street by the game's marker, PedStreetOwner; not by lane width). Static: cached per
+            /// lane until the sweep.
+            /// </summary>
+            private bool PedStreetWalk(Entity walkLane, int pedFlags)
             {
-                if (!m_OwnerData.TryGetComponent(access, out Owner ow) || !m_SubLanes.TryGetBuffer(ow.m_Owner, out DynamicBuffer<Game.Net.SubLane> subs)) return false;
-                for (int k = 0; k < subs.Length; k++)
-                {
-                    Entity l = subs[k].m_SubLane;
-                    if (m_PedestrianLaneData.TryGetComponent(l, out Game.Net.PedestrianLane pl) && PedStreetWalk(l, (int)pl.m_Flags)) return true;
-                }
-                return false;
+                bool known = m_Near.TryGetValue(walkLane, out NearAccesses na);
+                if (known && na.PedStreet != 0) return na.PedStreet == 2;
+                if (!known) na = default;
+                bool ped = m_OwnerData.TryGetComponent(walkLane, out Owner ow) && AccessCorridor.PedStreetLane(PedStreetOwner(ow.m_Owner), pedFlags);
+                na.PedStreet = (byte)(ped ? 2 : 1);
+                m_Near[walkLane] = na;
+                return ped;
             }
 
-            /// <summary>JR-T-058: a lane owned by a building (directly or through its sub-nets / sub-objects, up to 3 owner levels).</summary>
-            private bool BuildingOwned(Entity lane)
+            /// <summary>
+            /// JR-T-058b (review F3): the road edge / node is a pedestrian street by the game's own marker (Core AccessCorridor.PedStreetRoad):
+            /// its through car lanes are all PublicOnly and its prefab is not a public-transport road. One pass over its sub-lanes.
+            /// </summary>
+            private bool PedStreetOwner(Entity owner)
             {
-                Entity o = lane;
-                for (int n = 0; n < 3; n++)
+                if (m_BuildingData.HasComponent(owner) || !m_SubLanes.TryGetBuffer(owner, out DynamicBuffer<Game.Net.SubLane> subs)) return false;
+                int cars = 0, publicOnly = 0;
+                for (int k = 0; k < subs.Length; k++)
                 {
-                    if (!m_OwnerData.TryGetComponent(o, out Owner ow)) return false;
-                    o = ow.m_Owner;
-                    if (m_BuildingData.HasComponent(o)) return true;
+                    if (!m_CarLaneData.TryGetComponent(subs[k].m_SubLane, out Game.Net.CarLane cl) || !AccessCorridor.PedStreetCounts((uint)cl.m_Flags)) continue;
+                    cars++;
+                    if (((uint)cl.m_Flags & AccessCorridor.CarLanePublicOnly) != 0) publicOnly++;
                 }
-                return false;
+                bool ptRoad = m_PrefabRefData.TryGetComponent(owner, out PrefabRef pr) && m_NetData.TryGetComponent(pr.m_Prefab, out NetData nd)
+                    && (nd.m_RequiredLayers & Layer.PublicTransportRoad) != 0;
+                return AccessCorridor.PedStreetRoad(cars, publicOnly, ptRoad);
+            }
+
+            /// <summary>JR-T-058: the access lane joins a pedestrian street (JR-T-058b: its owner edge is one by the game's marker).</summary>
+            private bool PedStreetAccess(Entity access) => m_OwnerData.TryGetComponent(access, out Owner ow) && PedStreetOwner(ow.m_Owner);
+
+            /// <summary>
+            /// JR-T-058b (review F1): the building that owns a lane (directly or through its sub-nets / sub-objects, up to 4 owner
+            /// levels; the TOP building: a lot or extension owned by a main building gives the main building). Null: none.
+            /// </summary>
+            private Entity OwnerBuilding(Entity lane)
+            {
+                Entity o = lane, top = Entity.Null;
+                for (int n = 0; n < 4; n++)
+                {
+                    if (!m_OwnerData.TryGetComponent(o, out Owner ow)) break;
+                    o = ow.m_Owner;
+                    if (m_BuildingData.HasComponent(o)) top = o;
+                }
+                return top;
             }
 
             /// <summary>JR-T-058: Core AccessCorridor.RouteLane for a lane of a car's path; an access lane on a pedestrian street sets pedStreet.</summary>
             private bool IsRouteLane(Entity lane, ref bool pedStreet)
             {
-                Entity acc = Entity.Null;
-                return IsRouteLane(lane, ref pedStreet, ref acc);
+                Entity acc = Entity.Null, bld = Entity.Null;
+                return IsRouteLane(lane, ref pedStreet, ref acc, ref bld);
             }
 
-            /// <summary>As above; accessLane = the first access lane met (the route corridor's hold key).</summary>
-            private bool IsRouteLane(Entity lane, ref bool pedStreet, ref Entity accessLane)
+            /// <summary>As above; accessLane = the first access lane met; building = the first building-owned route lane's building (JR-T-058b: the hold key / family).</summary>
+            private bool IsRouteLane(Entity lane, ref bool pedStreet, ref Entity accessLane, ref Entity building)
             {
                 if (lane == Entity.Null) return false;
                 bool access = m_CarLaneData.TryGetComponent(lane, out Game.Net.CarLane cl) && AccessCrossing.IsAccessLane((uint)cl.m_Flags);
                 if (access && !pedStreet) pedStreet = PedStreetAccess(lane);
                 if (access && accessLane == Entity.Null) accessLane = lane;
-                return AccessCorridor.RouteLane(access, !access && BuildingOwned(lane));
+                Entity owner = access ? Entity.Null : OwnerBuilding(lane);
+                if (owner != Entity.Null && building == Entity.Null) building = owner;
+                return AccessCorridor.RouteLane(access, owner != Entity.Null);
             }
 
             /// <summary>JR-T-058: the car is on a route road edge &lt;-&gt; spot: its current lane or one of its first navigation lanes is route.</summary>
@@ -862,7 +895,7 @@ namespace JunctionRules.Systems
             /// <see cref="AccessCorridor.NearReach"/> (cars only, at most AccessClear.MaxFeeders); a car's current lane and first
             /// navigation lanes that are access lanes (SideConnection car lanes) are added. Cached per lane and frame.
             /// </summary>
-            private void NearAccessLanes(Entity walkLane, Curve c, int pedFlags, bool pedStreet, ref FixedList128Bytes<Entity> accs)
+            private void NearAccessLanes(Entity walkLane, Curve c, int pedFlags, bool pedStreet, ref FixedList512Bytes<Entity> accs)
             {
                 bool known = m_Near.TryGetValue(walkLane, out NearAccesses na);
                 if (!known) na = default;
@@ -878,10 +911,11 @@ namespace JunctionRules.Systems
                 if (na.Gate == 1) { Add(AccessClearCounts.CorridorNearSkipped, 1); return; }
                 if (na.Searched != 0 && unchecked(m_Frame - na.Frame) < AccessCorridor.NearCacheFrames)
                 {
-                    for (int k = 0; k < na.Accs.Length && accs.Length < accs.Capacity; k++) if (!accs.Contains(na.Accs[k])) accs.Add(na.Accs[k]);
+                    CopyNear(in na, ref accs);
                     return;
                 }
                 na.Accs.Clear();
+                na.Cars.Clear();
                 na.Searched = 1;
                 na.Frame = m_Frame;
                 Add(AccessClearCounts.CorridorNearSearches, 1);
@@ -903,12 +937,20 @@ namespace JunctionRules.Systems
                     }
                     if (!Candidate(car, out _, out _, out _) || !RouteCar(car, cl)) continue;
                     Add(AccessClearCounts.RouteCars, 1);
-                    if (na.Accs.Length >= na.Accs.Capacity) { full = true; continue; }
-                    if (!na.Accs.Contains(car)) na.Accs.Add(car);
+                    // JR-T-058b (review F4): route cars have their own list (63 > MaxRouteCars 24): access lanes never crowd them out
+                    if (na.Cars.Length >= na.Cars.Capacity) { full = true; continue; }
+                    if (!na.Cars.Contains(car)) na.Cars.Add(car);
                 }
                 if (full) Add(AccessClearCounts.RouteCapHits, 1);
                 m_Near[walkLane] = na;
+                CopyNear(in na, ref accs);
+            }
+
+            /// <summary>JR-T-058b: the near access lanes then the near route cars into the walker's list (63: 15 overlap + 15 near accesses + 24 cars fit).</summary>
+            private static void CopyNear(in NearAccesses na, ref FixedList512Bytes<Entity> accs)
+            {
                 for (int k = 0; k < na.Accs.Length && accs.Length < accs.Capacity; k++) if (!accs.Contains(na.Accs[k])) accs.Add(na.Accs[k]);
+                for (int k = 0; k < na.Cars.Length && accs.Length < accs.Capacity; k++) if (!accs.Contains(na.Cars[k])) accs.Add(na.Cars[k]);
             }
 
             /// <summary>
@@ -970,7 +1012,7 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>The access lanes (SideConnection car lanes) one walking lane overlaps, added once each (at most 15).</summary>
-            private void AddAccesses(Entity walkLane, ref FixedList128Bytes<Entity> accs)
+            private void AddAccesses(Entity walkLane, ref FixedList512Bytes<Entity> accs)
             {
                 if (!m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov)) return;
                 for (int k = 0; k < ov.Length; k++)
@@ -1040,7 +1082,9 @@ namespace JunctionRules.Systems
                 }
                 bool hasCl = m_CarLaneObjData.TryGetComponent(car, out CarCurrentLane cl);
                 bool pr0 = false;
-                bool curSampled = hasCl && AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0));
+                // JR-T-058b (review F1): the building of the car's route lanes = the hold family (one episode with its route corridors)
+                Entity accM = Entity.Null, bldM = Entity.Null;
+                bool curSampled = hasCl && AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM));
                 if (m_TransformData.TryGetComponent(car, out Game.Objects.Transform ct) && curSampled)
                     AddPoint(ref cor.Pts, (ct.m_Position + math.forward(ct.m_Rotation) * back).xz, at);
                 bool passed = false;
@@ -1057,7 +1101,7 @@ namespace JunctionRules.Systems
                     for (int k = 0; k < n && tail < AccessCorridor.Tail; k++)
                     {
                         bool prk = false;
-                        if (AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk)))
+                        if (AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM)))
                         {
                             SampleLane(nav[k].m_Lane, nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y, ref cor.Pts, at, passed, ref tail);
                             AddCarLane(ref cor.Lanes, nav[k].m_Lane);
@@ -1066,6 +1110,7 @@ namespace JunctionRules.Systems
                     }
                 }
                 AddCarLane(ref cor.Lanes, access);
+                if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);
                 // fallback: the path was not read (no lanes): the access lane itself
                 if (cor.Pts.Count < 2)
                 {
@@ -1108,9 +1153,9 @@ namespace JunctionRules.Systems
                 int n = hasNav ? math.min(nav.Length, AccessClear.MaxNavLanes) : 0;
                 bool started = false, ended = false;
                 float lead = 0f, sampled = 0f;
-                Entity accessLane = Entity.Null;
+                Entity accessLane = Entity.Null, building = Entity.Null;
                 // the car's stop span is read only on its ROUTE lanes (a pedestrian street's length stays walker space)
-                if (IsRouteLane(cl.m_Lane, ref ped, ref accessLane))
+                if (IsRouteLane(cl.m_Lane, ref ped, ref accessLane, ref building))
                 {
                     AddCarLane(ref cor.Lanes, cl.m_Lane);
                     // on the route: from the car's rear (its body is car space too)
@@ -1126,7 +1171,7 @@ namespace JunctionRules.Systems
                 for (int k = 0; k < n && !ended; k++)
                 {
                     CarNavigationLane nl = nav[k];
-                    AccessCorridor.RouteAction step = AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane), started, ended);
+                    AccessCorridor.RouteAction step = AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane, ref building), started, ended);
                     if (step == AccessCorridor.RouteAction.Stop) break;
                     if (!m_CurveData.TryGetComponent(nl.m_Lane, out Curve nc)) break;
                     float l = math.abs(nl.m_CurvePosition.y - nl.m_CurvePosition.x) * nc.m_Length;
@@ -1148,9 +1193,19 @@ namespace JunctionRules.Systems
                 if (cor.Pts.Count >= AccessCorridor.MaxPoints) Add(AccessClearCounts.RouteCapHits, 1);
                 cor.Lead = lead;
                 cor.Zone = (byte)AccessCorridor.ZoneOf(true, ped);
-                cor.Key = accessLane != Entity.Null ? AccessCorridor.RouteKey(accessLane.Index, accessLane.Version) : AccessCorridor.RouteKey(car.Index, car.Version);
-                cor.Family = accessLane != Entity.Null ? AccessCorridor.Key(accessLane.Index, accessLane.Version) : cor.Key;
-                if (cor.Pts.Count < 2) { cor.Pts = default; return cor; }
+                // JR-T-058b (review F1): keyed by the route's BUILDING (every car on it shares the key, also a car already past the
+                // access), else by its access lane; never by the car (a new car must not restart a walker's 20 s)
+                if (building != Entity.Null)
+                {
+                    cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);
+                    cor.Family = AccessCorridor.BuildingFamily(building.Index, building.Version);
+                }
+                else if (accessLane != Entity.Null)
+                {
+                    cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);
+                    cor.Family = AccessCorridor.Key(accessLane.Index, accessLane.Version);
+                }
+                if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }
                 cor.Closed = 1;
                 AccessCorridor.Finish(ref cor.Pts, carHalf);
                 Add(AccessClearCounts.RouteBuilt, 1);

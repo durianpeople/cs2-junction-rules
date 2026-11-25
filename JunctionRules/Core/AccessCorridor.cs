@@ -39,8 +39,10 @@ namespace JunctionRules.Core
     /// JR-T-058 (1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route from the road edge to where it stops at / enters the
     /// building is car space: the access lane, the building's / lot's own sub-net car lanes and aisles, up to the parking bay
     /// (its target pose off the lane curve), drop-off, garage / connection entry or area connection; and back out from the bay
-    /// to the road. A ROUTE corridor per car on it (<see cref="RouteAhead"/> m along its path ahead, key per access lane
-    /// <see cref="RouteKey"/>) closes like the mouth corridor, the reach measured along the route (<see cref="RouteCloses"/>).
+    /// to the road. A ROUTE corridor per car on it (<see cref="RouteAhead"/> m along its path ahead, key per building
+    /// <see cref="RouteKey"/>, JR-T-058b) closes like the mouth corridor, the reach measured along the route (<see cref="RouteCloses"/>).
+    /// JR-T-058b: every corridor of one building is one hold episode per walker (<see cref="BuildingFamily"/>), so the 20 s max
+    /// wait holds whichever car or corridor holds them.
     /// Walkers on the building's own paths and the pedestrian street find it by the cached, capped proximity search.
     /// A pedestrian-street access is an access like any other, but the street's own length is not car route
     /// (<see cref="MouthSamples"/>: a mouth corridor on a pedestrian street keeps only the route lanes).
@@ -131,19 +133,35 @@ namespace JunctionRules.Core
             /// <summary>JR-T-053c (re-review L3): the hold's max-wait cap, decided when the hold starts and kept for it (0 = no hold yet, 1 = capped, 2 = uncapped).</summary>
             public byte CapLatch;
             /// <summary>
-            /// JR-T-058: the access the hold episode belongs to (<see cref="Step"/>'s family; 0 = none). A hold at another corridor
-            /// key of the same access (its mouth corridor, a route corridor keyed by its access lane) within
-            /// <see cref="RejoinSeconds"/> of the last judgement goes on with the same episode: same start, same max wait.
+            /// JR-T-058: the episode's FAMILY (<see cref="Step"/>'s family; 0 = none). JR-T-058b (review F1): the building the
+            /// corridor's route belongs to (<see cref="BuildingFamily"/>; the access lane's key when no building is read). A hold
+            /// at another key of the same family goes on with the same episode (same start, same max wait, same release), however
+            /// long ago the last judgement was; another family only within <see cref="RejoinSeconds"/> (<see cref="ContinuesEpisode"/>).
             /// </summary>
             public uint Family;
         }
 
         /// <summary>
-        /// JR-T-058: a hold at another key of the same access this soon after the last judgement continues the episode (live-like
-        /// drop-off model: a walker at the margin of a queue on one route switched between the access's mouth and route corridor
-        /// 135 times in 189 s, each switch a fresh episode, so the 20 s max wait never fired).
+        /// JR-T-058: a hold at a key of ANOTHER family this soon after the last judgement continues the episode (JR-T-058b, review
+        /// F1: the 20 s max wait is per walker, whichever car or corridor holds them; a walker held alternately by the corridors
+        /// of two buildings keeps one episode). Live-like drop-off model (JR-T-058): a walker at the margin of a queue switched
+        /// between corridors 135 times in 189 s, each switch a fresh episode, so the 20 s max wait never fired. The same family
+        /// goes on without a time limit (as the same key always did, until the sweep drops the state). JR-T-058b: 20 s (was 5 s):
+        /// a walker held again by another family within one max wait keeps its clock; at 5 s the model's pedestrian-street
+        /// walkers were held 23.7-29.3 s in all over two episodes (aisle, mouth key vs building key).
         /// </summary>
-        public const float RejoinSeconds = 5f;
+        public const float RejoinSeconds = 20f;
+
+        /// <summary>JR-T-058b: the episode key slot of a building family (<see cref="BuildingFamily"/>).</summary>
+        public const int FamilySlot = 10;
+
+        /// <summary>
+        /// JR-T-058b (review F1): the hold episode FAMILY of every corridor of one building (its accesses' mouth corridors and
+        /// every car's route corridor to / from it): the building entity (top owner building of the route lanes). Never equal to
+        /// a corridor key.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint BuildingFamily(int buildingIndex, int buildingVersion) => AccessClear.EdgeKey(buildingIndex, buildingVersion, FamilySlot, true);
 
         /// <summary>The corridor episode key of one access lane (entity index, version); never 0.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -516,13 +534,15 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
-        /// JR-T-058: a hold at <paramref name="key"/> continues the walker's running episode (another key) when both belong to the
-        /// same access (<paramref name="family"/> != 0) and the episode was judged within <see cref="RejoinSeconds"/>.
+        /// JR-T-058 / JR-T-058b (review F1): a hold at <paramref name="key"/> continues the walker's running episode (another key):
+        /// always when both belong to the same family (<paramref name="family"/> != 0: one building, whichever car or corridor
+        /// holds them); for another family only when the episode was judged within <see cref="RejoinSeconds"/>. Family 0 (no
+        /// family read) never continues: each key is its own episode (1.6.6).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ContinuesEpisode(in WalkerState w, uint key, uint family, uint frame) =>
-            family != 0 && w.Family == family && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0
-            && unchecked(frame - w.Hold.Last) <= RejoinSeconds * AccessClear.FramesPerSecond;
+            family != 0 && w.Family != 0 && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0
+            && (w.Family == family || unchecked(frame - w.Hold.Last) <= RejoinSeconds * AccessClear.FramesPerSecond);
 
         // ---- JR-T-058 (JR 1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route between the road edge and the spot ----
         //
@@ -553,10 +573,13 @@ namespace JunctionRules.Core
         public const int MaxRouteBuildsPerFrame = 96;
 
         /// <summary>
-        /// JR-T-058 (main 26 Nov): a walking lane at least this wide (NetLaneData.m_Width, m) on a public road edge is a PEDESTRIAN
-        /// STREET's own surface (live "Tiled Pedestrian Lane 8"; road pavements are "Pedestrian Lane 2 / 3 / 4", at most 4 m).
+        /// Game.Net.CarLaneFlags.PublicOnly (mirrored): the game's "no private traffic" car lane (PathUtils: RuleFlags.ForbidPrivateTraffic;
+        /// private cars use it only to reach their start / end, as on a bus lane).
         /// </summary>
-        public const float PedStreetLaneWidth = 6f;
+        public const uint CarLanePublicOnly = 0x8000u;
+
+        /// <summary>Game.Net.CarLaneFlags.SideConnection (mirrored): a building access car lane.</summary>
+        public const uint CarLaneSideConnection = 0x8u;
 
         /// <summary>Game.Vehicles.CarLaneFlags mirrored (navigation lane flags; decompile CarNavigationSystem 1004-1047): the element where the car stops / enters.</summary>
         public const uint NavTransformTarget = 0x8u, NavParkingSpace = 0x10u, NavConnection = 0x1000000u, NavArea = 0x4000000u;
@@ -576,9 +599,10 @@ namespace JunctionRules.Core
         public const int RouteKeySlot = 9;
 
         /// <summary>
-        /// JR-T-058: the hold episode key of a route corridor: its ACCESS lane (every car using that access shares it, so the 20 s
-        /// max wait is per walker and access, as at the mouth, not per car: a queue of cars never adds up waits); a car whose
-        /// route read holds no access lane (inside a garage) keys by the car itself. Never equal to the mouth key of the same lane.
+        /// JR-T-058: the hold episode key of a route corridor. JR-T-058b (review F1): the BUILDING the route belongs to (every car
+        /// on its routes shares it, wherever the car is: a car already past the access has no access lane in its current + next 8
+        /// lanes and was keyed by itself, so each next car restarted the walker's 20 s); the access lane only when no building lane
+        /// is read (a drive straight into a building). Never the car. Never equal to the mouth key of the same lane.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static uint RouteKey(int laneOrCarIndex, int version) => AccessClear.EdgeKey(laneOrCarIndex, version, RouteKeySlot, true);
@@ -629,10 +653,24 @@ namespace JunctionRules.Core
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool MouthSamples(bool pedStreet, bool routeLane) => !pedStreet || routeLane;
 
-        /// <summary>JR-T-058: a public walking lane (not a crossing, not a side connection) this wide is a pedestrian street's own surface.</summary>
+        /// <summary>
+        /// JR-T-058b (review F3): the road edge / node is a PEDESTRIAN STREET by the game's own marker: it has through car lanes (not
+        /// building accesses) and every one of them is PublicOnly (the game's "no private traffic" lane: only service vehicles
+        /// drive it, private cars only to reach a building on it), and its prefab is not a public-transport road
+        /// (RoadPrefab.m_RoadType PublicTransport = Layer.PublicTransportRoad: a bus-only road keeps its pavements). A road with
+        /// wide pavements, or with bus lanes beside normal lanes, is not one, whatever its walking lanes' width.
+        /// </summary>
+        public static bool PedStreetRoad(int carLanes, int publicOnlyCarLanes, bool publicTransportRoad) =>
+            carLanes > 0 && publicOnlyCarLanes == carLanes && !publicTransportRoad;
+
+        /// <summary>JR-T-058b: one car lane of an edge / node counted for <see cref="PedStreetRoad"/>: a through car lane (not an access).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool PedStreetLane(float laneWidth, int pedestrianLaneFlags) =>
-            laneWidth >= PedStreetLaneWidth && (pedestrianLaneFlags & (ZebraSections.PedestrianCrosswalk | PedestrianSideConnection)) == 0;
+        public static bool PedStreetCounts(uint carLaneFlags) => (carLaneFlags & CarLaneSideConnection) == 0;
+
+        /// <summary>JR-T-058b: a walking lane of a pedestrian street (<see cref="PedStreetRoad"/>) is its own surface unless it is a crossing or a side connection.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool PedStreetLane(bool ownerPedStreet, int pedestrianLaneFlags) =>
+            ownerPedStreet && (pedestrianLaneFlags & (ZebraSections.PedestrianCrosswalk | PedestrianSideConnection)) == 0;
 
         /// <summary>
         /// JR-T-058: the route metres (from point 0) of the point of the car's path nearest (x, z) by clearance (the same
