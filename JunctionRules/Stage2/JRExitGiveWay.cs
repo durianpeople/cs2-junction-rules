@@ -228,7 +228,7 @@ namespace JunctionRules.Stage2
                         ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes);
                 if (!boxed || !m_BoxRule)
                     roomJoin = HasRoomPast(lane, 1f, inverse, length, -1f, Entity.Null, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
-                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes);
+                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, joinRoom: true);   // JR-T-058m (057 review F3): walking pace = no credit
                 // 0.4.12 (G28): the same-exit-lane exception replaces the room past the box (counter shared with G22)
                 if (boxed && !roomBox && m_G28JoinLane != Entity.Null && m_G28JoinLane == joinNav.m_Lane) { roomBox = true; m_G28Used = true; }
             }
@@ -1391,7 +1391,7 @@ namespace JunctionRules.Stage2
             // a boxed one past the band, above). Without it the vehicle would stop across the lanes it crossed.
             if (!busy && (!boxed || !m_BoxRule))
                 roomJoin = HasRoomPast(road, t, false, roadCurve.m_Length, -1f, Entity.Null, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes);
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, joinRoom: true);   // JR-T-058m (057 review F3): walking pace = no credit
             // 0.4.12 (G27): label only (see the drive-lane judgement): boxed is known also when the gap scan holds the exit.
             if (busy && m_BoxRule) boxed = ExitInBand(road, t, ref carLanes, ref curves);
             m_ExitBlockerStanding = busy && m_LastBlockerStanding;

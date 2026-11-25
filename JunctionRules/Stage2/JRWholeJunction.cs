@@ -942,14 +942,16 @@ namespace JunctionRules.Stage2
         /// box / band ahead of the car and take exit room first (RoomScan.AddQueued); path lanes owned by
         /// <paramref name="boxNode"/> (further lanes of the same boxed junction) likewise. The zebra rule passes -1 /
         /// Entity.Null: exactly the 0.4.1 scan. JR-T-022e: <paramref name="lookPast"/> false = never the look-past (the free-now
-        /// rule alone, also with the setting on).
+        /// rule alone, also with the setting on). JR-T-057 / JR-T-058m: <paramref name="zebraRoom"/> (zebra rooms) and
+        /// <paramref name="joinRoom"/> (building exit join rooms): in credit mode a vehicle at or below the walking pace gets no
+        /// braking-distance credit (StopPoint.ZebraCredit).
         /// </summary>
         private unsafe bool HasRoomPast(Entity lane, float fromDriving, bool inverse, float length, float queueFrom, Entity boxNode, Entity self, float safeTimeStep,
             ref ComponentLookup<Game.Net.CarLane> carLanes, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves,
             ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars,
             ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, bool sideObstacles = false, bool freeNow = false,
-            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false)
+            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false, bool joinRoom = false)
         {
             RoomScan scan = RoomScan.Begin(m_VehicleLength, m_RoomMargin);
             // 0.4.10 (G19): yellow boxes count only room that is free now (no credit for a moving queue); zebras keep the credit.
@@ -963,8 +965,9 @@ namespace JunctionRules.Stage2
             scan.Sight.SetSelf(self.Index, self.Version);
             scan.Sight.SetViewer(ViewerLarge(self, ref prefabRefs, ref prefabCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
             scan.WalkingPace = LookTuning.WalkingPace(m_Tuning);   // JR-T-056: a seen vehicle this slow or slower stands (0 = off)
-            // JR-T-057 (review F3 of JR-T-056): a zebra room in credit mode gives a vehicle at or below the walking pace no credit
-            scan.ZebraWalkingPace = zebraRoom && !freeNow;
+            // JR-T-057 (review F3 of JR-T-056): a zebra room in credit mode gives a vehicle at or below the walking pace no credit.
+            // JR-T-058m (review F3 of JR-T-057, main 26 Nov: uniform): the exit join rooms (JRExitGiveWay) in credit mode too.
+            scan.ZebraWalkingPace = (zebraRoom || joinRoom) && !freeNow;
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's
             // position unknown: the 50 m along the path fallback (never longer than the radius allows); no distance = nothing seen.
             float2 eye = default;

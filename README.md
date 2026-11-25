@@ -49,7 +49,8 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
 
 **Leaving and entering buildings.**
 - A vehicle leaving any building stops before the pavement and pulls out only when the lanes it crosses and the
-  lane it joins are clear, with room for its whole length.
+  lane it joins are clear, with room for its whole length (a vehicle on that lane at walking pace or slower counts as
+  standing; so does one past a zebra the car checks room beyond, whatever the look-past setting).
 - At a building access the pavement is not a zebra: cars going in or out have the right of way. They still stop for
   anyone actually in their way, but not for people standing beside it. A marked zebra across an access stays a zebra.
 - A vehicle turning into a building across oncoming traffic gives way to that traffic.

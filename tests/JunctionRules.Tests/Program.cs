@@ -198,6 +198,8 @@ namespace JunctionRules.Tests
             ("JrT057RuleTests", JrT057RuleTests),
             ("JrT057MemoryTests", JrT057MemoryTests),
             ("JrT057RepoTests", JrT057RepoTests),
+            ("JrT058mJoinRoomTests", JrT058mJoinRoomTests),
+            ("JrT058mRepoTests", JrT058mRepoTests),
             ("Sight100Tests", Sight100Tests),
             ("SightModuleTests", SightModuleTests),
             ("GiveWaySightTests", GiveWaySightTests),

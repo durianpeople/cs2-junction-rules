@@ -577,7 +577,8 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-057 (review F3 of JR-T-056, main decided: one rule): a zebra room in credit mode (no <see cref="FreeNow"/>): a seen
         /// vehicle at or below <see cref="WalkingPace"/> gets no braking-distance credit (<see cref="StopPoint.ZebraCredit"/>,
-        /// applied by the caller where it knows the speed). False = the 1.6.6 credit.
+        /// applied by the caller where it knows the speed). False = the 1.6.6 credit. JR-T-058m (review F3 of JR-T-057, main
+        /// 26 Nov: uniform): set for the building exit join rooms in credit mode as well (HasRoomPast joinRoom).
         /// </summary>
         public bool ZebraWalkingPace;
         private bool m_HasProved;

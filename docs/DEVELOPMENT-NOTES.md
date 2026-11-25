@@ -275,6 +275,8 @@ PROBE-STAGE3-PAINT.md section 10.
   free-now (`ProvedFreeNow`); `ProvedHoldsInBox` (offline split only) is the stricter reading (held until it leaves the
   box), measured worse than look-past off on throughput. Harness: `s_SimProved` (ViewBlockerNumbersTests runs 9 / 10 =
   "proved-blocked off (zebra F3 only)" = 1.6.6). F3: `StopPoint.ZebraCredit` in ScanLane when `scan.ZebraWalkingPace`.
+  JR-T-058m (1.6.8, 057 review F3): `HasRoomPast(joinRoom: true)` at the two JRExitGiveWay join rooms sets the same
+  `scan.ZebraWalkingPace` (credit mode only), so a crawler at or below the walking pace gets no credit there too.
   JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
   look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
   rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns

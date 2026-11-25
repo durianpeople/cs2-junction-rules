@@ -251,7 +251,7 @@ namespace JunctionRules.Tests
                 && wj.Contains("else ProvedBlocked.Remove(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames);")
                 && wj.Contains("scan.BlockByQueued(qw.Index, qw.Version,"),
                 "job: memory only with the look-past; a remembered vehicle that no longer exists is removed (despawn); the 0.4.10 block notes evidence");
-            Check(wj.Contains("scan.ZebraWalkingPace = zebraRoom && !freeNow;") && wj.Contains("if (scan.ZebraWalkingPace) credit = StopPoint.ZebraCredit(v, credit, scan.WalkingPace);")
+            Check(wj.Contains("scan.ZebraWalkingPace = (zebraRoom || joinRoom) && !freeNow;") && wj.Contains("if (scan.ZebraWalkingPace) credit = StopPoint.ZebraCredit(v, credit, scan.WalkingPace);")
                 && Count(wj, "zebraRoom: true") == 2 && Count(zd, "zebraRoom: true") == 1,
                 "F3: the zebra rooms in credit mode (whole-junction zebra, soft zebra, drive-up) apply the walking pace to the credit");
             Check(br.Contains("ProvedBlocked.Records * ProvedBlocked.Words, Allocator.Persistent") && br.Contains("if (s_ProvedBlocked.IsCreated) s_ProvedBlocked.Dispose();")
