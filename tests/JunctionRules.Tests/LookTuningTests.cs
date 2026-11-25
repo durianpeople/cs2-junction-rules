@@ -11,34 +11,33 @@ namespace JunctionRules.Tests
         private static void LookTuningTests()
         {
             // ---- defaults = 0 = 1.5.0
-            int def = LookTuning.Pack(100f, 18, 2f, false);
-            Check(def == 0, $"tuning: the defaults (100 m, 18 km/h, large vehicles only, 2 s) pack to 0 ({def})");
+            int def = LookTuning.Pack(100f, 2f, false);
+            Check(def == 0, $"tuning: the defaults (100 m, large vehicles only, 2 s) pack to 0 ({def})");
             Check(LookTuning.SightMetres(0) == RoomScan.LookPastSightMetres && RoomScan.LookPastSightMetres == 100f, "tuning 0: look-ahead distance 100 m");
-            Check(LookTuning.MinSpeed(0) == RoomScan.LookPastMinSpeed && RoomScan.LookPastMinSpeed == 5f, "tuning 0: clearly moving 5 m/s");
-            Check(LookTuning.SpeedFromKmh(18) == 5f, "18 km/h is exactly 5 m/s in float arithmetic");
             Check(!LookTuning.AllVehiclesBlock(0), "tuning 0: large vehicles only block the view");
             Check(LookTuning.LookAhead(0) == ArrivalProjection.StockLookAhead && ArrivalProjection.StockLookAhead == 2f, "tuning 0: give-way look-ahead 2 s");
-            Check(LookTuning.Describe(0) == "driver's sight 100 m, clearly moving from 18 km/h, view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
+            Check(LookTuning.Describe(0) == "driver's sight 100 m, seen vehicles count at their stop point, view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
                 $"tuning 0 described for the log ({LookTuning.Describe(0)})");
 
             // ---- round trips over the slider ranges
             bool rt = true;
             for (int m = 25; m <= 250; m += 5)
-                for (int k = 5; k <= 50; k++)
-                    for (int h = 0; h <= 12; h++)
-                        foreach (bool all in new[] { false, true })
-                        {
-                            int t = LookTuning.Pack(m, k, h * 0.5f, all);
-                            if (LookTuning.SightMetres(t) != m || LookTuning.MinSpeedKmh(t) != k || LookTuning.MinSpeed(t) != (k == 18 ? 5f : LookTuning.SpeedFromKmh(k))
-                                || LookTuning.LookAhead(t) != h * 0.5f || LookTuning.AllVehiclesBlock(t) != all) rt = false;
-                        }
-            Check(rt, "tuning: every slider position packs and unpacks exactly (46 x 46 x 13 x 2)");
-            int clamped = LookTuning.Pack(9999f, 999, 99f, false);
-            Check(LookTuning.SightMetres(clamped) == 250f && LookTuning.MinSpeedKmh(clamped) == 50 && LookTuning.LookAhead(clamped) == 6f, "tuning: out-of-range values clamp to the slider ends");
-            int low = LookTuning.Pack(float.NaN, -3, -1f, true);
-            Check(LookTuning.SightMetres(low) == 25f && LookTuning.MinSpeedKmh(low) == 5 && LookTuning.LookAhead(low) == 0f && LookTuning.AllVehiclesBlock(low), "tuning: NaN / negative values clamp to the low ends");
-            Check(LookTuning.Pack(102f, 18, 2.2f, false) == 0, "tuning: values snap to the slider steps (102 m -> 100, 2.2 s -> 2)");
-            Check(LookTuning.Describe(LookTuning.Pack(50f, 30, 0f, true)) == "driver's sight 50 m, clearly moving from 30 km/h, view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
+                for (int h = 0; h <= 12; h++)
+                    foreach (bool all in new[] { false, true })
+                    {
+                        int t = LookTuning.Pack(m, h * 0.5f, all);
+                        if (LookTuning.SightMetres(t) != m || LookTuning.LookAhead(t) != h * 0.5f || LookTuning.AllVehiclesBlock(t) != all || (t & 0xFF00) != 0) rt = false;
+                    }
+            Check(rt, "tuning: every slider position packs and unpacks exactly (46 x 13 x 2); bits 8-15 (the 1.6.4 moving speed) stay 0");
+            int clamped = LookTuning.Pack(9999f, 99f, false);
+            Check(LookTuning.SightMetres(clamped) == 250f && LookTuning.LookAhead(clamped) == 6f, "tuning: out-of-range values clamp to the slider ends");
+            int low = LookTuning.Pack(float.NaN, -1f, true);
+            Check(LookTuning.SightMetres(low) == 25f && LookTuning.LookAhead(low) == 0f && LookTuning.AllVehiclesBlock(low), "tuning: NaN / negative values clamp to the low ends");
+            Check(LookTuning.Pack(102f, 2.2f, false) == 0, "tuning: values snap to the slider steps (102 m -> 100, 2.2 s -> 2)");
+            Check(LookTuning.Describe(LookTuning.Pack(50f, 0f, true)) == "driver's sight 50 m, seen vehicles count at their stop point, view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
+            // JR-T-055: a 1.6.4 tuning int with a moving speed in bits 8-15 reads the same apart from it (nothing reads those bits)
+            int old = LookTuning.Pack(50f, 0f, true) | (30 << 8);
+            Check(LookTuning.SightMetres(old) == 50f && LookTuning.AllVehiclesBlock(old) && LookTuning.LookAhead(old) == 0f, "JR-T-055: old bits 8-15 are ignored");
 
             // ---- A1: the sight radius
             Check(RoomScan.SightPast(10f) == RoomScan.SightPast(10f, 100f), "A1: SightPast default = 100 m");
@@ -48,15 +47,10 @@ namespace JunctionRules.Tests
             near.Add(2f, 4.2f, 4f, 1, 1, 8f); near.Add(60f, 4.2f, 0f, 2, 1, 0f); near.FinishLookPast();
             Check(near.HasRoom && near.BeyondSightSkipped == 1, "A1: a standing car beyond a 40 m look-ahead is not read");
 
-            // ---- A2: the clearly moving speed
+            // ---- A2 (the clearly moving speed): gone in 1.6.5 (JR-T-055, owner ruling 25 Nov 2026); the speed no longer decides
             RoomScan s5 = RoomScan.Begin(4.2f, 1f); s5.FreeNow = true; s5.LookPast = true;
-            s5.Add(1f, 4.2f, 3f, 1, 1, 8f); s5.FinishLookPast();
-            RoomScan s10 = RoomScan.Begin(4.2f, 1f); s10.FreeNow = true; s10.LookPast = true; s10.MinSpeed = LookTuning.SpeedFromKmh(36);
-            s10.Add(1f, 4.2f, 3f, 1, 1, 8f); s10.FinishLookPast();
-            Check(s5.HasRoom && s5.AdmittedByLookPast && !s10.HasRoom && s10.BlockerIndex == 1, "A2: an 8 m/s car carries on at 18 km/h, counts as standing at 36 km/h (10 m/s)");
-            RoomScan q10 = RoomScan.Begin(4.2f, 1f); q10.FreeNow = true; q10.LookPast = true; q10.MinSpeed = 10f;
-            q10.AddQueued(4.2f, 8f, 7, 1); q10.Add(1f, 4.2f, 3f, 1, 1, 12f); q10.FinishLookPast();
-            Check(!q10.HasRoom && q10.Refusal == (byte)LookPastRefusal.SlowAhead && q10.BlockerIndex == 7, "A2: a queued car slower than the setting holds the car (slow ahead)");
+            s5.Add(1f, 4.2f, 3f, 1, 1, 1f); s5.FinishLookPast();
+            Check(s5.HasRoom && s5.AdmittedByLookPast, "JR-T-055: a car at 1 m/s past the box, not braking, carries on (1.6.4: held below 18 km/h)");
 
             // ---- A3: who blocks the view (path order, no eye)
             RoomScan lg = RoomScan.Begin(4.2f, 1f); lg.FreeNow = true; lg.LookPast = true;
@@ -82,11 +76,11 @@ namespace JunctionRules.Tests
             Check(!ExitGiveWay.VehicleBlocks(30f, false, 10f, 5f, 0f, 0f) && ExitGiveWay.VehicleBlocks(4f, false, 10f, 5f, 0f, 0f), "A4 exit: 0 s keeps braking distance and presence only");
 
             // ---- retired refusals keep their ids (never renumbered)
-            Check((byte)LookPastRefusal.SlowAhead == 1 && (byte)LookPastRefusal.ViewEndsAtLarge == 2 && (byte)LookPastRefusal.BeyondSight == 3
+            Check((byte)LookPastRefusal.SlowAhead == 1 && (byte)LookPastRefusal.FollowedStops == 10 && (byte)LookPastRefusal.ViewEndsAtLarge == 2 && (byte)LookPastRefusal.BeyondSight == 3
                 && (byte)LookPastRefusal.Building == 4 && (byte)LookPastRefusal.LargeQueuedAhead == 5 && (byte)LookPastRefusal.QueuePushedByZebra == 6
-                && (byte)LookPastRefusal.QueuePushedByBox == 7, "why-slowed: refusal ids unchanged (2, 4, 5 retired, never reused)");
+                && (byte)LookPastRefusal.QueuePushedByBox == 7, "why-slowed: refusal ids unchanged (1, 2, 4, 5 retired, never reused; 10 = followed_vehicle_stops, JR-T-055)");
             string zs = File.ReadAllText(Path.Combine(RepoRoot(), "JunctionRules", "Core", "ZebraSections.cs"));
-            Check(!zs.Contains("LookPastRefusal.ViewEndsAtLarge") && !zs.Contains("LookPastRefusal.Building") && !zs.Contains("LookPastRefusal.LargeQueuedAhead"),
+            Check(!zs.Contains("LookPastRefusal.SlowAhead") && !zs.Contains("LookPastRefusal.ViewEndsAtLarge") && !zs.Contains("LookPastRefusal.Building") && !zs.Contains("LookPastRefusal.LargeQueuedAhead"),
                 "why-slowed: the scan never sets a retired refusal");
 
             // ---- wiring: settings -> handoff -> bridge -> job
@@ -97,18 +91,20 @@ namespace JunctionRules.Tests
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             string wj = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRWholeJunction.cs"));
             string eg = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
-            Check(set.Contains("BoxLookAheadMetres = (int)RoomScan.LookPastSightMetres;") && set.Contains("BoxMovingSpeedKmh = LookTuning.DefaultSpeedKmh;")
+            Check(set.Contains("BoxLookAheadMetres = (int)RoomScan.LookPastSightMetres;") && !set.Contains("BoxMovingSpeedKmh =")
                 && set.Contains("BoxViewBlockers = BoxViewBlockers.LargeVehicles;") && set.Contains("GiveWayLookAheadSeconds = ArrivalProjection.StockLookAhead;"),
-                "settings: defaults 100 m, 18 km/h, large vehicles only, 2 s");
+                "settings: defaults 100 m, large vehicles only, 2 s (JR-T-055: no moving-speed setting)");
+            Check(!set.Contains("public int BoxMovingSpeedKmh") && !set.Contains("GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxMovingSpeedKmh))"),
+                "JR-T-055: the A2 slider is gone (property, label, description); an old saved value has no property to land on and is skipped");
             Check(set.Contains("[SettingsUISlider(min = LookTuning.SightMin, max = LookTuning.SightMax, step = LookTuning.SightStep") && set.Contains("[SettingsUISlider(min = LookTuning.LookAheadMin, max = LookTuning.LookAheadMax, step = LookTuning.LookAheadStep")
                 && LookTuning.SightMin == 25f && LookTuning.SightMax == 250f && LookTuning.SightStep == 5f && LookTuning.LookAheadMin == 0f && LookTuning.LookAheadMax == 6f && LookTuning.LookAheadStep == 0.5f, "settings: slider ranges 25-250 m step 5, 0-6 s step 0.5");
-            foreach (string key in new[] { "BoxLookAheadMetres", "BoxMovingSpeedKmh", "BoxViewBlockers", "GiveWayLookAheadSeconds" })
+            foreach (string key in new[] { "BoxLookAheadMetres", "BoxViewBlockers", "GiveWayLookAheadSeconds" })
                 Check(set.Contains($"GetOptionLabelLocaleID(nameof(JunctionRulesSettings.{key}))") && set.Contains($"GetOptionDescLocaleID(nameof(JunctionRulesSettings.{key}))"), $"settings: en-US label and description for {key}");
             Check(set.Contains("GetEnumValueLocaleID(BoxViewBlockers.LargeVehicles)") && set.Contains("GetEnumValueLocaleID(BoxViewBlockers.AllVehicles)"), "settings: en-US names for both view-blocker choices");
             Check(sw.Contains("TuningHandoff.Publish(") && br.Contains("AppliedTuning") && br.Contains("TuningHandoff.Requested"), "wiring: the switch system publishes the tuning, the bridge applies it per step");
             Check(nav.Contains("public int m_JRTuning;") && nav.Contains("m_JRTuning = ") && nav.Contains("AppliedTuning") && nav.Contains("m_JRTuning)"), "wiring: the copy's job carries m_JRTuning into the junction rules");
-            Check(wj.Contains("scan.Sight = SightView.Begin(m_Tuning);") && wj.Contains("LookTuning.MinSpeed(m_Tuning)") && wj.Contains("LookTuning.LookAhead(m_Tuning)"),
-                "wiring: the junction rules use A1, A2, A3 (box scan) and A4 (gap projection)");
+            Check(wj.Contains("scan.Sight = SightView.Begin(m_Tuning);") && !wj.Contains("MinSpeed") && wj.Contains("LookTuning.LookAhead(m_Tuning)"),
+                "wiring: the junction rules use A1, A3 (box scan) and A4 (gap projection); no moving speed (JR-T-055)");
             Check(eg.Contains("LookTuning.LookAhead(m_Tuning)"), "wiring: the exit give-way uses A4");
             Check(!zs.Contains("LookPastLargeMargin") && !zs.Contains("GuaranteedTravel") && !zs.Contains("ViewEndsAt") && !zs.Contains("FinishSight"),
                 "rulings 1 / 3: no large-vehicle margin, no guaranteed travel, no view end, no sight finish");
@@ -122,36 +118,40 @@ namespace JunctionRules.Tests
         private static void ViewBlockerNumbersTests()
         {
             // JR-T-054 (1.6.4): every mode without the JR-T-042 cap (1.6.3 numbers: the JR-T-054 digest)
-            foreach (int mode in new[] { 0, 1, 2 })
+            // JR-T-055 (1.6.5): + two attribution runs (large only): no brake lights read, and the 1.6.4 moving speed kept on top
+            foreach (int run in new[] { 0, 1, 2, 3, 4 })
             {
-                string name = "1.6.4, " + (mode == 0 ? "large only (default)" : mode == 1 ? "all vehicles block" : "no vehicle blocks (split only)");
+                int mode = run > 2 ? 0 : run;
+                string name = "1.6.5, " + (run == 0 ? "large only (default)" : run == 1 ? "all vehicles block" : run == 2 ? "no vehicle blocks (split only)"
+                    : run == 3 ? "split: no brake lights read (moving = carries on)" : "split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)");
                 s_SimBlockers = mode;
+                s_SimStopSplit = run == 3 ? 1 : run == 4 ? 2 : 0;
                 try
                 {
-                    int viol = 0, nose = 0; bool drained = true;
+                    int viol = 0, nose = 0, resid = 0; bool drained = true;
                     for (int seed = 1; seed <= 20; seed++)
                         foreach (int which in new[] { 0, 1, 2 })
                         {
                             SimLane Make() => which == 0 ? Alderwood(ExitBands.MergeGapMetres) : which == 1 ? Alderbrook(ExitBands.MergeGapMetres) : Chained(ExitBands.MergeGapMetres);
                             var on = SimRun(Make(), seed, true, 2400, 2400, true, false, out _, true);
-                            viol += on.violations; nose += on.nose; drained &= on.drained;
+                            viol += on.violations; nose += on.nose; resid += on.residual; drained &= on.drained;
                         }
-                    int pauses = 0, need = 0, stood = 0, look = 0, dead = 0;
+                    int pauses = 0, need = 0, stood = 0, look = 0, dead = 0, through = 0;
                     foreach (LpScene sc in LpScenes())
                         for (int seed = 1; seed <= 20; seed++)
                         {
                             LpResult on = LpRun(sc, seed, true);
-                            pauses += on.Pauses; need += on.Needless; stood += on.StoodSteps; drained &= on.Drained;
+                            pauses += on.Pauses; need += on.Needless; stood += on.StoodSteps; through += on.Through; drained &= on.Drained;
                             if (sc.HardStop) dead += on.StoodLook; else look += on.StoodLook;
                         }
                     VisibleStopTotals vs = VisibleStopRuns(false);
                     FbTally fb = FbReplay(FbLoad(), true);
-                    Console.WriteLine($"  JR-T-040 numbers, {name}: box set standing {viol}, nose {nose}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead;"
+                    Console.WriteLine($"  JR-T-055 numbers, {name}: box set standing {viol}, nose {nose}, light-change residual {resid}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through};"
                         + $" seen stop: set {vs.SetViolOn}, nose {vs.SetNoseOn}, scenes pauses {vs.PausesOn}, needless {vs.NeedOn}, stood {vs.StoodOn}, let in {vs.StoodLook} + {vs.StoodLookDead} dead;"
                         + $" Fernbrook held / needless / stood {fb.Held} / {fb.Needless} / {fb.Misjudged}");
-                    Check(drained && vs.Drained, $"JR-T-040 numbers, {name}: everything drains (no deadlock)");
+                    Check(drained && vs.Drained, $"JR-T-055 numbers, {name}: everything drains (no deadlock)");
                 }
-                finally { s_SimBlockers = 0; }
+                finally { s_SimBlockers = 0; s_SimStopSplit = 0; }
             }
         }
     }

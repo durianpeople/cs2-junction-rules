@@ -84,6 +84,7 @@ namespace JunctionRules.Tests
                 if (move > hard - v.Front) move = Math.Max(0f, hard - v.Front);
                 foreach (var band in SimBands(lane, v.Length))
                     if (v.Front <= band.b0 && v.Front + move > band.b0) v.EnteredByLook = v.LastLookAdmit;
+                v.PrevSpeed = v.Speed;   // JR-T-055: speed history (brake lights)
                 v.Speed = move / SimDt;
                 v.Front += move;
                 ahead = v;
@@ -315,15 +316,18 @@ namespace JunctionRules.Tests
                 OwnerOutcome bOff = OwnerCase(false, 8f, 8f, 2f, 0f, 4.2f, 56f, -1, 7f, 18f);
                 OwnerOutcome bOn = OwnerCase(true, 8f, 8f, 2f, 0f, 4.2f, 56f, -1, 7f, 18f);
                 Console.WriteLine($"  owner (b) in-box car slow: off min {bOff.MinSpeed:0.0}, on min {bOn.MinSpeed:0.0} m/s, on used look-past {bOn.LookUsed}");
-                Check(!bOn.LookUsed && bOn.MinSpeed == bOff.MinSpeed && bOn.StoppedAtLine == bOff.StoppedAtLine && !bOn.StoodInBox && bOn.MinSpeed < 3f,
-                    "owner (b): a slow car in the box -> X holds by the free-now rule, exactly as off");
+                // JR-T-055 (1.6.5, owner 25 Nov 2026 replaces the moving speed): the crawling car is not braking: it carries on, X may
+                // go by the look-past (1.6.4: below 18 km/h it counted as standing, the free-now rule decided, exactly as off)
+                Check(!bOn.StoodInBox && bOn.Cleared && bOn.MinSpeed >= bOff.MinSpeed,
+                    $"owner (b), 1.6.5: a slow car in the box that is not braking carries on: X never stands in the box, never slower than off (look-past used {bOn.LookUsed})");
                 // (c) the cars past the box crawl (2.5 m/s < minimum): free-now rule
                 OwnerOutcome cOff = OwnerCase(false, 8f, 8f, 0f, 2.5f, 4.2f, 56f, -1, 7f, 18f);
                 OwnerOutcome cOn = OwnerCase(true, 8f, 8f, 0f, 2.5f, 4.2f, 56f, -1, 7f, 18f);
                 Console.WriteLine($"  owner (c) cars past the box slow: off min {cOff.MinSpeed:0.0}, on min {cOn.MinSpeed:0.0} m/s, on used look-past {cOn.LookUsed}");
                 // JR-T-027 (1.2.0): the crawling cars count where they are; the in-box cars carry on and queue at their back
-                Check(!cOn.LookUsed && !cOn.StoodInBox && cOn.Cleared && cOn.MinSpeed >= cOff.MinSpeed && cOn.MinSpeed < 7f,
-                    "owner (c): slow cars past the box -> X brakes for them (they count where they are), never in the box, never worse than off");
+                // JR-T-055 (1.6.5): crawling at a steady speed (not braking) they carry on: X keeps more speed (1.6.4: they counted where they were)
+                Check(!cOn.StoodInBox && cOn.Cleared && cOn.MinSpeed >= cOff.MinSpeed,
+                    $"owner (c), 1.6.5: slow cars past the box that are not braking carry on: X never in the box, never worse than off (look-past used {cOn.LookUsed})");
                 // (d) the car just past the exit brakes as hard as it can, at every moment around X's decision (48 runs)
                 int dRuns = 0, dStoodIn = 0, dStoppedLine = 0, dLookThenBrake = 0;
                 foreach (float pr in new[] { 2f, 4f, 8f })
@@ -375,23 +379,31 @@ namespace JunctionRules.Tests
             c.Add(2f, 4.5f, 10f, 7, 1, 8f);   // 6 m: 8 >= 5.2
             c.FinishLookPast();
             Check(c.HasRoom && c.AdmittedByLookPast, "look-past: a car moving away whose guaranteed travel leaves the room lets the next car in");
+            // JR-T-055 (1.6.5): no speed threshold: a crawling car that is not braking carries on; braking, it stops after its own
+            // stop distance (3 m/s at 3 m/s2: 1.5 m, rear 2 + 1.5 = 3.5 < 5.2 = 4.2 + margin 1)
             RoomScan slow = RoomScan.Begin(4.2f, 1f);
             slow.FreeNow = true; slow.LookPast = true;
-            slow.Add(2f, 4.5f, 10f, 7, 1, RoomScan.LookPastMinSpeed - 0.5f);
+            slow.Add(2f, 4.5f, 10f, 7, 1, 3f);
             slow.FinishLookPast();
-            Check(!slow.HasRoom, "look-past: a crawling vehicle (below the minimum speed) gives no look-past room (G19 creeping queue)");
+            RoomScan slowBrakes = RoomScan.Begin(4.2f, 1f);
+            slowBrakes.FreeNow = true; slowBrakes.LookPast = true;
+            slowBrakes.AddSeen(2f, 4.5f, 10f, 7, 1, StopPoint.Travel(3f, true, 3f, 15f), false, default);
+            slowBrakes.FinishLookPast();
+            Check(slow.HasRoom && slow.AdmittedByLookPast && !slowBrakes.HasRoom && slowBrakes.BlockerIndex == 7,
+                "JR-T-055: a crawling car not braking carries on (room); the same car braking stops 1.5 m on: held, naming it (1.6.4: both held, below 18 km/h)");
             RoomScan q = RoomScan.Begin(4.2f, 1f);
             q.FreeNow = true; q.LookPast = true;
-            q.AddQueued(4.2f, 1f, 5, 1);   // a slow car crossing the box ahead
+            q.AddQueuedSeen(4.2f, -3f, StopPoint.Travel(1f, true, 2f, 15f), 5, 1, false, default);   // a slow car crossing the box ahead, braking: stops 0.25 m on, in the box
             q.Add(8f, 4.5f, 10f, 7, 1, 8f);
             q.FinishLookPast();
-            Check(!q.HasRoom && q.BlockerIndex == 5, "look-past: refused while a vehicle the car follows through the box is slow (names it)");
+            Check(!q.HasRoom && q.BlockerIndex == 5 && q.Refusal == (byte)LookPastRefusal.FollowedStops,
+                "JR-T-055: held while a vehicle the car follows through the box stops in it (braking; names it, followed_vehicle_stops)");
             RoomScan q2 = RoomScan.Begin(4.2f, 1f);
             q2.FreeNow = true; q2.LookPast = true;
-            q2.AddQueued(4.2f, 1f, 5, 1);
+            q2.AddQueued(4.2f, 1f, 5, 1);   // slow, not braking: it carries on
             q2.Add(30f, 4.5f, 0f, 7, 1, 0f);
             q2.FinishLookPast();
-            Check(q2.HasRoom && !q2.AdmittedByLookPast, "a slow vehicle ahead does not hold a car that has room free now (today's rule unchanged)");
+            Check(q2.HasRoom && !q2.AdmittedByLookPast, "a slow vehicle ahead that is not braking does not hold a car that has room free now");
             RoomScan st = RoomScan.Begin(4.2f, 1f);
             st.FreeNow = true; st.LookPast = true;
             st.Add(2f, 4.5f, 0f, 7, 1, 0f);
@@ -509,11 +521,16 @@ namespace JunctionRules.Tests
             // eye the road past a lorry / artic is all hidden, so it counts where it is (or, queued ahead, standing in the box):
             // measured 337 standing / 0 nose (1.6.0: 17436 / 2904; 1.5.0: 200 / 3). Guarded at the measure, small headroom.
             // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
-            Check(lookNose <= 1150 && lookViol <= 13600, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.4 level (nose {lookNose} <= 1150, {lookViol} <= 13600; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
+            // JR-T-055 (1.6.5, owner 25 Nov 2026: seen vehicles count at their predicted stop point, no moving speed): a slow queue
+            // that is not braking (creeping on, pulling away) now carries on: measured 48926 standing / 4750 nose (1.6.4: 12983 /
+            // 1094). WORSE (x3.8 / x4.3); attribution (ViewBlockerNumbersTests): 1.6.4's moving speed kept on top of the brake
+            // lights gives 9282 / 764; no brake lights read 83971 / 16469. Guarded ~3% above the measure.
+            Check(lookNose <= 4900 && lookViol <= 50400, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.5 level (nose {lookNose} <= 4900, {lookViol} <= 50400; 1.6.4: 1094 / 12983; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
             // JR-T-054b (review F2): the light-change residual (vehicles still in a box when the light turns) rose with the cap
             // removal: 1.6.3 3831, look-past off 5123, 1.6.4 measured 17199. Owner-accepted class; guarded ~2% above the measure.
-            Check(lookResid <= 17550, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.4 level ({lookResid} <= 17550; 1.6.3: 3831, look-past off {offResid})");
+            // JR-T-055 (1.6.5): measured 18533 (1.6.4: 17199): guarded ~3% above.
+            Check(lookResid <= 19100, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.5 level ({lookResid} <= 19100; 1.6.4: 17199; 1.6.3: 3831, look-past off {offResid})");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
             int totPausesOff = 0, totPausesOn = 0, needOff = 0, needOn = 0, stoodOff = 0, stoodOn = 0, stoodLook = 0, stoodLookDead = 0;
@@ -547,7 +564,9 @@ namespace JunctionRules.Tests
             // JR-T-042 (1.6.0-cap): measured 1310 / 746; pauses 13248, needless 1392 (the cap holds cars behind a lorry / artic
             // until it leaves the room standing: more pauses than 1.5.0's 11938, fewer needless than its 1800)
             // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
-            Check(stoodLook <= 7600 && stoodLookDead <= 1100, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.4 level ({stoodLook} <= 7600, dead stop {stoodLookDead} <= 1100; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
+            // JR-T-055 (1.6.5): measured 9938 / 1794 (1.6.4: 7226 / 1033), pauses 5032 (9177), needless 120 (1130): far fewer
+            // pauses, more standing in a box. Guarded ~3% above the measure.
+            Check(stoodLook <= 10250 && stoodLookDead <= 1850, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.5 level ({stoodLook} <= 10250, dead stop {stoodLookDead} <= 1850; 1.6.4: 7226 / 1033; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
             Check(totPausesOn <= 13300 && needOn <= 1860, $"look-past, unseen stop point: pauses and needless pauses stay at the measured 1.6.0-cap level ({totPausesOn} <= 13300, {needOn} <= 1860; 1.2.0 guard was 12150)");
             Check(allDrained, "look-past scenes drain (no deadlock), on and off");
 
@@ -566,8 +585,8 @@ namespace JunctionRules.Tests
             // JR-T-022b: the sight radius is cut lane by lane only when the driver's position is known (hasEye, set only with the look-past)
             // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints
             Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox) SightCut(ref scan, navCurve,")
-                && wj.Contains("credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb);")
-                && wj.Contains("lw.Index, lw.Version,\n                            BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
+                && wj.Contains("credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb);")
+                && wj.Contains("lw.Index, lw.Version, BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
                 && !wj.Contains("GuaranteedTravel")
                 && wj.Contains("RoomScan.BlocksView((int)d.m_SizeClass)"),
                 "job: sight radius per path lane from the driver's position; large = the prefab's game SizeClass, for vehicles past and queued in the box");
@@ -611,7 +630,7 @@ namespace JunctionRules.Tests
         /// at <paramref name="aheadSpeed"/>; <paramref name="gap"/> m beyond its front a car at <paramref name="beyondSpeed"/>.
         /// Does X have room (look-past on / off), and who blocks?
         /// </summary>
-        private static bool TruckRoom(bool lookPast, float aheadLen, float aheadSpeed, float beyondSpeed, float gap, out int blocker, bool twoElements = false)
+        private static bool TruckRoom(bool lookPast, float aheadLen, float aheadSpeed, float beyondSpeed, float gap, out int blocker, bool twoElements = false, bool slowBrake = false)
         {
             var lane = new SimLane { Name = "truck", End = 1000f, JunctionEnd = 1000f, Painted = new List<(float a, float b)> { (40f, 56f) }, TwoElementArtics = twoElements };
             float aheadFront = 56f + 2f + aheadLen;
@@ -621,6 +640,8 @@ namespace JunctionRules.Tests
                 new SimVehicle { Id = 3, Front = aheadFront, Length = aheadLen, Speed = aheadSpeed, VMax = aheadSpeed, Decel = aheadLen < 5f ? 5f : 3f, Accel = 1f },
                 new SimVehicle { Id = 9, Front = 30f, Length = 4.2f, Speed = 8f, VMax = 8f, Decel = 5f, Accel = 2.5f },
             };
+            // JR-T-055: slowBrake = the slow ones (under 5 m/s) slowed at their full deceleration over the last step (brake lights)
+            if (slowBrake) foreach (SimVehicle v in vs) if (v.Speed < 5f) v.PrevSpeed = v.Speed + v.Decel * SimDt;
             return SimRoomBlocker(lane, vs, vs[2], 40f, 56f, lookPast, out blocker);
         }
 
@@ -629,6 +650,7 @@ namespace JunctionRules.Tests
         {
             // the same scan as SimRoom for a lane with no light and no further box: queued ahead first, then past by position
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
+            s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
             scan.FreeNow = true;
             scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);
@@ -638,7 +660,7 @@ namespace JunctionRules.Tests
                 if (v == me || v.Front <= me.Front) continue;
                 foreach (SimVehicle o in SimElements(lane, v))   // JR-T-022c: an artic as trailer + tractor on a two-element lane
                 {
-                    if (o.Front - o.Length < b1) { if (o.Speed < 0.5f) scan.BlockBy(o.Id, 1); else scan.AddQueued(o.Length, o.Speed, o.Id, 1, SimLarge(o)); }
+                    if (o.Front - o.Length < b1) { if (o.Speed < 0.5f) scan.BlockBy(o.Id, 1); else scan.AddQueuedSeen(o.Length, o.Front - o.Length - b1, SimStop(o), o.Id, 1, SimLarge(o), default); }
                     else past.Add(o);
                 }
             }
@@ -646,7 +668,7 @@ namespace JunctionRules.Tests
             foreach (SimVehicle o in past)
             {
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
-                scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, SimLarge(o));
+                scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimLarge(o), default);   // JR-T-055
             }
             scan.FinishLookPast();
             blocker = scan.HasRoom ? 0 : scan.BlockerIndex;
@@ -668,18 +690,19 @@ namespace JunctionRules.Tests
             // ---- truck cases, decision snapshot (X 26 m before the exit; past it a vehicle 2 m past the exit, then a car beyond it)
             bool fastTruck = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out _);
             bool fastTruckOff = TruckRoom(false, 16.5f, 10f, 2.5f, 6f, out _);
-            bool slowTruck = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow);
+            bool slowTruck = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow, false, true);   // JR-T-055: braking (brake lights)
+            bool crawlTruck = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out _);                       // JR-T-055: steady 2.5 m/s, not braking
             bool truckHidesFast = TruckRoom(true, 16.5f, 10f, 10f, 2f, out int bHide);
             bool carSeesFast = TruckRoom(true, 4.2f, 10f, 10f, 2f, out _);
-            bool carSeesSlow = TruckRoom(true, 4.2f, 10f, 2.5f, 2f, out int bCar);
+            bool carSeesSlow = TruckRoom(true, 4.2f, 10f, 2.5f, 2f, out int bCar, false, true);
             Console.WriteLine($"  truck snapshot: fast artic, room behind the car beyond it free now: room {fastTruck} (off {fastTruckOff}); slow artic: {slowTruck} (blocker {bSlow}); "
                 + $"fast artic, a fast car close beyond it (hidden: not read): {truckHidesFast} (blocker {bHide}); fast car instead, the same car beyond (seen, credited): {carSeesFast}; fast car, a slow car close beyond: {carSeesSlow} (blocker {bCar})");
             Check(fastTruck && !fastTruckOff, "truck: a fast artic just past the box is seen and credited with its own position + guaranteed travel -> X goes (off: held)");
-            Check(!slowTruck && bSlow == 3, "truck: a slow artic (below the minimum speed) gives no look-past credit -> X waits, naming the artic");
+            Check(!slowTruck && bSlow == 3 && crawlTruck, "truck (JR-T-055): a slow artic braking stops close on -> X waits, naming the artic; the same artic crawling without braking carries on (1.6.4: held below 18 km/h)");
             // JR-T-022d (owner ruling 1): the car close beyond the artic is not read at all; the artic's own credit (travel less the
             // large-vehicle margin) gives X its room behind the artic
             Check(truckHidesFast && bHide == 0 && carSeesFast, "view: the car beyond an artic is not read (neither for nor against): X goes on the artic's own credit; an ordinary car does not block the view (the car beyond it is seen and credited)");
-            Check(!carSeesSlow && bCar == 4, "view: over an ordinary car X sees the slow car beyond it -> held by that car");
+            Check(!carSeesSlow && bCar == 4, "view: over an ordinary car X sees the slow car beyond it braking -> held by that car");
 
             // ---- truck cases, driven (the owner layout: X 22 m before the line, 2 cars in the box, then an artic and a car past the exit)
             OwnerOutcome tOn = OwnerCase(true, 8f, 10f, 0f, 0f, 4.2f, 56f, -1, 7f, 18f, 16.5f, 12f);
@@ -784,17 +807,18 @@ namespace JunctionRules.Tests
         private static void BoxArticTests()
         {
             // RoomScan: X 4.2 m + 1 m margin (needed 5.2). Trailer 12 m (rear 2 m past the box), tractor 5.5 m over its front by 1 m.
-            RoomScan Artic(bool lookPast, bool split, float speed, float travel, float beyondRear = -1f, float beyondSpeed = 0f, float beyondTravel = 0f, float rear0 = 2f)
+            RoomScan Artic(bool lookPast, bool split, float speed, float travel, float beyondRear = -1f, float beyondSpeed = 0f, float beyondTravel = 0f, float rear0 = 2f, bool brakes = false)
             {
                 RoomScan r = RoomScan.Begin(4.2f, 1f);
                 r.FreeNow = true; r.LookPast = lookPast; r.SightLeft = 40f;
                 float credit = speed > 0f ? travel + 2f * speed * 0.25f : 0f;
+                float stop = brakes ? StopPoint.Travel(speed, true, 3f, 13f) : StopPoint.Steady(speed);   // JR-T-055: braking 3 m/s2 (artic 13)
                 if (split)
                 {
-                    r.Add(rear0, 12f, credit, 3, 1, speed, true);           // trailer (named by its controller 3)
-                    r.Add(rear0 + 11f, 5.5f, credit, 3, 1, speed, true);    // tractor
+                    r.AddSeen(rear0, 12f, credit, 3, 1, stop, true, default);           // trailer (named by its controller 3)
+                    r.AddSeen(rear0 + 11f, 5.5f, credit, 3, 1, stop, true, default);    // tractor
                 }
-                else r.Add(rear0, 16.5f, credit, 3, 1, speed, true);  // the same artic as one object
+                else r.AddSeen(rear0, 16.5f, credit, 3, 1, stop, true, default);  // the same artic as one object
                 if (beyondRear >= 0f) r.Add(beyondRear, 4.2f, beyondTravel + 2f * beyondSpeed * 0.25f, 4, 1, beyondSpeed);
                 r.FinishLookPast();
                 return r;
@@ -802,8 +826,8 @@ namespace JunctionRules.Tests
             RoomScan fastSplit = Artic(true, true, 10f, 12f), fastWhole = Artic(true, false, 10f, 12f), fastOff = Artic(false, true, 10f, 12f);
             Check(fastSplit.HasRoom && fastSplit.AdmittedByLookPast && fastSplit.HiddenSeen == 0 && fastSplit.ElementsJoined == 1 && fastWhole.HasRoom && !fastOff.HasRoom,
                 "artic as trailer + tractor: a fast artic is credited like one object (the trailer does not hide its own tractor); off: held");
-            RoomScan slowSplit = Artic(true, true, 2.5f, 2f), slowWhole = Artic(true, false, 2.5f, 2f);
-            Check(!slowSplit.HasRoom && slowSplit.BlockerIndex == 3 && !slowWhole.HasRoom, "artic as trailer + tractor: a slow artic gives no credit (held, naming the artic)");
+            RoomScan slowSplit = Artic(true, true, 2.5f, 2f, brakes: true), slowWhole = Artic(true, false, 2.5f, 2f, brakes: true);
+            Check(!slowSplit.HasRoom && slowSplit.BlockerIndex == 3 && !slowWhole.HasRoom, "artic as trailer + tractor: a slow artic braking stops close on (held, naming the artic; JR-T-055)");
             // whole artic: rear 2, front 18.5; occupied after it 17.5. A fast car beyond it (rear 21): now 3.5 < 5.2 (pred 8.5 if seen)
             RoomScan beyondSplit = Artic(true, true, 10f, 12f, 21f, 8f, 5f), beyondWhole = Artic(true, false, 10f, 12f, 21f, 8f, 5f);
             Check(beyondSplit.HasRoom && beyondSplit.HiddenSeen == 1 && beyondWhole.HasRoom && beyondWhole.HiddenSeen == 1,
@@ -844,6 +868,8 @@ namespace JunctionRules.Tests
                 RoomScan on = off;
                 on.LookPast = true; on.SightLeft = 20f + (float)ra.NextDouble() * 40f;
                 float pos = (float)ra.NextDouble() * 6f - 2f;
+                // JR-T-055: a third visibly braking (they can only stop further on than where they are now)
+                float PastStop(float sp) => ra.Next(3) == 0 ? StopPoint.Travel(sp, true, 1f + (float)ra.NextDouble() * 14f, 15f) : StopPoint.Steady(sp);
                 int ops = ra.Next(1, 6);
                 for (int k = 0; k < ops; k++)
                 {
@@ -854,14 +880,15 @@ namespace JunctionRules.Tests
                     {
                         // an artic: trailer then tractor (coupled, overlap 0-1.5 m), the same name
                         float tl = 8f + (float)ra.NextDouble() * 6f, cl = 4f + (float)ra.NextDouble() * 3f, ov = (float)ra.NextDouble() * 1.5f;
+                        float ast = PastStop(sp);
                         off.Add(pos, tl, cr, id, 1); off.Add(pos + tl - ov, cl, cr, id, 1);
-                        on.Add(pos, tl, cr, id, 1, sp, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, true);
+                        on.AddSeen(pos, tl, cr, id, 1, ast, true, default); on.AddSeen(pos + tl - ov, cl, cr, id, 1, ast, true, default);
                         pos += tl - ov + cl + (float)ra.NextDouble() * 8f;
                     }
                     else
                     {
                         float l = 4f + (float)ra.NextDouble() * 12f;
-                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, large);
+                        off.Add(pos, l, cr, id, 1); on.AddSeen(pos, l, cr, id, 1, PastStop(sp), large, default);
                         pos += l + (float)ra.NextDouble() * 8f;
                     }
                 }
@@ -888,9 +915,13 @@ namespace JunctionRules.Tests
                     float ql = 4f + (float)rq.NextDouble() * 14f, qs = (float)rq.NextDouble() * 12f;
                     bool ql2 = rq.Next(3) == 0;
                     queuedLarge |= ql2;
-                    slowQueued |= qs < RoomScan.LookPastMinSpeed;
-                    off.AddQueued(ql); on.AddQueued(ql, qs, id, 1, ql2);
+                    // JR-T-055: a third of them visibly braking (observed 1-15 m/s2, car braking 15) or standing (speed under 0.6 m/s)
+                    float qstop = rq.Next(3) == 0 ? StopPoint.Travel(qs, true, 1f + (float)rq.NextDouble() * 14f, 15f) : StopPoint.Steady(qs < 0.6f ? 0f : qs);
+                    slowQueued |= qstop < StopPoint.CarriesOn;
+                    off.AddQueued(ql); on.AddQueuedSeen(ql, -(float)rq.NextDouble() * ql, qstop, id, 1, ql2, default);
                 }
+                // JR-T-055: past the box too, a third visibly braking (they can only stop further on than where they are now)
+                float PastStop(float sp) => rq.Next(3) == 0 ? StopPoint.Travel(sp, true, 1f + (float)rq.NextDouble() * 14f, 15f) : StopPoint.Steady(sp);
                 int nq = rq.Next(0, 3);
                 for (int k = 0; k < nq; k++) Queue(30 + k);
                 float pos = (float)rq.NextDouble() * 30f - 2f;
@@ -904,8 +935,9 @@ namespace JunctionRules.Tests
                     if (kind == 0)
                     {
                         float tl = 8f + (float)rq.NextDouble() * 6f, cl = 4f + (float)rq.NextDouble() * 3f, ov = (float)rq.NextDouble() * 1.5f;
+                        float ast = PastStop(sp);
                         off.Add(pos, tl, cr, id, 1); off.Add(pos + tl - ov, cl, cr, id, 1);
-                        on.Add(pos, tl, cr, id, 1, sp, true); on.Add(pos + tl - ov, cl, cr, id, 1, sp, true);
+                        on.AddSeen(pos, tl, cr, id, 1, ast, true, default); on.AddSeen(pos + tl - ov, cl, cr, id, 1, ast, true, default);
                         pos += tl - ov + cl + (float)rq.NextDouble() * 8f;
                     }
                     else if (kind == 1) { float ze = (float)rq.NextDouble() * 10f; off.ExtendPast(ze); on.ExtendPast(ze); }
@@ -914,17 +946,17 @@ namespace JunctionRules.Tests
                     else
                     {
                         float l = 4f + (float)rq.NextDouble() * 12f;
-                        off.Add(pos, l, cr, id, 1); on.Add(pos, l, cr, id, 1, sp, large);
+                        off.Add(pos, l, cr, id, 1); on.AddSeen(pos, l, cr, id, 1, PastStop(sp), large, default);
                         pos += l + (float)rq.NextDouble() * 8f;
                     }
                 }
                 on.FinishLookPast();
-                // JR-T-054 (1.6.4, owner 25 Nov 2026): a slow vehicle the car follows through the box holds it (it counts where it
-                // stands; 1.6.3 only refused the look-past, so the free-now room let the car in): the one place ON refuses more
+                // JR-T-054 (1.6.4) / JR-T-055 (1.6.5): a vehicle the car follows through the box that stops in it (standing or
+                // braking: its predicted stop point) holds the car; the free-now room let it in: the one place ON refuses more
                 if (off.HasRoom && !on.HasRoom)
                 {
                     if (!slowQueued) qViol++;
-                    else if (on.Refusal == (byte)LookPastRefusal.SlowAhead) qSlowHolds++;
+                    else if (on.Refusal == (byte)LookPastRefusal.FollowedStops) qSlowHolds++;
                     else qSlowOther++;
                 }
                 if (on.AdmittedByLookPast) qLookRuns++;
@@ -932,18 +964,18 @@ namespace JunctionRules.Tests
                 if (late) qLargeDiff += 0;   // JR-T-040: a queued large vehicle no longer switches the look-past off (it hides what is behind it)
             }
             Check(qViol == 0 && qLargeRuns > 5000 && qLookRuns > 1000,
-                $"JR-T-040: look-past with queued vehicles (large ones hide what follows them, path order without the eye) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals without a slow queued vehicle)");
+                $"JR-T-040: look-past with queued vehicles (large ones hide what follows them, path order without the eye) admits a superset of the setting off (40000 random scans, {qLargeRuns} with a queued large vehicle, {qLookRuns} admitted by the look-past, {qViol} refusals without a stopping queued vehicle)");
             Check(qSlowHolds > 0 && qSlowOther == 0,
-                $"JR-T-054: the extra refusals all come from a slow vehicle the car follows through the box (slow_vehicle_ahead: {qSlowHolds}, other {qSlowOther})");
+                $"JR-T-055: the extra refusals all come from a vehicle the car follows through the box that stops in it (followed_vehicle_stops: {qSlowHolds}, other {qSlowOther})");
 
             // ---- the sim's truck snapshot with the artic read as two elements: as the one-object artic
             bool fastTruck2 = TruckRoom(true, 16.5f, 10f, 2.5f, 6f, out _, true);
             bool fastTruck2Off = TruckRoom(false, 16.5f, 10f, 2.5f, 6f, out _, true);
-            bool slowTruck2 = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow2, true);
+            bool slowTruck2 = TruckRoom(true, 16.5f, 2.5f, 2.5f, 6f, out int bSlow2, true, true);
             bool hides2 = TruckRoom(true, 16.5f, 10f, 10f, 2f, out int bHide2, true);
             Console.WriteLine($"  truck snapshot, artic as trailer + tractor: fast {fastTruck2} (off {fastTruck2Off}); slow {slowTruck2} (blocker {bSlow2}); fast car close beyond {hides2} (blocker {bHide2})");
             Check(fastTruck2 && !fastTruck2Off && !slowTruck2 && bSlow2 == 3 && hides2 && bHide2 == 0,
-                "truck snapshot, artic as trailer + tractor: fast -> credited (off: held); slow -> no credit; the car close beyond it -> not read");
+                "truck snapshot, artic as trailer + tractor: fast -> credited (off: held); slow and braking -> held; the car close beyond it -> not read");
 
             // ---- driven, artic as two elements: as the one-object artic
             OwnerOutcome aOn = OwnerCase(true, 8f, 10f, 0f, 0f, 4.2f, 56f, -1, 7f, 18f, 16.5f, 12f, true);

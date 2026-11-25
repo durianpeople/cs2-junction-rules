@@ -67,7 +67,8 @@ namespace JunctionRules.Tests
             // JR-T-040 (1.6.0 owner rulings: uniform judging, no view end, hidden = not read): measured 3491 (1.5.0: 3); see BoxLookPastTests
             // JR-T-042 (1.6.0-cap): measured 42
             // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
-            Check(t.SetNoseOn <= 1200, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.4 level ({t.SetNoseOn} <= 1200; 1.6.0: 3491; 1.6.0-cap 50; 1.5.0: 3)");
+            // JR-T-055 (1.6.5, stop point; not-braking slow vehicles carry on): measured 5078 (1.6.4: 1135): WORSE; guarded ~3% above
+            Check(t.SetNoseOn <= 5250, $"seen stop: nose in a box on the scenario set stays at the measured 1.6.5 level ({t.SetNoseOn} <= 5250; 1.6.4: 1135; 1.6.0: 3491; 1.6.0-cap 50; 1.5.0: 3)");
             Check(t.NeedOn < t.NeedOff && t.PausesOn < t.PausesOff, $"seen stop: fewer needless pauses ({t.NeedOff} -> {t.NeedOn}) and pauses ({t.PausesOff} -> {t.PausesOn})");
             // measured 1.2.0 levels (1.1.0 on the same runs: scenario set 0, scenes let in 8 + 0), guarded against growth
             // JR-T-028 (LookPastMinSpeed 5 m/s, was 3: 579 / 282 / 335, pauses 12233, needless 1790): measured 57 / 247 / 288,
@@ -81,10 +82,12 @@ namespace JunctionRules.Tests
             // pauses 13798, needless 1434. Guarded at the measure, small headroom.
             // JR-T-054 (1.6.4: the cap is gone, owner 25 Nov 2026; the rise is owner accepted): measured about 11.9k / 5.56k / 328
             // (back toward 1.6.0: the offline sims have no eye, so the road past a view-blocking vehicle is not read).
-            Check(t.SetViolOn <= 12500 && t.StoodLook <= 5850 && t.StoodLookDead <= 360,
-                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.4 level (set {t.SetViolOn} <= 12500, scenes {t.StoodLook} <= 5850, dead {t.StoodLookDead} <= 360; 1.6.0: 19167 / 6203 / 555; 1.6.0-cap 320 / 240 / 360; 1.5.0: 211 / 261 / 309)");
+            // JR-T-055 (1.6.5): measured 45451 / 8074 / 585 (1.6.4: 11956 / 5562 / 328), pauses 6189 (9916), needless 339 (1183):
+            // WORSE standing, far fewer pauses. Guarded ~3% above the measure.
+            Check(t.SetViolOn <= 46800 && t.StoodLook <= 8320 && t.StoodLookDead <= 605,
+                $"seen stop: standing in a box by cars let in when the stop point closed after they committed stays at the measured 1.6.5 level (set {t.SetViolOn} <= 46800, scenes {t.StoodLook} <= 8320, dead {t.StoodLookDead} <= 605; 1.6.4: 11956 / 5562 / 328; 1.6.0: 19167 / 6203 / 555; 1.6.0-cap 320 / 240 / 360; 1.5.0: 211 / 261 / 309)");
             Check(t.PausesOn <= 13850 && t.NeedOn <= 1960, $"seen stop: pauses and needless pauses stay at the measured 1.6.0-cap level ({t.PausesOn} <= 13850, {t.NeedOn} <= 1960; 1.6.0 guard 13050)");
-            Check(RoomScan.LookPastMinSpeed == 5f, "JR-T-028: clearly moving = 5 m/s (a crawling, decelerating queue tail counts as standing)");
+            // JR-T-055 (1.6.5): the clearly moving speed (JR-T-028, 5 m/s) is gone: a decelerating queue tail counts at its stop point
 
             // JR-T-028 (review E): the why-slowed readout uses the predicted room only with the look-past on (off = 1.0.1 MinRoomNow)
             string why = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "JunctionRules", "Stage2", "JRWhy.cs"));
@@ -121,11 +124,15 @@ namespace JunctionRules.Tests
             red.Add(9f, 0f, 0f, 0, 0);   // 9 - 5.5 = 3.5 < 5.2
             red.FinishLookPast();
             Check(!red.HasRoom && red.BlockerIndex == 0, "a red stop line: the cars ahead stop at it; no room for X: held");
-            // crawling (below LookPastMinSpeed) counts where it is
+            // JR-T-055: a crawling car braking counts at its stop point (4.5 m/s at 5 m/s2: 2.0 m, rear 4.0 < 5.2); not braking it carries on
             RoomScan crawl = Scan();
-            crawl.Add(2f, 4.5f, 1f, 7, 1, RoomScan.LookPastMinSpeed - 0.5f);
+            crawl.AddSeen(2f, 4.5f, 1f, 7, 1, StopPoint.Travel(4.5f, true, 5f, 15f), false, default);
             crawl.FinishLookPast();
-            Check(!crawl.HasRoom && crawl.BlockerIndex == 7, "a crawling car counts where it is (a standing queue)");
+            RoomScan crawlOn = Scan();
+            crawlOn.Add(2f, 4.5f, 1f, 7, 1, 4.5f);
+            crawlOn.FinishLookPast();
+            Check(!crawl.HasRoom && crawl.BlockerIndex == 7 && Math.Abs(crawl.MinRoomPredicted - 4.025f) < 1e-3f && crawlOn.HasRoom,
+                "JR-T-055: a crawling car braking counts at its stop point (held, predicted room 4.0 m); not braking it carries on");
             // JR-T-029 (1.3.0): the room running past the sight edge no longer holds: nothing slow within sight -> go
             RoomScan sight = Scan(10f);
             sight.Add(2f, 4.5f, 10f, 7, 1, 8f);   // the room it relies on ends at 5.2 + 5.5 = 10.7 > 10 (1.2.0: held, room_beyond_sight)
@@ -140,10 +147,10 @@ namespace JunctionRules.Tests
             big.Add(25f, 4.5f, 0f, 4, 1, 0f);   // standing car behind it: hidden (path order), not read
             big.FinishLookPast();
             RoomScan bigSlow = Scan();
-            bigSlow.Add(2f, 16.5f, 20f, 3, 1, RoomScan.LookPastMinSpeed - 0.5f, true);
+            bigSlow.AddSeen(2f, 16.5f, 20f, 3, 1, StopPoint.Travel(4.5f, true, 5f, 13f), true, default);   // JR-T-055: braking
             bigSlow.FinishLookPast();
             Check(big.HasRoom && big.AdmittedByLookPast && big.HiddenSeen == 1 && !bigSlow.HasRoom && bigSlow.BlockerIndex == 3,
-                "a view-blocking vehicle past the box is judged as a car (moving: carries on; crawling: holds); what lies beyond it is not read");
+                "a view-blocking vehicle past the box is judged as a car (moving: carries on; braking to a stop close on: holds); what lies beyond it is not read");
         }
     }
 }

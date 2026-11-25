@@ -463,7 +463,7 @@ namespace JunctionRules.Core
                        + "; standing with the front bumper past a box line (nose in the box) " + deltas[BoxNosePast].ToString(ci) + " (must be 0; at a red / amber light, game's amber rule, apart: " + deltas[BoxNoseAtLight].ToString(ci) + ")"
                        + "; standing inside a box (not at the right-turn spot) " + deltas[BoxStoodInside].ToString(ci)
                        // JR-T-022 (JR-T-022c: only with the look-past setting on in this window)
-                       + (lookPastMask >= 2 ? "; let into a box by looking past the car in front (free-now room short, queue clearly moving) " + deltas[BoxLookPastAdmitted].ToString(ci)
+                       + (lookPastMask >= 2 ? "; let into a box by looking past the car in front (free-now room short, the vehicles ahead stop further on) " + deltas[BoxLookPastAdmitted].ToString(ci)
                            // JR-T-024
                            + "; waiting in a box just before its exit zebra while people cross " + deltas[BoxExitZebraWait].ToString(ci)
                            + "; held at a box line for people standing on its exit zebra (or the road past not free now) " + deltas[BoxExitZebraLine].ToString(ci) : "") : "") +

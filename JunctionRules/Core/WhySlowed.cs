@@ -103,7 +103,11 @@ namespace JunctionRules.Core
     public enum LookPastRefusal : byte
     {
         None = 0,
-        /// <summary>A vehicle it follows through the box is slower than the moving speed (JR-T-054, 1.6.4: one that hides the road past it holds the car, counting where it stands; one that hides nothing refuses the look-past).</summary>
+        /// <summary>
+        /// RETIRED 1.6.5 (JR-T-055, owner ruling 25 Nov 2026: no moving-speed threshold; main: no class split): never set; id kept
+        /// (old logs), never reused. Was: a vehicle it follows through the box is slower than the moving speed (1.6.4: one that
+        /// hides the road past it held the car; one that hides nothing refused the look-past). See <see cref="FollowedStops"/>.
+        /// </summary>
         SlowAhead = 1,
         /// <summary>RETIRED 1.6.0 (JR-T-040, owner ruling 3: the room's end needs no sight test): never set; id kept, never reused.</summary>
         ViewEndsAtLarge = 2,
@@ -128,6 +132,11 @@ namespace JunctionRules.Core
         /// of the road past it ended left the car too little room.
         /// </summary>
         HiddenPastCarryOn = 9,
+        /// <summary>
+        /// JR-T-055 (1.6.5): a vehicle it follows through the box (queued ahead, before / inside it) stands or is visibly braking
+        /// and stops where the car, packed behind it, has no room past the box (its predicted stop point, Core StopPoint).
+        /// </summary>
+        FollowedStops = 10,
     }
 
     public static class WhyRules
@@ -253,6 +262,7 @@ namespace JunctionRules.Core
                 case LookPastRefusal.QueuePushedByBox: return "queue_pushed_back_by_box";
                 case LookPastRefusal.QueuePushedByJunction: return "queue_pushed_back_by_junction";
                 case LookPastRefusal.HiddenPastCarryOn: return "road_hidden_past_vehicle";
+                case LookPastRefusal.FollowedStops: return "followed_vehicle_stops";
                 default: return "none";
             }
         }

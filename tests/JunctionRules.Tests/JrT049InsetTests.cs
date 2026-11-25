@@ -61,12 +61,12 @@ namespace JunctionRules.Tests
 
             // ======== the tuning: default 2 m packs to 0; every slider position round-trips; the view takes it
             bool rt = true;
-            for (int h = 0; h <= 10; h++) rt &= LookTuning.BuildingInset(LookTuning.Pack(100f, 18, 2f, false, h * 0.5f)) == h * 0.5f;
-            Check(LookTuning.Pack(100f, 18, 2f, false, 2f) == 0 && LookTuning.BuildingInset(0) == 2f && rt
-                && LookTuning.BuildingInset(LookTuning.Pack(100f, 18, 2f, false, 9f)) == 5f && LookTuning.BuildingInset(LookTuning.Pack(100f, 18, 2f, false, -1f)) == 0f
-                && LookTuning.SightMetres(LookTuning.Pack(150f, 18, 2f, true, 0f)) == 150f && LookTuning.AllVehiclesBlock(LookTuning.Pack(150f, 18, 2f, true, 0f)),
+            for (int h = 0; h <= 10; h++) rt &= LookTuning.BuildingInset(LookTuning.Pack(100f, 2f, false, h * 0.5f)) == h * 0.5f;
+            Check(LookTuning.Pack(100f, 2f, false, 2f) == 0 && LookTuning.BuildingInset(0) == 2f && rt
+                && LookTuning.BuildingInset(LookTuning.Pack(100f, 2f, false, 9f)) == 5f && LookTuning.BuildingInset(LookTuning.Pack(100f, 2f, false, -1f)) == 0f
+                && LookTuning.SightMetres(LookTuning.Pack(150f, 2f, true, 0f)) == 150f && LookTuning.AllVehiclesBlock(LookTuning.Pack(150f, 2f, true, 0f)),
                 "tuning: inset default 2 m = 0 bits; 0..5 m in 0.5 m steps round-trip; clamps; other fields untouched");
-            SightView tv = SightView.Begin(0), t0 = SightView.Begin(LookTuning.Pack(100f, 18, 2f, false, 0f));
+            SightView tv = SightView.Begin(0), t0 = SightView.Begin(LookTuning.Pack(100f, 2f, false, 0f));
             Check(tv.BuildingInset == 2f && tv.Radius == 100f && !tv.AllBlock && t0.BuildingInset == 0f, "the module's view takes the inset from the tuning (default 2 m)");
 
             // ======== give-way uses it: the F4 corner lot (x -40..-3, z -30..2), a car 15 m before the conflict

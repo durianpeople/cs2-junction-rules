@@ -13,7 +13,8 @@ namespace JunctionRules.Tests
     /// 12 m bus needing 13.5 m past the box (12 m + 1.5 m margin), defaults otherwise (large vehicles block the view, 100 m
     /// sight, 18 km/h moving speed). The eye at (0, 0), the path runs north, the window start (box far end) at z = 10.
     /// Built with -p:DefineConstants=JR163 against 1.6.3 (d0b6686) the same cases assert the 1.6.3 verdicts (the cap fed by
-    /// its path points as the job did); without it the 1.6.4 verdicts.
+    /// its path points as the job did); without it the 1.6.4 verdicts. JR-T-055 (1.6.5): seen vehicles count at their predicted
+    /// stop point (brake lights); with no braking given every verdict stays except S4 (a slow bus that is not braking carries on).
     /// </summary>
     internal static partial class Program
     {
@@ -101,24 +102,35 @@ namespace JunctionRules.Tests
             Check(!s3.HasRoom && s3.BlockerIndex == Car && Math.Abs(s3.MinRoomPredicted - 12.5f) < 1e-3f,
                 $"JR-T-054 S3: moving car in the box, stopped car seen past it, packed room {s3.MinRoomPredicted:0.0} m < 13.5: WAIT (both), naming the stopped car");
 
-            // ======== S4: the bus in the box at 5 km/h: WAIT both (a slow vehicle in the box ahead counts where it stands)
+            // ======== S4: the bus in the box at 5 km/h. 1.6.4: WAIT (a slow view-blocking vehicle in the box counted where it stood,
+            // slow_vehicle_ahead). JR-T-055 (1.6.5, owner 25 Nov 2026: a seen vehicle counts at its predicted stop point, no speed
+            // threshold, no class split): not braking it carries on: GO; braking (brake lights) it stops 0.08 m on (5 km/h at
+            // 12 m/s2), in the box: WAIT (followed_vehicle_stops); standing: WAIT.
             RoomScan s4 = BusScan();
             s4.AddQueued(BusLength, Crawl, Bus, 1, true, busInBox);
             Finish(ref s4, false);
-            Check(!s4.HasRoom && s4.BlockerIndex == Bus, "JR-T-054 S4: bus in the box at 5 km/h: WAIT (both), naming the bus");
-#if !JR163
-            Check(s4.Refusal == (byte)LookPastRefusal.SlowAhead, "JR-T-054 S4 (1.6.4): refusal slow_vehicle_ahead");
-            // a slow CAR in the box (not view-blocking), exit empty and seen: nothing unseen to assume blocked
+#if JR163
+            Check(!s4.HasRoom && s4.BlockerIndex == Bus, "JR-T-054 S4: bus in the box at 5 km/h: WAIT (1.6.3), naming the bus");
+#else
+            Check(s4.HasRoom, "JR-T-055 S4: bus in the box at 5 km/h, not braking: carries on: GO (1.6.3 / 1.6.4 WAIT)");
+            RoomScan s4b = BusScan();
+            s4b.AddQueuedSeen(BusLength, 1.5f - Window, StopPoint.Travel(Crawl, true, 20f, 12f), Bus, 1, true, busInBox);
+            Finish(ref s4b, false);
+            Check(!s4b.HasRoom && s4b.BlockerIndex == Bus && s4b.Refusal == (byte)LookPastRefusal.FollowedStops,
+                "JR-T-055 S4: the same bus braking (observed 20 m/s2 clamped to its 12): stops in the box: WAIT, followed_vehicle_stops");
+            RoomScan s4s = BusScan();
+            s4s.AddQueuedSeen(BusLength, 1.5f - Window, StopPoint.Travel(0f, true, 0f, 12f), Bus, 1, true, busInBox);
+            Finish(ref s4s, false);
+            Check(!s4s.HasRoom && s4s.BlockerIndex == Bus, "JR-T-055 S4: the bus standing in the box (0 m/s): WAIT");
+            // a slow CAR in the box (not view-blocking): judged exactly as the bus (one rule for every class)
             RoomScan s4c = BusScan();
             s4c.AddQueued(4.5f, Crawl, Ahead, 1, false, carInBox);
             Finish(ref s4c, false);
-            Check(s4c.HasRoom && !s4c.AdmittedByLookPast,
-                "JR-T-054 S4 (1.6.4): a slow car in the box that hides nothing leaves the exit seen: the look-past is refused, the free-now room decides (empty exit: GO, as 1.6.3)");
-            // at the moving speed exactly: carries on
-            RoomScan s4m = BusScan();
-            s4m.AddQueued(4.5f, RoomScan.LookPastMinSpeed, Ahead, 1, false, carInBox);
-            Finish(ref s4m, false);
-            Check(s4m.HasRoom, "JR-T-054 S4 (1.6.4): a car in the box at exactly the moving speed carries on (GO)");
+            RoomScan s4cb = BusScan();
+            s4cb.AddQueuedSeen(4.5f, 3f - Window, StopPoint.Travel(Crawl, true, 3f, 15f), Ahead, 1, false, carInBox);
+            Finish(ref s4cb, false);
+            Check(s4c.HasRoom && !s4cb.HasRoom && s4cb.Refusal == (byte)LookPastRefusal.FollowedStops,
+                "JR-T-055 S4: a slow car in the box: not braking GO, braking WAIT (as the bus: no class split)");
 #endif
 
             // ======== S5: a moving car in the box, a stopped car 105 m away (beyond the 100 m sight): GO both

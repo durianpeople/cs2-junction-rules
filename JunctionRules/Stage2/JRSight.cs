@@ -53,6 +53,8 @@ namespace JunctionRules.Stage2
         private unsafe ComponentLookup<ObjectGeometryData>* m_SightGeometries;
         private unsafe ComponentLookup<CarData>* m_SightCars;
         private unsafe ComponentLookup<Controller>* m_SightControllers;
+        /// <summary>JR-T-055: the vehicles' frame rings (Game.Objects.TransformFrame: velocity + brake lights per update), read-only; null = not known.</summary>
+        private unsafe BufferLookup<TransformFrame>* m_SightFrames;
         /// <summary>
         /// JR-T-045 / JR-T-049: blocking-class items tested this car-update (the budget), every item visited (the ceiling), and
         /// the lines whose walk was cut short without a hit (review F1: surfaced in the timing log and why slowed).
@@ -67,8 +69,10 @@ namespace JunctionRules.Stage2
         /// </summary>
         public unsafe void SetSight(ref NativeQuadTree<Entity, QuadTreeBoundsXZ> staticTree, ref NativeQuadTree<Entity, QuadTreeBoundsXZ> movingTree,
             ref ComponentLookup<Transform> transforms, ref ComponentLookup<Game.Buildings.Building> buildings, ref ComponentLookup<PrefabRef> prefabRefs,
-            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, ref ComponentLookup<Controller> controllers)
+            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, ref ComponentLookup<Controller> controllers,
+            ref BufferLookup<TransformFrame> frames)
         {
+            m_SightFrames = (BufferLookup<TransformFrame>*)UnsafeUtility.AddressOf(ref frames);   // JR-T-055: brake lights
             m_SightTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref staticTree);
             m_SightMovingTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref movingTree);
             m_SightTransforms = (ComponentLookup<Transform>*)UnsafeUtility.AddressOf(ref transforms);
@@ -314,6 +318,7 @@ namespace JunctionRules.Stage2
                 m_GwSightMade = true;
                 m_GwSight = SightView.Begin(m_Tuning);   // JR-T-049: radius, class and building shadow inset from the tuning
                 m_GwSight.SetSelf(self.Index, self.Version);
+                m_GwSight.SetViewer(ViewerLarge(self, ref *m_SightPrefabRefs, ref *m_SightCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
                 if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);
             }
             if (!m_GwSight.HasEye) return true;

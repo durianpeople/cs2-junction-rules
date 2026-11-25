@@ -48,8 +48,19 @@ namespace JunctionRules.Core
         /// <summary>The sight radius (m) around the eye (setting A1).</summary>
         public float Radius;
 
-        /// <summary>Setting A3: every vehicle blocks the view (false = SizeClass Large only).</summary>
+        /// <summary>Setting A3: every vehicle blocks the view (false = SizeClass Large only). For an ordinary viewer only (<see cref="LargeViewer"/>).</summary>
         public bool AllBlock;
+
+        /// <summary>
+        /// JR-T-055 addendum (owner ruling 25 Nov 2026: "big vehicles are not blocked by normal cars, only by other big vehicles"):
+        /// the deciding vehicle is of the class A3 calls large (<see cref="RoomScan.BlocksView"/>: lorries, buses, articulated,
+        /// other big vehicles). Its view is blocked only by large vehicles, whatever A3 says; an ordinary viewer keeps A3.
+        /// Buildings are unchanged. Set by every caller (box look-past and give-way) with <see cref="SetViewer"/>.
+        /// </summary>
+        public bool LargeViewer;
+
+        /// <summary>JR-T-055 addendum: every vehicle blocks this viewer's view (A3 All vehicles and an ordinary viewer).</summary>
+        public readonly bool BlocksAll => AllBlock && !LargeViewer;
 
         /// <summary>
         /// JR-T-049 (owner ruling 23 Nov 2026, setting "Building shadow inset"): every building footprint used for sight is
@@ -124,6 +135,9 @@ namespace JunctionRules.Core
             m_Eye = true; m_EyeX = x; m_EyeZ = z;
         }
 
+        /// <summary>JR-T-055 addendum: the deciding vehicle's class (true = large: only large vehicles block its view).</summary>
+        public void SetViewer(bool large) => LargeViewer = large;
+
         /// <summary>The deciding vehicle's name (its controller): it never blocks its own eye.</summary>
         public void SetSelf(int index, int version)
         {
@@ -138,8 +152,8 @@ namespace JunctionRules.Core
         /// <summary>Footprints kept.</summary>
         public readonly int Blockers => m_Blockers.Count;
 
-        /// <summary>A vehicle of this class blocks the view (setting A3: SizeClass Large, or every vehicle).</summary>
-        public readonly bool Blocks(bool large) => large || AllBlock;
+        /// <summary>A vehicle of this class blocks the view (setting A3: SizeClass Large, or every vehicle; a large viewer: large only).</summary>
+        public readonly bool Blocks(bool large) => large || BlocksAll;
 
         /// <summary>
         /// Owner ruling 23 Nov 2026: the eye = the front tip of the deciding vehicle's own footprint (its Transform position plus
@@ -248,7 +262,7 @@ namespace JunctionRules.Core
                 }
             }
             MovingTests++;
-            if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, AllBlock, out occluderIndex, out occluderVersion, out bool cut))
+            if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, BlocksAll, out occluderIndex, out occluderVersion, out bool cut))
                 return HiddenByVehicle;
             if (cut) BudgetCuts++;
             BuildingTests++;

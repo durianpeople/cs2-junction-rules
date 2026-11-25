@@ -48,6 +48,8 @@ namespace JunctionRules.Tests
             public bool LastLookAdmit, EnteredByLook;
             /// <summary>JR-T-022c sim: a scan object that is one element of an artic (trailer / tractor): Large whatever its length.</summary>
             public bool ArticElement;
+            /// <summary>JR-T-055 sim: its speed one step (SimDt) before (NaN = no history yet: judged steady).</summary>
+            public float PrevSpeed = float.NaN;
 
             public SimVehicle Clone() => (SimVehicle)MemberwiseClone();
         }
@@ -94,6 +96,27 @@ namespace JunctionRules.Tests
         }
 
         private const float SimMargin = 1f, SimDt = 0.5f, SimVmax = 8f;
+
+        /// <summary>
+        /// JR-T-055 sim: the prefab braking rate (CarData.m_Braking, m/s2) of the vehicle class the sim length stands for: car 15,
+        /// van 13, bus 12, artic (lorry) 13. Only the clamp of the observed deceleration; the sim's own physical deceleration
+        /// (Decel, 3-5 m/s2) is softer, so the clamp acts only on a step cut short by the vehicle ahead.
+        /// </summary>
+        private static float SimPrefabBraking(SimVehicle o)
+            => o.ArticElement ? 13f : o.Length < 5f ? 15f : o.Length < 7f ? 13f : o.Length < 13f ? 12f : 13f;
+
+        /// <summary>JR-T-055 sim: the seen vehicle's stop travel from its last two speeds (brake lights by the game's test over SimDt).</summary>
+        private static float SimStop(SimVehicle o)
+            => SimSplitStop(o.Speed, float.IsNaN(o.PrevSpeed) ? StopPoint.Steady(o.Speed) : StopPoint.Travel(o.Speed, o.PrevSpeed, SimPrefabBraking(o), SimDt));
+
+        /// <summary>
+        /// JR-T-055 attribution only (ViewBlockerNumbersTests): 0 = the 1.6.5 rule; 1 = no brake lights read (every moving seen
+        /// vehicle carries on); 2 = the 1.6.4 moving speed kept on top (a vehicle under 5 m/s that is not braking stands).
+        /// </summary>
+        private static int s_SimStopSplit;
+
+        private static float SimSplitStop(float speed, float stop)
+            => s_SimStopSplit == 1 ? StopPoint.Steady(speed) : s_SimStopSplit == 2 && stop == StopPoint.CarriesOn && speed < 5f ? 0f : stop;
 
         /// <summary>The highest speed from which the vehicle stops within 'dist' in whole steps (as the game's GetMaxBrakingSpeed with its time step).</summary>
         private static float SimSafeSpeed(SimVehicle v, float dist)
@@ -178,7 +201,15 @@ namespace JunctionRules.Tests
         /// </summary>
         private static int s_SimBlockers;
 
-        private static bool SimLarge(SimVehicle o) => s_SimBlockers == 1 || (s_SimBlockers == 0 && (o.Length >= 12f || o.ArticElement));
+        /// <summary>
+        /// Blocks the view under the sim's blocker setting (<see cref="s_SimBlockers"/>: 0 = A3 large only, 1 = A3 all vehicles,
+        /// 2 = none, split only). JR-T-055 addendum (owner 25 Nov 2026): a large deciding vehicle (<see cref="s_SimViewerLarge"/>)
+        /// is view-blocked only by large vehicles, whatever A3 says.
+        /// </summary>
+        private static bool SimLarge(SimVehicle o) => (s_SimBlockers == 1 && !s_SimViewerLarge) || (s_SimBlockers != 2 && (o.Length >= 12f || o.ArticElement));
+
+        /// <summary>JR-T-055 addendum: the deciding vehicle of the scan being built is large (12 m and over: bus, lorry, artic).</summary>
+        private static bool s_SimViewerLarge;
 
         private static float SimBraking(SimVehicle o) => o.Speed > 0.001f ? 0.5f * o.Speed * o.Speed / o.Decel + o.Speed * SimDt : 0f;
 
@@ -190,6 +221,7 @@ namespace JunctionRules.Tests
         {
             bool lb = false;
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
+            s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
@@ -211,7 +243,7 @@ namespace JunctionRules.Tests
                         // 0.4.10 (chains): a STANDING vehicle ahead in the box / before its line blocks (free now); a moving one goes first
                         if (robust && o.Speed < 0.5f) scan.BlockBy(o.Id, 1);
                         else if (legacy) scan.AddQueued(o.Length);
-                        else scan.AddQueued(o.Length, o.Speed, o.Id, 1, SimLarge(o));
+                        else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimLarge(o), default);   // JR-T-055: at its stop point
                     }
                     else if (rear >= b1) past.Add(o);
                 }
@@ -257,7 +289,7 @@ namespace JunctionRules.Tests
                 if (scan.Blocked) break;
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
                 if (legacy || o.Id < 0) scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1);   // a light's stop line: the old call
-                else scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, o.Speed, SimLarge(o));
+                else scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimLarge(o), default);   // JR-T-055
                 Extensions();
             }
             if (!legacy) scan.FinishLookPast();
@@ -350,6 +382,7 @@ namespace JunctionRules.Tests
                             v.EnteredCommittedAmber = lane.Light && SimLightStops(lane, step) && !v.LastCanStop;
                             v.CommittedCounted = false;
                         }
+                    v.PrevSpeed = v.Speed;   // JR-T-055: speed history (brake lights)
                     v.Speed = move / SimDt;
                     v.Front += move;
                     Mix(BitConverter.SingleToInt32Bits(v.Front));

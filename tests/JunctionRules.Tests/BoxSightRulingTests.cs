@@ -52,21 +52,22 @@ namespace JunctionRules.Tests
         private static void BoxSightOwnerRulingTests()
         {
             // ======== ruling 1 (owner, 22 Nov 2026): a seen large vehicle is judged like any car, by its own speed
-            RoomScan Judge(bool large, float speed, float need)
+            RoomScan Judge(bool large, float speed, float need, bool braking = false)
             {
                 RoomScan r = EyeScan(need - 1f);
-                r.Add(1f, 12f, speed, 3, 1, speed, large, OnRoad(1f, 12f));
+                // JR-T-055: braking = brake lights on, observed 3 m/s2 (under either class's braking rate)
+                r.AddSeen(1f, 12f, speed, 3, 1, braking ? StopPoint.Travel(speed, true, 3f, large ? 13f : 15f) : StopPoint.Steady(speed), large, OnRoad(1f, 12f));
                 r.FinishLookPast();
                 return r;
             }
             RoomScan fastTruck = Judge(true, 12f, 17.5f), fastCar = Judge(false, 12f, 17.5f);
-            RoomScan slowTruck = Judge(true, 2f, 5.2f), slowCar = Judge(false, 2f, 5.2f);
+            RoomScan slowTruck = Judge(true, 2f, 5.2f, true), slowCar = Judge(false, 2f, 5.2f, true);
             Check(fastTruck.HasRoom && fastTruck.AdmittedByLookPast && fastCar.HasRoom && fastTruck.HiddenSeen == 0,
                 "ruling 1: a fast lorry past the box carries on exactly as a fast car (no margin, no guaranteed-travel cap): an artic goes behind it");
             Check(!slowTruck.HasRoom && slowTruck.BlockerIndex == 3 && !slowCar.HasRoom && slowCar.BlockerIndex == 3,
-                "ruling 1: a lorry below the clearly moving speed is standing, as a car (held, naming it)");
-            RoomScan atSpeed = Judge(true, RoomScan.LookPastMinSpeed, 17.5f);
-            Check(atSpeed.HasRoom, "ruling 1: a lorry at exactly the clearly moving speed carries on");
+                "ruling 1 / JR-T-055: a lorry braking to a stop as a car (held at its stop point, naming it)");
+            RoomScan crawlTruck = Judge(true, 2f, 5.2f);
+            Check(crawlTruck.HasRoom, "JR-T-055: a lorry at 2 m/s not braking carries on (no clearly moving speed any more; 1.6.4: held)");
 
             // ======== rule B: straight road + truck ahead hides the queue behind it
             // X (a car, needs 5.2 + 1) behind a lorry 12 m long past the box (rear 1, moving 10 m/s); a car standing right behind
@@ -298,13 +299,13 @@ namespace JunctionRules.Tests
                 && !js.Contains("FinishSight") && !js.Contains("NoteSpan"),
                 "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; one line test per vehicle read");
             Check(wj.Contains("if (hasEye) scan.SetEye(eye.x, eye.y);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")
-                && wj.Contains("if (sight != null) scan.Add(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, fwd, BlocksView(pr.m_Prefab, ref prefabCars), in vb,")
+                && wj.Contains("if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb,")
                 && wj.Contains("ref sight->Buildings, ref sight->Moving);") && !wj.Contains("scan.BuildingHides(") && !wj.Contains("scan.VehicleHides(")
                 && wj.Contains("BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
                 && !wj.Contains("BuildingSightCheck") && !wj.Contains("GuaranteedTravel"),
                 "job: the eye set on the scan, each vehicle past the box gets its footprint and the sight module decides at read time (JR-T-045: one Add with both sources); queued vehicles pass their footprints");
             Check(nav.Contains("carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,")
-                && nav.Contains("ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData);")
+                && nav.Contains("ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames);")
                 && nav.Contains("jobData.m_StaticObjectSearchTree = m_ObjectSearchSystem.GetStaticSearchTree(readOnly: true, out var dependencies3);")
                 && nav.Contains("m_ObjectSearchSystem.AddStaticSearchTreeReader(jobHandle);"),
                 "job: the stock static and moving search trees (read-only, the stock system's reader dependencies) are handed to the iterator in block S2-26 (JR-T-045: every car)");

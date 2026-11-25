@@ -415,6 +415,10 @@ public class JRCarNavigationSystem : GameSystemBase
 		[ReadOnly]
 		public ComponentLookup<Game.Net.Edge> m_JRExitEdges;
 
+		// JR-T-055 (1.6.5): the box look-past reads a seen vehicle's brake lights and its last two speeds (its frame ring)
+		[ReadOnly]
+		public BufferLookup<TransformFrame> m_JRFrames;
+
 		// 0.4.7: setting "Exit trace (log)" and its ring (JRStage2Bridge.TraceRing; Core ExitTrace layout, written with Interlocked)
 		public bool m_JRExitTraceOn;
 
@@ -1654,7 +1658,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			// JR-T-022d / JR-T-045: the sight module's sources for the box look-past and every give-way read (the job's static and
 			// moving object search trees, read-only; stock reader dependencies), every car the copy drives
 			carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,
-				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData);
+				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames);
 			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule)
 			{
 				carLaneSpeedIterator.m_JR.SetPath(navigationLanes);
@@ -3370,6 +3374,7 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRBoxEdges = JunctionRules.Stage2.JRStage2Bridge.BoxEdges;
 		jobData.m_JRExitBuildings = GetComponentLookup<Game.Buildings.Building>(isReadOnly: true);
 		jobData.m_JRExitEdges = GetComponentLookup<Game.Net.Edge>(isReadOnly: true);
+		jobData.m_JRFrames = GetBufferLookup<TransformFrame>(isReadOnly: true);   // JR-T-055
 		jobData.m_JRExitTraceOn = JunctionRules.Stage2.JRStage2Bridge.TraceOn;
 		jobData.m_JRExitTrace = JunctionRules.Stage2.JRStage2Bridge.TraceRing;
 		jobData.m_JRWatch = JunctionRules.Stage2.JRStage2Bridge.Watch;
