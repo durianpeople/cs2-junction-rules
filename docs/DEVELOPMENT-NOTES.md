@@ -301,8 +301,8 @@ PROBE-STAGE3-PAINT.md section 10.
   pedestrian lane + 1.5 m: Core `ExitZebraWait.OnCarsWay`); walking people anywhere; cyclists are not people (as the
   game's own pedestrian check); the zebra-wait counter needs the car's own blocker to be a person on that zebra.
 - **Look-ahead distance at a box** (1.6.0, JR-T-040 A1; 25-250 m, step 5, default 100 = `RoomScan.LookPastSightMetres`),
-  **Clearly moving speed at a box** (A2; 5-50 km/h, default 18 = 5 m/s = `RoomScan.LookPastMinSpeed`), **What blocks the
-  view at a box** (A3; large vehicles only (default) / all vehicles), all three disabled with the look-past off; **Give-way
+  **What blocks the view at a box** (A3; large vehicles only (default) / all vehicles), both disabled with the look-past off
+  (the A2 moving-speed slider is gone since 1.6.5, JR-T-055); **Give-way
   look-ahead time** (A4, Car driving; 0-6 s, step 0.5, default 2 = `ArrivalProjection.StockLookAhead`): the Whole junction
   projection (`ArrivalProjection.ExtendLookAhead`: the stock y + v * 2 / len scaled by (t + delta) / 2, the stock divisor
   kept, no division by zero; at 2 s the 1.5.0 expression) and the building-exit give-way reach (`ExitGiveWay.VehicleBlocks`:

@@ -1,3 +1,5 @@
+using System;
+
 namespace JunctionRules.Core
 {
     /// <summary>
@@ -82,5 +84,66 @@ namespace JunctionRules.Core
 
         /// <summary>A vehicle seen without its speed history: stands when not moving, else carries on (never braking).</summary>
         public static float Steady(float speed) => speed > StandingSpeed ? CarriesOn : 0f;
+
+        /// <summary>
+        /// JR-T-055b (review F2): the whole stop-travel decision from a vehicle's frame ring (pure; the job's StopTravel only
+        /// adapts the game's TransformFrame buffer to <see cref="IFrameRing"/>). <paramref name="speed"/> = the forward speed of
+        /// the element read; (<paramref name="movingX"/>, <paramref name="movingY"/>, <paramref name="movingZ"/>) = its controller's
+        /// Moving.m_Velocity, which marks the newest frame (CarMoveSystem writes both together); <paramref name="maxBraking"/> =
+        /// CarData.m_Braking (&lt;= 0 = no clamp); <paramref name="step"/> = the update step (<see cref="GameStep"/>).
+        /// <paramref name="read"/> (review F1, the timing log): <see cref="FrameRead.NotRead"/> = standing (no read needed),
+        /// <see cref="FrameRead.Matched"/> = the newest frame was found, <see cref="FrameRead.Unmatched"/> = ring length outside
+        /// 2..32 or no frame carries the current velocity (then: no brake lights seen, carries on).
+        /// </summary>
+        public static float FromFrames<T>(float speed, ref T ring, float movingX, float movingY, float movingZ, float maxBraking, float step, out FrameRead read)
+            where T : struct, IFrameRing
+        {
+            read = FrameRead.NotRead;
+            if (!(speed > StandingSpeed)) return 0f;
+            read = FrameRead.Unmatched;
+            int n = ring.Count;
+            if (n < 2 || n > 32) return CarriesOn;
+            uint match = 0u;
+            for (int j = 0; j < n; j++)
+            {
+                ring.Velocity(j, out float x, out float y, out float z);
+                if (x == movingX && y == movingY && z == movingZ) match |= 1u << j;
+            }
+            int latest = LatestFrame(match, n);
+            if (latest < 0) return CarriesOn;
+            read = FrameRead.Matched;
+            float now = Length(ref ring, latest), before = Length(ref ring, PreviousFrame(latest, n));
+            return Travel(speed, ring.BrakeLights(latest), Observed(before, now, step), maxBraking);
+        }
+
+        private static float Length<T>(ref T ring, int j) where T : struct, IFrameRing
+        {
+            ring.Velocity(j, out float x, out float y, out float z);
+            return (float)Math.Sqrt(x * x + y * y + z * z);
+        }
+    }
+
+    /// <summary>JR-T-055b: how a frame ring was read (<see cref="StopPoint.FromFrames"/>; counted for the timing log).</summary>
+    public enum FrameRead : byte
+    {
+        /// <summary>Not read: the vehicle stands (or the job has no frames to read).</summary>
+        NotRead = 0,
+        /// <summary>The newest frame was found (its velocity equals Moving.m_Velocity).</summary>
+        Matched = 1,
+        /// <summary>A moving vehicle whose ring could not be matched (no ring, bad length, no frame equal): read as not braking.</summary>
+        Unmatched = 2,
+    }
+
+    /// <summary>JR-T-055b: a vehicle's frame ring (game: DynamicBuffer&lt;TransformFrame&gt;), one frame per update.</summary>
+    public interface IFrameRing
+    {
+        /// <summary>Frames in the ring.</summary>
+        int Count { get; }
+
+        /// <summary>Frame <paramref name="j"/>'s velocity (m/s, world).</summary>
+        void Velocity(int j, out float x, out float y, out float z);
+
+        /// <summary>Frame <paramref name="j"/> shows brake lights (TransformFlags.Braking).</summary>
+        bool BrakeLights(int j);
     }
 }

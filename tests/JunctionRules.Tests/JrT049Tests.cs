@@ -83,7 +83,7 @@ namespace JunctionRules.Tests
             // surfaced: timing line counter and why-slowed slot / JSON
             long[] d = new long[Stage2Counters.Count];
             d[Stage2Counters.SightBudgetHits] = 3;
-            Check(Stage2Counters.SightBudgetHits == Stage2Counters.Count - 1
+            Check(Stage2Counters.SightBudgetHits == Stage2Counters.Count - 3   // JR-T-055b appended the two frame-read counters after it
                 && Stage2Counters.Format(2, d, 0, 0, 2, 2, 2).Contains("sight lines cut short by the moving-vehicle budget 3")
                 && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 2).Contains("sight lines cut short by the moving-vehicle budget 0")
                 && !Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 0).Contains("moving-vehicle budget"),

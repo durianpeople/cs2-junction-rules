@@ -290,7 +290,11 @@ namespace JunctionRules.Core
         public const int AccessCarsHeld = FeedingScans + 80;
         /// <summary>JR-T-049 (review F1): sight lines (box points and targets, give-way targets) whose moving-vehicle walk ran out of the car-update's budget.</summary>
         public const int SightBudgetHits = FeedingScans + 81;
-        public const int Count = FeedingScans + 82;
+        /// <summary>JR-T-055b (review F1): moving seen vehicles whose frame ring was matched (brake lights and last two speeds read).</summary>
+        public const int StopFramesMatched = FeedingScans + 82;
+        /// <summary>JR-T-055b (review F1): moving seen vehicles whose frame ring could not be matched (read as not braking: carries on). Should be near 0.</summary>
+        public const int StopFramesUnmatched = FeedingScans + 83;
+        public const int Count = FeedingScans + 84;
 
         /// <summary>Speed (m/s) under which a car counts as standing.</summary>
         public const float StandingSpeed = 0.5f;
@@ -484,6 +488,9 @@ namespace JunctionRules.Core
                        + " (standing in a box under it " + deltas[BoxSameExitStanding].ToString(ci) + "; admitted with a tail on a zebra " + deltas[BoxSameExitZebraTail].ToString(ci) + ")" : "") +
                    // JR-T-049 (review F1): the sight module's moving-vehicle walk ran out of its per-car budget (a cut-short walk makes a target line read clear: the cautious side)
                    (lookPastMask >= 2 || deltas[SightBudgetHits] > 0 ? "; sight lines cut short by the moving-vehicle budget " + deltas[SightBudgetHits].ToString(ci) : "") +
+                   // JR-T-055b (review F1): brake-light reads of moving seen vehicles (frame ring matched / not matched: unmatched read as carrying on)
+                   (lookPastMask >= 2 || deltas[StopFramesUnmatched] > 0 ? "; brake lights read from the frame ring " + deltas[StopFramesMatched].ToString(ci)
+                       + " (not matched, read as carrying on " + deltas[StopFramesUnmatched].ToString(ci) + ")" : "") +
                    "; " + points;
         }
     }

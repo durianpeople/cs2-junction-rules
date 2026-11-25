@@ -54,6 +54,62 @@ namespace JunctionRules.Tests
                 && StopPoint.LatestFrame(0b1111, 4) == 0 && StopPoint.LatestFrame(0, 4) == -1 && StopPoint.LatestFrame(1, 1) == -1 && StopPoint.LatestFrame(0b1000, 4) == 3,
                 "frame ring: newest = a matching frame whose next does not match (wraps); all match = steady (0); none = -1");
             Check(StopPoint.PreviousFrame(0, 4) == 3 && StopPoint.PreviousFrame(2, 4) == 1, "frame ring: the frame before (wraps)");
+            JrT055FromFramesTests();
+        }
+
+        /// <summary>JR-T-055b: a frame ring for StopPoint.FromFrames (speeds along x; brake light flags).</summary>
+        private struct T55Ring : IFrameRing
+        {
+            public float[] Speeds;
+            public bool[] Lights;
+            public int Count => Speeds.Length;
+            public void Velocity(int j, out float x, out float y, out float z) { x = Speeds[j]; y = 0f; z = 0f; }
+            public bool BrakeLights(int j) => Lights[j];
+        }
+
+        private static float T55From(float speed, float[] speeds, bool[] lights, float moving, float maxBraking, out FrameRead read)
+        {
+            T55Ring r = new T55Ring { Speeds = speeds, Lights = lights };
+            return StopPoint.FromFrames(speed, ref r, moving, 0f, 0f, maxBraking, StopPoint.GameStep, out read);
+        }
+
+        /// <summary>JR-T-055b (review F2): the job's stop-travel decision as a pure function of the frame ring.</summary>
+        private static void JrT055FromFramesTests()
+        {
+            float step = StopPoint.GameStep;
+            float v1 = 10f - 6f * step;   // 10 m/s braking at 6 m/s2 over one update
+            bool[] on = { false, false, true, false }, off = new bool[4];
+            // braking: newest = frame 2 (equals Moving), previous = frame 1: observed 6 m/s2 (below m_Braking 15)
+            float t = T55From(v1, new[] { 12f, 10f, v1, 11f }, on, v1, 15f, out FrameRead rd);
+            Check(rd == FrameRead.Matched && Math.Abs(t - v1 * v1 / 12f) < 1e-3f,
+                $"FromFrames: braking from the frames (10 -> {v1:0.00} m/s, lights on): stops after v^2/(2*6) = {t:0.00} m");
+            // clamp: a 10 -> 5 drop in one update (observed 18.75) clamped to m_Braking 15 (car) / 12 (bus)
+            float tc = T55From(5f, new[] { 5f, 9f, 9f, 10f }, new[] { true, false, false, false }, 5f, 15f, out FrameRead rc);
+            float tb = T55From(5f, new[] { 5f, 9f, 9f, 10f }, new[] { true, false, false, false }, 5f, 12f, out _);
+            Check(rc == FrameRead.Matched && Math.Abs(tc - 25f / 30f) < 1e-4f && Math.Abs(tb - 25f / 24f) < 1e-4f && tb > tc,
+                $"FromFrames: ring wraps (newest frame 0, previous frame 3); observed 18.75 clamped: car (15) {tc:0.00} m, bus (12) {tb:0.00} m");
+            // not braking: lights off -> carries on
+            Check(T55From(v1, new[] { 12f, 10f, v1, 11f }, off, v1, 15f, out FrameRead r2) == StopPoint.CarriesOn && r2 == FrameRead.Matched,
+                "FromFrames: same speeds, lights off: carries on (matched)");
+            // steady: every frame matches -> frame 0, previous frame 3 the same speed: no drop -> carries on
+            Check(T55From(8f, new[] { 8f, 8f, 8f, 8f }, new[] { true, true, true, true }, 8f, 15f, out FrameRead r3) == StopPoint.CarriesOn && r3 == FrameRead.Matched,
+                "FromFrames: steady ring (all frames match), lights on but no speed drop: carries on");
+            // unmatched ring: no frame equals Moving -> carries on, counted unmatched
+            Check(T55From(7f, new[] { 9f, 8f, 7.5f, 9.5f }, on, 7f, 15f, out FrameRead r4) == StopPoint.CarriesOn && r4 == FrameRead.Unmatched,
+                "FromFrames: no frame carries Moving's velocity: carries on, read Unmatched");
+            Check(T55From(7f, new[] { 7f }, new[] { true }, 7f, 15f, out FrameRead r5) == StopPoint.CarriesOn && r5 == FrameRead.Unmatched
+                && T55From(7f, new float[33], new bool[33], 0f, 15f, out FrameRead r6) == StopPoint.CarriesOn && r6 == FrameRead.Unmatched,
+                "FromFrames: ring length outside 2..32: carries on, Unmatched");
+            // 0 m/s: stands, ring not read
+            Check(T55From(0f, new[] { 1f, 0f, 2f, 3f }, on, 0f, 15f, out FrameRead r7) == 0f && r7 == FrameRead.NotRead
+                && T55From(0.005f, new[] { 1f, 0f }, new[] { true, true }, 0.5f, 15f, out FrameRead r8) == 0f && r8 == FrameRead.NotRead,
+                "FromFrames: 0 m/s (or under 1 cm/s) stands where it is, the ring is not read");
+            // speed of the element read decides the distance (articulated: trailer speed, controller frames)
+            float tt = T55From(9f, new[] { 12f, 10f, v1, 11f }, on, v1, 15f, out _);
+            Check(Math.Abs(tt - 81f / 12f) < 1e-3f, "FromFrames: the element's own speed (9 m/s) with the controller's observed 6 m/s2: 6.75 m");
+            // same as the plain two-speed form
+            Check(Math.Abs(T55From(6f, new[] { 10f, 6f }, new[] { false, true }, 6f, 15f, out _) - StopPoint.Travel(6f, 10f, 15f, step)) < 1e-5f,
+                "FromFrames equals Travel(speed, previous, braking, step) when the lights are the game's own");
         }
 
         private static void JrT055RuleTests()
@@ -221,9 +277,21 @@ namespace JunctionRules.Tests
             string zs = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "ZebraSections.cs"));
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             string sight = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRSight.cs"));
-            Check(wj.Contains("(now.m_Flags & TransformFlags.Braking) != 0") && wj.Contains("StopPoint.Travel(speed, lights, observed, maxBraking)")
-                && wj.Contains("cd.m_Braking") && wj.Contains("StopPoint.LatestFrame(match, n)"),
-                "job: brake lights from the newest TransformFrame, observed decel from the two newest frames, clamp = prefab CarData.m_Braking");
+            Check(wj.Contains("(m_Ring[j].m_Flags & TransformFlags.Braking) != 0") && wj.Contains("StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, out read)")
+                && wj.Contains("cd.m_Braking") && !wj.Contains("StopPoint.LatestFrame("),
+                "job (JR-T-055b F2): StopTravel is a thin caller of Core StopPoint.FromFrames (TransformFrame ring, Moving velocity, prefab CarData.m_Braking)");
+            // JR-T-055b (review F1): matched / unmatched reads counted and on the timing line
+            Check(wj.Contains("Add(counters, Stage2Counters.StopFramesMatched, m_StopFramesMatched)") && wj.Contains("Add(counters, Stage2Counters.StopFramesUnmatched, m_StopFramesUnmatched)")
+                && wj.Contains("(*frames->Matched)++") && wj.Contains("(*frames->Unmatched)++"),
+                "F1 (job): matched / unmatched frame reads are counted per car-update and added to the shared counters");
+            long[] d = new long[Stage2Counters.Count];
+            d[Stage2Counters.StopFramesMatched] = 40; d[Stage2Counters.StopFramesUnmatched] = 2;
+            Check(Stage2Counters.StopFramesMatched == Stage2Counters.Count - 2 && Stage2Counters.StopFramesUnmatched == Stage2Counters.Count - 1
+                && Stage2Counters.Format(2, d, 0, 0, 2, 2, 2).Contains("brake lights read from the frame ring 40 (not matched, read as carrying on 2)")
+                && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 2).Contains("brake lights read from the frame ring 0 (not matched, read as carrying on 0)")
+                && !Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 0).Contains("frame ring")
+                && Stage2Counters.Format(2, d, 0, 0, 2, 2, 0).Contains("not matched, read as carrying on 2"),
+                "F1: timing line shows matched / unmatched frame reads (look-past on, or any unmatched read); counters appended last");
             Check(nav.Contains("public BufferLookup<TransformFrame> m_JRFrames;") && nav.Contains("GetBufferLookup<TransformFrame>(isReadOnly: true)") && nav.Contains("[ReadOnly]"),
                 "copy: one read-only TransformFrame lookup");
             Check(sight.Contains("BufferLookup<TransformFrame>"), "sight hand-over carries the frames");

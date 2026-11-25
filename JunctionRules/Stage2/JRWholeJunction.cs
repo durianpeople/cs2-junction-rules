@@ -130,6 +130,9 @@ namespace JunctionRules.Stage2
         private int m_TurnDiscounts;
         // diagnostics (counted only when counting)
         private int m_FeedScans;
+        // JR-T-055b (review F1): moving seen vehicles whose frame ring was matched / not matched (brake lights read / not read)
+        private int m_StopFramesMatched;
+        private int m_StopFramesUnmatched;
         private int m_FeedFollowerSkips;
         private int m_FeedMemoSkips;
         private int m_FeedCapHits;
@@ -974,7 +977,11 @@ namespace JunctionRules.Stage2
             if (hasEye) LookSight(ref look);
             SightWorld* sight = hasEye ? &look : null;
             // JR-T-055: every seen vehicle's brake lights and last two speeds (its frame ring), with or without the eye
-            BufferLookup<TransformFrame>* frames = scan.LookPast && m_SightLookups ? m_SightFrames : null;
+            StopFrames stopFrames = default;
+            stopFrames.Lookup = m_SightFrames;
+            stopFrames.Matched = (int*)UnsafeUtility.AddressOf(ref m_StopFramesMatched);   // JR-T-055b (review F1)
+            stopFrames.Unmatched = (int*)UnsafeUtility.AddressOf(ref m_StopFramesUnmatched);
+            StopFrames* frames = scan.LookPast && m_SightLookups ? &stopFrames : null;
             // JR-T-055: the box's own path lanes right after this lane (still inside the box; the scan's coordinates skip them),
             // so a vehicle the car follows through the box is placed where it really is
             float boxAfter = scan.LookPast ? BoxAfter(lane, boxNode, ref curves) : 0f;
@@ -1079,7 +1086,7 @@ namespace JunctionRules.Stage2
         private unsafe void AheadFirst(ref RoomScan scan, Entity lane, bool inverse, float length, float boxEntryD, float lineToStart, Entity self, float safeTimeStep,
             ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, SightWorld* sight = null, BufferLookup<TransformFrame>* frames = null)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, SightWorld* sight = null, StopFrames* frames = null)
         {
             // JR-T-055: each span's queued vehicles are placed in the scan's coordinates: base = -(span + path from its end to
             // the box's far end); lineToStart = the box line to the box's far end
@@ -1497,7 +1504,7 @@ namespace JunctionRules.Stage2
             bool queued, Entity self, float safeTimeStep, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
             ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false, SightWorld* sight = null,
-            BufferLookup<TransformFrame>* frames = null)
+            StopFrames* frames = null)
         {
             if (!laneObjects.TryGetBuffer(lane, out DynamicBuffer<LaneObject> objects) || objects.Length == 0) return;
             bool hasCurve = curves.TryGetComponent(lane, out Curve curve);
@@ -1671,24 +1678,54 @@ namespace JunctionRules.Stage2
         /// <paramref name="who"/> = the vehicle (its controller for a trailer: the controller's frames carry the brake lights);
         /// <paramref name="speed"/> = the forward speed of the element read. The frame ring (TransformFrame) holds one frame per
         /// update: the newest is the one whose velocity equals Moving.m_Velocity (CarMoveSystem writes both). No frames (no
-        /// SetSight) or no match: no brake lights seen (carries on). Read-only, Burst-safe.
+        /// SetSight) or no match: no brake lights seen (carries on). Read-only, Burst-safe. JR-T-055b: the decision is Core
+        /// StopPoint.FromFrames; this only adapts the ring and counts matched / unmatched reads (review F1).
         /// </summary>
         private static unsafe float StopTravel(Entity who, float speed, ref ComponentLookup<Moving> moving, ref ComponentLookup<PrefabRef> prefabRefs,
-            ref ComponentLookup<CarData> prefabCars, BufferLookup<TransformFrame>* frames)
+            ref ComponentLookup<CarData> prefabCars, StopFrames* frames)
         {
             if (!(speed > StopPoint.StandingSpeed)) return 0f;
-            if (frames == null || !moving.TryGetComponent(who, out Moving m) || !frames->TryGetBuffer(who, out DynamicBuffer<TransformFrame> ring)) return StopPoint.CarriesOn;
-            int n = ring.Length;
-            if (n < 2 || n > 32) return StopPoint.CarriesOn;
-            uint match = 0u;
-            for (int j = 0; j < n; j++) if (ring[j].m_Velocity.Equals(m.m_Velocity)) match |= 1u << j;
-            int latest = StopPoint.LatestFrame(match, n);
-            if (latest < 0) return StopPoint.CarriesOn;
-            TransformFrame now = ring[latest], before = ring[StopPoint.PreviousFrame(latest, n)];
-            bool lights = (now.m_Flags & TransformFlags.Braking) != 0;
-            float observed = StopPoint.Observed(math.length(before.m_Velocity), math.length(now.m_Velocity), StopPoint.GameStep);
-            float maxBraking = prefabRefs.TryGetComponent(who, out PrefabRef pr) && prefabCars.TryGetComponent(pr.m_Prefab, out CarData cd) ? cd.m_Braking : 0f;
-            return StopPoint.Travel(speed, lights, observed, maxBraking);
+            if (frames == null || frames->Lookup == null) return StopPoint.CarriesOn;
+            float travel = StopPoint.CarriesOn;
+            FrameRead read = FrameRead.Unmatched;
+            if (moving.TryGetComponent(who, out Moving m) && frames->Lookup->TryGetBuffer(who, out DynamicBuffer<TransformFrame> ring))
+            {
+                float maxBraking = prefabRefs.TryGetComponent(who, out PrefabRef pr) && prefabCars.TryGetComponent(pr.m_Prefab, out CarData cd) ? cd.m_Braking : 0f;
+                FrameRing view = default;
+                view.m_Ring = ring;
+                travel = StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, out read);
+            }
+            // JR-T-055b (review F1): matched vs unmatched reads of moving seen vehicles, for the timing log
+            if (read == FrameRead.Matched) { if (frames->Matched != null) (*frames->Matched)++; }
+            else if (read == FrameRead.Unmatched && frames->Unmatched != null) (*frames->Unmatched)++;
+            return travel;
+        }
+
+        /// <summary>JR-T-055b: the game's frame ring as Core's IFrameRing (velocity + TransformFlags.Braking per frame).</summary>
+        private struct FrameRing : IFrameRing
+        {
+            public DynamicBuffer<TransformFrame> m_Ring;
+
+            public int Count => m_Ring.Length;
+
+            public void Velocity(int j, out float x, out float y, out float z)
+            {
+                float3 v = m_Ring[j].m_Velocity;
+                x = v.x; y = v.y; z = v.z;
+            }
+
+            public bool BrakeLights(int j) => (m_Ring[j].m_Flags & TransformFlags.Braking) != 0;
+        }
+
+        /// <summary>
+        /// JR-T-055b (review F1): the frame lookup (null = no brake lights read) and this car-update's read counters
+        /// (m_StopFramesMatched / m_StopFramesUnmatched; the timing log's Stage2Counters.StopFramesMatched / StopFramesUnmatched).
+        /// </summary>
+        private unsafe struct StopFrames
+        {
+            public BufferLookup<TransformFrame>* Lookup;
+            public int* Matched;
+            public int* Unmatched;
         }
 
         /// <summary>
@@ -2232,6 +2269,8 @@ namespace JunctionRules.Stage2
             if (m_FeedMemoSkips != 0) Add(counters, Stage2Counters.FeedingMemoSkips, m_FeedMemoSkips);
             if (m_FeedCapHits != 0) Add(counters, Stage2Counters.FeedingCapHits, m_FeedCapHits);
             if (SightBudgetHits != 0) Add(counters, Stage2Counters.SightBudgetHits, SightBudgetHits);   // JR-T-049 (review F1)
+            if (m_StopFramesMatched != 0) Add(counters, Stage2Counters.StopFramesMatched, m_StopFramesMatched);   // JR-T-055b (review F1)
+            if (m_StopFramesUnmatched != 0) Add(counters, Stage2Counters.StopFramesUnmatched, m_StopFramesUnmatched);
             if (m_TurnOverrides != 0) Add(counters, Stage2Counters.TurnOverrides, m_TurnOverrides);
             if (m_TurnDiscounts != 0) Add(counters, Stage2Counters.TurnReservationDiscounts, m_TurnDiscounts);
             if (m_RefusedTimer || m_RefusedStanding || m_RefusedCyclist)
