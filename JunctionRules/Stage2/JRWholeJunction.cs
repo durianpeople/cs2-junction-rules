@@ -956,6 +956,7 @@ namespace JunctionRules.Stage2
             scan.Sight = SightView.Begin(m_Tuning);   // JR-T-045: the one sight module; JR-T-049: with the building shadow inset
             scan.Sight.SetSelf(self.Index, self.Version);
             scan.Sight.SetViewer(ViewerLarge(self, ref prefabRefs, ref prefabCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
+            scan.WalkingPace = LookTuning.WalkingPace(m_Tuning);   // JR-T-056: a seen vehicle this slow or slower stands (0 = off)
             // JR-T-022b (sight = a radius around the driver): cut where the path first leaves it, lane by lane below. Driver's
             // position unknown: the 50 m along the path fallback (never longer than the radius allows); no distance = nothing seen.
             float2 eye = default;
@@ -1566,7 +1567,7 @@ namespace JunctionRules.Stage2
                         // JR-T-040 (owner rule B, replaces JR-T-022f): a blocking vehicle queued ahead blocks the view with its footprint
                         VehicleBox qb = sight != null && scan.HasEye ? Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight) : default;
                         float qv = ForwardSpeed(e, o.m_CurvePosition.x, inverse, hasCurve, curve, ref moving);
-                        scan.AddQueuedSeen(MathUtils.Size(g.m_Bounds.z), baseDistance + d + g.m_Bounds.min.z, StopTravel(lw, qv, ref moving, ref prefabRefs, ref prefabCars, frames),
+                        scan.AddQueuedSeen(MathUtils.Size(g.m_Bounds.z), baseDistance + d + g.m_Bounds.min.z, StopTravel(lw, qv, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames),
                             lw.Index, lw.Version, BlocksView(pr.m_Prefab, ref prefabCars), in qb);
                         continue;
                     }
@@ -1594,7 +1595,7 @@ namespace JunctionRules.Stage2
                         vb = Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight);
                     }
                     // JR-T-055: where it will stop (stands / brakes to a stop / carries on), from its speed and brake lights
-                    float stop = noCredit ? 0f : StopTravel(who, fwd, ref moving, ref prefabRefs, ref prefabCars, frames);
+                    float stop = noCredit ? 0f : StopTravel(who, fwd, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames);
                     // JR-T-045: the sight module decides (kept footprints, every blocking vehicle around, buildings; either end)
                     if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb,
                         ref sight->Buildings, ref sight->Moving);
@@ -1680,11 +1681,13 @@ namespace JunctionRules.Stage2
         /// update: the newest is the one whose velocity equals Moving.m_Velocity (CarMoveSystem writes both). No frames (no
         /// SetSight) or no match: no brake lights seen (carries on). Read-only, Burst-safe. JR-T-055b: the decision is Core
         /// StopPoint.FromFrames; this only adapts the ring and counts matched / unmatched reads (review F1).
+        /// JR-T-056 (1.6.6): <paramref name="walkingPace"/> (m/s, setting "Walking pace"; 0 = off): at or below it the vehicle
+        /// stands (no ring read); brake lights count only over the last two updates (Core StopPoint.FromFrames).
         /// </summary>
-        private static unsafe float StopTravel(Entity who, float speed, ref ComponentLookup<Moving> moving, ref ComponentLookup<PrefabRef> prefabRefs,
+        private static unsafe float StopTravel(Entity who, float speed, float walkingPace, ref ComponentLookup<Moving> moving, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<CarData> prefabCars, StopFrames* frames)
         {
-            if (!(speed > StopPoint.StandingSpeed)) return 0f;
+            if (StopPoint.Stands(speed, walkingPace)) return 0f;
             if (frames == null || frames->Lookup == null) return StopPoint.CarriesOn;
             float travel = StopPoint.CarriesOn;
             FrameRead read = FrameRead.Unmatched;
@@ -1693,7 +1696,7 @@ namespace JunctionRules.Stage2
                 float maxBraking = prefabRefs.TryGetComponent(who, out PrefabRef pr) && prefabCars.TryGetComponent(pr.m_Prefab, out CarData cd) ? cd.m_Braking : 0f;
                 FrameRing view = default;
                 view.m_Ring = ring;
-                travel = StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, out read);
+                travel = StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, walkingPace, out read);
             }
             // JR-T-055b (review F1): matched vs unmatched reads of moving seen vehicles, for the timing log
             if (read == FrameRead.Matched) { if (frames->Matched != null) (*frames->Matched)++; }

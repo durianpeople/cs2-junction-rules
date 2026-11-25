@@ -193,6 +193,8 @@ namespace JunctionRules.Tests
             ("JrT055RuleTests", JrT055RuleTests),
             ("JrT055ViewerTests", JrT055ViewerTests),
             ("JrT055RepoTests", JrT055RepoTests),
+            ("JrT056RuleTests", JrT056RuleTests),
+            ("JrT056RepoTests", JrT056RepoTests),
             ("Sight100Tests", Sight100Tests),
             ("SightModuleTests", SightModuleTests),
             ("GiveWaySightTests", GiveWaySightTests),

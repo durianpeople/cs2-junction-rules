@@ -35,6 +35,8 @@ namespace JunctionRules.Tests
             public bool Large;
             /// <summary>JR-T-055: its logged speed at the poll before (NaN = first sight) and the seconds since that poll.</summary>
             public float PrevSpeed, PrevDt;
+            /// <summary>JR-T-056: its logged speed two polls before (NaN = none) and the seconds between those two earlier polls.</summary>
+            public float PrevSpeed2, PrevDt2;
         }
 
         /// <summary>JR-T-055: the prefab braking rate (CarData.m_Braking) of the logged class: bus 12, van 13, car 15.</summary>
@@ -42,7 +44,7 @@ namespace JunctionRules.Tests
 
         /// <summary>JR-T-055: the logged vehicle's stop travel from its last two logged polls (brake lights by the game's test over that step).</summary>
         private static float FbStopTravel(in FbVehicle v)
-            => SimSplitStop(v.Speed, float.IsNaN(v.PrevSpeed) || !(v.PrevDt > 0f) ? StopPoint.Steady(v.Speed) : StopPoint.Travel(v.Speed, v.PrevSpeed, FbPrefabBraking(v), v.PrevDt));
+            => SimSplitStop(v.Speed, SimHistoryStop(v.Speed, v.PrevSpeed, v.PrevSpeed2, v.PrevDt, v.PrevDt2, FbPrefabBraking(v)));   // JR-T-056: two-update read + walking pace
 
         private sealed class FbFrame
         {
@@ -56,6 +58,7 @@ namespace JunctionRules.Tests
             var frames = new List<FbFrame>();
             FbFrame cur = null;
             var last = new Dictionary<int, (int frame, float speed)>();
+            var last2 = new Dictionary<int, (int frame, float speed)>();   // JR-T-056: the poll before that
             foreach (string line in File.ReadLines(path))
             {
                 if (line.Length == 0 || line[0] == '#') continue;
@@ -66,12 +69,16 @@ namespace JunctionRules.Tests
                 int id = int.Parse(p[1], CultureInfo.InvariantCulture);
                 float speed = float.Parse(p[3], CultureInfo.InvariantCulture);
                 bool had = last.TryGetValue(id, out var lp) && lp.frame < frame;
+                bool had2 = had && last2.TryGetValue(id, out var lp2) && lp2.frame < lp.frame;
+                (int frame, float speed) q2 = had2 ? last2[id] : default;
                 cur.Vs.Add(new FbVehicle
                 {
                     Id = id, S = float.Parse(p[2], CultureInfo.InvariantCulture),
                     Speed = speed, Length = k == 'L' ? 12f : k == 'v' ? 6.5f : 4.5f, Large = k == 'L',
                     PrevSpeed = had ? lp.speed : float.NaN, PrevDt = had ? (frame - lp.frame) * FbFrameSeconds : 0f,
+                    PrevSpeed2 = had2 ? q2.speed : float.NaN, PrevDt2 = had2 ? (lp.frame - q2.frame) * FbFrameSeconds : 0f,
                 });
+                if (had) last2[id] = lp;
                 last[id] = (frame, speed);
             }
             return frames;
@@ -89,6 +96,7 @@ namespace JunctionRules.Tests
         private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan)
         {
             scan = RoomScan.Begin(x.Length, RoomScan.DefaultMargin);
+            scan.WalkingPace = s_SimWalk;   // JR-T-056
             s_SimViewerLarge = x.Large;   // JR-T-055 addendum
             scan.FreeNow = true;
             scan.LookPast = lookPast;
@@ -255,7 +263,11 @@ namespace JunctionRules.Tests
             // JR-T-055 (1.6.5): measured 2 / 2 / 0 (1.6.4: 0 / 0 / 0): WORSE by two needless holds, both behind a car in the box
             // that braked (brake lights; 519346 behind 878803, which slowed 9.9 -> 9.0 m/s and drove on; 878880 behind 878085,
             // which slowed 5.9 -> 1.0 m/s and drove on): followed_vehicle_stops. Guarded at the measure.
-            Check(on.Needless <= 2 && on.Held <= 2 && on.Misjudged == 0,
+            // JR-T-056 (1.6.6): measured 1 / 1 / 0. 519346 now goes (878803's 9.9 -> 9.0 m/s was a one-update ease-off: the
+            // two-update read carries it on). 878880 is still held (followed_vehicle_stops): 878085 slowed 5.9 -> 1.0 m/s, braking
+            // shown over two updates and then at 3.6 km/h (at or below the walking pace; the walking-pace-off split holds it too),
+            // and then drove on. Guarded at the measure.
+            Check(on.Needless <= 1 && on.Held <= 1 && on.Misjudged == 0,
                 $"JR-T-029 Fernbrook replay: needless holds 7 (1.2.0) -> {on.Needless}, held 9 -> {on.Held}, no car let go that would stand in the box ({on.Misjudged})");
             Check(!on.HeldIds.Contains(878675) && !on.HeldIds.Contains(878522) && !on.HeldIds.Contains(878444),
                 "JR-T-027 Fernbrook: 878675 (held live under 1.1.0) now goes; 878522 / 878444 still go");

@@ -84,6 +84,7 @@ namespace JunctionRules.Tests
                 if (move > hard - v.Front) move = Math.Max(0f, hard - v.Front);
                 foreach (var band in SimBands(lane, v.Length))
                     if (v.Front <= band.b0 && v.Front + move > band.b0) v.EnteredByLook = v.LastLookAdmit;
+                v.PrevSpeed2 = v.PrevSpeed;   // JR-T-056: two-update brake read
                 v.PrevSpeed = v.Speed;   // JR-T-055: speed history (brake lights)
                 v.Speed = move / SimDt;
                 v.Front += move;
@@ -400,10 +401,18 @@ namespace JunctionRules.Tests
                 "JR-T-055: held while a vehicle the car follows through the box stops in it (braking; names it, followed_vehicle_stops)");
             RoomScan q2 = RoomScan.Begin(4.2f, 1f);
             q2.FreeNow = true; q2.LookPast = true;
+            q2.WalkingPace = 0f;            // JR-T-056: walking pace off = 1.6.5
             q2.AddQueued(4.2f, 1f, 5, 1);   // slow, not braking: it carries on
             q2.Add(30f, 4.5f, 0f, 7, 1, 0f);
             q2.FinishLookPast();
-            Check(q2.HasRoom && !q2.AdmittedByLookPast, "a slow vehicle ahead that is not braking does not hold a car that has room free now");
+            Check(q2.HasRoom && !q2.AdmittedByLookPast, "walking pace off: a slow vehicle ahead that is not braking does not hold a car that has room free now");
+            RoomScan q3 = RoomScan.Begin(4.2f, 1f);
+            q3.FreeNow = true; q3.LookPast = true;
+            q3.AddQueued(4.2f, 1f, 5, 1);   // JR-T-056: 3.6 km/h, at or below the walking pace: stands in the box
+            q3.Add(30f, 4.5f, 0f, 7, 1, 0f);
+            q3.FinishLookPast();
+            Check(!q3.HasRoom && q3.BlockerIndex == 5 && q3.Refusal == (byte)LookPastRefusal.FollowedStops,
+                "JR-T-056: the same vehicle at 3.6 km/h with the default walking pace (5 km/h) stands in the box: held (followed_vehicle_stops)");
             RoomScan st = RoomScan.Begin(4.2f, 1f);
             st.FreeNow = true; st.LookPast = true;
             st.Add(2f, 4.5f, 0f, 7, 1, 0f);
@@ -525,12 +534,18 @@ namespace JunctionRules.Tests
             // that is not braking (creeping on, pulling away) now carries on: measured 48926 standing / 4750 nose (1.6.4: 12983 /
             // 1094). WORSE (x3.8 / x4.3); attribution (ViewBlockerNumbersTests): 1.6.4's moving speed kept on top of the brake
             // lights gives 9282 / 764; no brake lights read 83971 / 16469. Guarded ~3% above the measure.
-            Check(lookNose <= 4900 && lookViol <= 50400, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.5 level (nose {lookNose} <= 4900, {lookViol} <= 50400; 1.6.4: 1094 / 12983; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
+            // JR-T-056 (1.6.6, owner 25 Nov 2026: walking pace 5 km/h counts as standing; brake lights over two updates): measured
+            // 44544 standing (better than 1.6.5's 48926) / 5293 nose (WORSE than 1.6.5's 4750). Splits (ViewBlockerNumbersTests):
+            // walking pace alone 28843 / 2459; the two-update read alone 69919 / 8605: the late brake read lets cars in behind a
+            // queue that started braking one update ago (the sim's step is 0.5 s, so the delay is 1 s here vs 0.53 s in the game).
+            // Guarded ~3% above the measure.
+            Check(lookNose <= 5450 && lookViol <= 45900, $"look-past: nose in a box and standing in a box with an unseen dead-stop exit stay at the measured 1.6.6 level (nose {lookNose} <= 5450, {lookViol} <= 45900; 1.6.5: 4750 / 48926; 1.6.4: 1094 / 12983; 1.6.0: 2904 / 17436; 1.6.0-cap 5 / 350; 1.5.0: 3 / 200)");
             Check(lookDrained, "look-past: no deadlock on the scenario set (everything drains)");
             // JR-T-054b (review F2): the light-change residual (vehicles still in a box when the light turns) rose with the cap
             // removal: 1.6.3 3831, look-past off 5123, 1.6.4 measured 17199. Owner-accepted class; guarded ~2% above the measure.
             // JR-T-055 (1.6.5): measured 18533 (1.6.4: 17199): guarded ~3% above.
-            Check(lookResid <= 19100, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.5 level ({lookResid} <= 19100; 1.6.4: 17199; 1.6.3: 3831, look-past off {offResid})");
+            // JR-T-056 (1.6.6): measured 18454: guarded ~3% above.
+            Check(lookResid <= 19000, $"look-past: light-change residual on the box scenario set stays at the measured 1.6.6 level ({lookResid} <= 19000; 1.6.5: 18533; 1.6.4: 17199; 1.6.3: 3831, look-past off {offResid})");
 
             // ---- the pause metric, before / after, and stood-in-box, over the look-past scenes (20 seeds each)
             int totPausesOff = 0, totPausesOn = 0, needOff = 0, needOn = 0, stoodOff = 0, stoodOn = 0, stoodLook = 0, stoodLookDead = 0;
@@ -566,7 +581,9 @@ namespace JunctionRules.Tests
             // JR-T-054 (1.6.4): the cap is gone (owner 25 Nov 2026: unseen exit is not a block; the rise in standing in a box is owner accepted): guard at the measured 1.6.4 level
             // JR-T-055 (1.6.5): measured 9938 / 1794 (1.6.4: 7226 / 1033), pauses 5032 (9177), needless 120 (1130): far fewer
             // pauses, more standing in a box. Guarded ~3% above the measure.
-            Check(stoodLook <= 10250 && stoodLookDead <= 1850, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.5 level ({stoodLook} <= 10250, dead stop {stoodLookDead} <= 1850; 1.6.4: 7226 / 1033; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
+            // JR-T-056 (1.6.6): measured 10973 / 2004, pauses 5441, needless 250: WORSE than 1.6.5 (the two-update brake read lets
+            // cars in one update later; the walking pace alone lowers it: ViewBlockerNumbersTests splits). Guarded ~3% above.
+            Check(stoodLook <= 11300 && stoodLookDead <= 2070, $"look-past, unseen stop point (worst case): standing by vehicles it let in stays at the measured 1.6.6 level ({stoodLook} <= 11300, dead stop {stoodLookDead} <= 2070; 1.6.5: 9938 / 1794; 1.6.4: 7226 / 1033; 1.6.0: 7863 / 1330; 1.6.0-cap 1350 / 800; 1.5.0: 986 / 706)");
             Check(totPausesOn <= 13300 && needOn <= 1860, $"look-past, unseen stop point: pauses and needless pauses stay at the measured 1.6.0-cap level ({totPausesOn} <= 13300, {needOn} <= 1860; 1.2.0 guard was 12150)");
             Check(allDrained, "look-past scenes drain (no deadlock), on and off");
 
@@ -641,7 +658,8 @@ namespace JunctionRules.Tests
                 new SimVehicle { Id = 9, Front = 30f, Length = 4.2f, Speed = 8f, VMax = 8f, Decel = 5f, Accel = 2.5f },
             };
             // JR-T-055: slowBrake = the slow ones (under 5 m/s) slowed at their full deceleration over the last step (brake lights)
-            if (slowBrake) foreach (SimVehicle v in vs) if (v.Speed < 5f) v.PrevSpeed = v.Speed + v.Decel * SimDt;
+            // JR-T-056: over the last two steps (the two-update brake read)
+            if (slowBrake) foreach (SimVehicle v in vs) if (v.Speed < 5f) { v.PrevSpeed = v.Speed + v.Decel * SimDt; v.PrevSpeed2 = v.PrevSpeed + v.Decel * SimDt; }
             return SimRoomBlocker(lane, vs, vs[2], 40f, 56f, lookPast, out blocker);
         }
 
@@ -650,6 +668,7 @@ namespace JunctionRules.Tests
         {
             // the same scan as SimRoom for a lane with no light and no further box: queued ahead first, then past by position
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
+            scan.WalkingPace = s_SimWalk;   // JR-T-056
             s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
             scan.FreeNow = true;
             scan.LookPast = lookPast;

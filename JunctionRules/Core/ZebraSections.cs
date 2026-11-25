@@ -460,6 +460,16 @@ namespace JunctionRules.Core
         /// </summary>
         public bool LookPast;
 
+        /// <summary>
+        /// JR-T-056 (1.6.6, owner ruling 25 Nov 2026; setting "Walking pace"): a seen vehicle at or below this speed (m/s) counts
+        /// as standing where it is, braking or not, any class, in the box, queued before / inside it or past it (one rule for
+        /// every look-past read; <see cref="StopPoint.Stands"/>). 0 = off (1.6.5). <see cref="Begin"/> sets the default
+        /// (<see cref="StopPoint.DefaultWalkingPace"/>); the job sets the setting's value. The speed-only Add / AddQueued calls
+        /// apply it here; the job and the sims pass it into <see cref="StopPoint"/> themselves (AddSeen / AddQueuedSeen take the
+        /// stop travel).
+        /// </summary>
+        public float WalkingPace;
+
         /// <summary>JR-T-040 / JR-T-045 (setting "Driver's sight distance", A1): the sight radius around the driver (m), the module's. Default <see cref="LookPastSightMetres"/>.</summary>
         public float SightMetres { readonly get => Sight.Radius; set => Sight.Radius = value; }
 
@@ -804,6 +814,7 @@ namespace JunctionRules.Core
             r.m_MinPred = float.MaxValue;
             r.SightLeft = float.MaxValue;
             r.Sight = SightView.Begin(LookPastSightMetres, false);   // JR-T-045: the sight module (radius A1, A3 set by the caller)
+            r.WalkingPace = StopPoint.DefaultWalkingPace;          // JR-T-056: the default; the job sets the setting's value
             return r;
         }
 
@@ -844,7 +855,7 @@ namespace JunctionRules.Core
             => Add(rear, length, credit, index, version, speed, false, default);
 
         // JR-T-055: the speed-only calls below see no brake lights (StopPoint.Steady: stands at 0, else carries on); the job and
-        // the sims give the predicted stop travel itself (AddSeen / AddQueuedSeen).
+        // the sims give the predicted stop travel itself (AddSeen / AddQueuedSeen). JR-T-056: at or below WalkingPace = stands.
 
         /// <summary>JR-T-022b: as above; <paramref name="large"/> = the game's SizeClass Large (<see cref="BlocksView"/>).</summary>
         public void Add(float rear, float length, float credit, int index, int version, float speed, bool large)
@@ -855,7 +866,7 @@ namespace JunctionRules.Core
         /// the straight line to its rear is clear (<see cref="AddLook"/>), and blocks the view itself when it is a blocking vehicle.
         /// </summary>
         public void Add(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box)
-            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed), large, box);
+            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), large, box);
 
         /// <summary>
         /// JR-T-055: as above with the vehicle's predicted stop travel (<see cref="StopPoint.Travel(float, bool, float, float)"/>:
@@ -875,7 +886,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void Add<TB, TM>(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
             where TB : struct, ISightTest where TM : struct, IMovingSight
-            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed), large, box, ref buildings, ref moving);
+            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), large, box, ref buildings, ref moving);
 
         /// <summary>JR-T-055: as above with the predicted stop travel (<see cref="AddSeen(float, float, float, int, int, float, bool, in VehicleBox)"/>).</summary>
         public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
@@ -998,7 +1009,7 @@ namespace JunctionRules.Core
 
         /// <summary>JR-T-040: as above with its footprint (<see cref="AddQueuedSeen"/>, position not known).</summary>
         public void AddQueued(float length, float speed, int index, int version, bool large, in VehicleBox box)
-            => AddQueuedSeen(length, float.NaN, StopPoint.Steady(speed), index, version, large, box);
+            => AddQueuedSeen(length, float.NaN, StopPoint.Steady(speed, WalkingPace), index, version, large, box);
 
         /// <summary>
         /// JR-T-040 (owner rule B, replaces JR-T-022f): a vehicle queued ahead of the car (before / inside the box) is always read
@@ -1010,6 +1021,7 @@ namespace JunctionRules.Core
         /// <paramref name="stop"/> = the metres it still travels before it stands (<see cref="StopPoint"/>). Standing or braking
         /// so that the car, packed behind it, has no room past the box: the car is held (refusal
         /// <see cref="LookPastRefusal.FollowedStops"/>). Carrying on: it goes first and takes its length past the box (as before).
+        /// JR-T-056 (1.6.6): at or below <see cref="WalkingPace"/> it stands (stop 0), braking or not.
         /// </summary>
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, bool large, in VehicleBox box)
         {

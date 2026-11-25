@@ -135,6 +135,8 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-055 (1.6.5): a vehicle it follows through the box (queued ahead, before / inside it) stands or is visibly braking
         /// and stops where the car, packed behind it, has no room past the box (its predicted stop point, Core StopPoint).
+        /// JR-T-056 (1.6.6): also a followed vehicle at or below the walking pace (it counts as standing where it is). A
+        /// walking-pace vehicle past the box reports as a standing one did before (blocker, no new id).
         /// </summary>
         FollowedStops = 10,
     }

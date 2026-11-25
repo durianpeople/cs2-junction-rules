@@ -67,49 +67,64 @@ namespace JunctionRules.Tests
             public bool BrakeLights(int j) => Lights[j];
         }
 
-        private static float T55From(float speed, float[] speeds, bool[] lights, float moving, float maxBraking, out FrameRead read)
+        private static float T55From(float speed, float[] speeds, bool[] lights, float moving, float maxBraking, out FrameRead read, float walkingPace = 0f)
         {
             T55Ring r = new T55Ring { Speeds = speeds, Lights = lights };
-            return StopPoint.FromFrames(speed, ref r, moving, 0f, 0f, maxBraking, StopPoint.GameStep, out read);
+            return StopPoint.FromFrames(speed, ref r, moving, 0f, 0f, maxBraking, StopPoint.GameStep, walkingPace, out read);
         }
 
-        /// <summary>JR-T-055b (review F2): the job's stop-travel decision as a pure function of the frame ring.</summary>
+        /// <summary>
+        /// JR-T-055b (review F2): the job's stop-travel decision as a pure function of the frame ring. JR-T-056 (1.6.6, review F3):
+        /// braking only with the lights on in the newest frame AND the one before it; b_obs over those two updates.
+        /// </summary>
         private static void JrT055FromFramesTests()
         {
             float step = StopPoint.GameStep;
-            float v1 = 10f - 6f * step;   // 10 m/s braking at 6 m/s2 over one update
-            bool[] on = { false, false, true, false }, off = new bool[4];
-            // braking: newest = frame 2 (equals Moving), previous = frame 1: observed 6 m/s2 (below m_Braking 15)
-            float t = T55From(v1, new[] { 12f, 10f, v1, 11f }, on, v1, 15f, out FrameRead rd);
-            Check(rd == FrameRead.Matched && Math.Abs(t - v1 * v1 / 12f) < 1e-3f,
-                $"FromFrames: braking from the frames (10 -> {v1:0.00} m/s, lights on): stops after v^2/(2*6) = {t:0.00} m");
-            // clamp: a 10 -> 5 drop in one update (observed 18.75) clamped to m_Braking 15 (car) / 12 (bus)
-            float tc = T55From(5f, new[] { 5f, 9f, 9f, 10f }, new[] { true, false, false, false }, 5f, 15f, out FrameRead rc);
-            float tb = T55From(5f, new[] { 5f, 9f, 9f, 10f }, new[] { true, false, false, false }, 5f, 12f, out _);
-            Check(rc == FrameRead.Matched && Math.Abs(tc - 25f / 30f) < 1e-4f && Math.Abs(tb - 25f / 24f) < 1e-4f && tb > tc,
-                $"FromFrames: ring wraps (newest frame 0, previous frame 3); observed 18.75 clamped: car (15) {tc:0.00} m, bus (12) {tb:0.00} m");
+            float v1 = 10f - 6f * step, v2 = 10f - 12f * step;   // 10 m/s braking at 6 m/s2 over one / two updates
+            bool[] two = { false, true, true, false }, one = { false, false, true, false }, off = new bool[4];
+            // braking over two updates: newest = frame 2 (equals Moving), frames 1 and 2 lit, frame 0 = 10 m/s: observed 6 m/s2
+            float t = T55From(v2, new[] { 10f, v1, v2, 11f }, two, v2, 15f, out FrameRead rd);
+            Check(rd == FrameRead.Matched && Math.Abs(t - v2 * v2 / 12f) < 1e-3f,
+                $"FromFrames: braking over two updates (10 -> {v1:0.00} -> {v2:0.00} m/s, lights on in both): stops after v^2/(2*6) = {t:0.00} m");
+            // JR-T-056: lights in the newest frame only (a one-update ease-off): carries on
+            Check(T55From(v2, new[] { 10f, v1, v2, 11f }, one, v2, 15f, out FrameRead r1) == StopPoint.CarriesOn && r1 == FrameRead.Matched,
+                "JR-T-056 FromFrames: lights in the newest frame only (one-update ease-off): carries on (matched)");
+            // clamp, ring wrapping: newest frame 0, before it frames 3 and 2: 12 -> 6 -> 2 m/s (observed 18.75 over two updates)
+            float tc = T55From(2f, new[] { 2f, 11f, 12f, 6f }, new[] { true, false, false, true }, 2f, 15f, out FrameRead rc);
+            float tb = T55From(2f, new[] { 2f, 11f, 12f, 6f }, new[] { true, false, false, true }, 2f, 12f, out _);
+            Check(rc == FrameRead.Matched && Math.Abs(tc - 4f / 30f) < 1e-4f && Math.Abs(tb - 4f / 24f) < 1e-4f && tb > tc,
+                $"FromFrames: ring wraps (newest frame 0, then frames 3 and 2); observed 18.75 clamped: car (15) {tc:0.00} m, bus (12) {tb:0.00} m");
             // not braking: lights off -> carries on
-            Check(T55From(v1, new[] { 12f, 10f, v1, 11f }, off, v1, 15f, out FrameRead r2) == StopPoint.CarriesOn && r2 == FrameRead.Matched,
+            Check(T55From(v2, new[] { 10f, v1, v2, 11f }, off, v2, 15f, out FrameRead r2) == StopPoint.CarriesOn && r2 == FrameRead.Matched,
                 "FromFrames: same speeds, lights off: carries on (matched)");
-            // steady: every frame matches -> frame 0, previous frame 3 the same speed: no drop -> carries on
+            // steady: every frame matches -> frame 0, the frames before it the same speed: no drop -> carries on
             Check(T55From(8f, new[] { 8f, 8f, 8f, 8f }, new[] { true, true, true, true }, 8f, 15f, out FrameRead r3) == StopPoint.CarriesOn && r3 == FrameRead.Matched,
                 "FromFrames: steady ring (all frames match), lights on but no speed drop: carries on");
             // unmatched ring: no frame equals Moving -> carries on, counted unmatched
-            Check(T55From(7f, new[] { 9f, 8f, 7.5f, 9.5f }, on, 7f, 15f, out FrameRead r4) == StopPoint.CarriesOn && r4 == FrameRead.Unmatched,
+            Check(T55From(7f, new[] { 9f, 8f, 7.5f, 9.5f }, two, 7f, 15f, out FrameRead r4) == StopPoint.CarriesOn && r4 == FrameRead.Unmatched,
                 "FromFrames: no frame carries Moving's velocity: carries on, read Unmatched");
             Check(T55From(7f, new[] { 7f }, new[] { true }, 7f, 15f, out FrameRead r5) == StopPoint.CarriesOn && r5 == FrameRead.Unmatched
                 && T55From(7f, new float[33], new bool[33], 0f, 15f, out FrameRead r6) == StopPoint.CarriesOn && r6 == FrameRead.Unmatched,
-                "FromFrames: ring length outside 2..32: carries on, Unmatched");
+                "FromFrames: ring length outside 3..32: carries on, Unmatched");
+            // JR-T-056: a ring of 2 frames holds one update only: no two-update read: carries on, Unmatched (the game's ring is 4)
+            Check(T55From(6f, new[] { 10f, 6f }, new[] { true, true }, 6f, 15f, out FrameRead r2f) == StopPoint.CarriesOn && r2f == FrameRead.Unmatched,
+                "JR-T-056 FromFrames: a ring of 2 frames (one update) carries on, counted Unmatched");
             // 0 m/s: stands, ring not read
-            Check(T55From(0f, new[] { 1f, 0f, 2f, 3f }, on, 0f, 15f, out FrameRead r7) == 0f && r7 == FrameRead.NotRead
-                && T55From(0.005f, new[] { 1f, 0f }, new[] { true, true }, 0.5f, 15f, out FrameRead r8) == 0f && r8 == FrameRead.NotRead,
+            Check(T55From(0f, new[] { 1f, 0f, 2f, 3f }, two, 0f, 15f, out FrameRead r7) == 0f && r7 == FrameRead.NotRead
+                && T55From(0.005f, new[] { 1f, 0f, 0f }, new[] { true, true, true }, 0.5f, 15f, out FrameRead r8) == 0f && r8 == FrameRead.NotRead,
                 "FromFrames: 0 m/s (or under 1 cm/s) stands where it is, the ring is not read");
+            // JR-T-056: at or below the walking pace: stands, ring not read (braking or not); above it: the frames decide
+            float wp = StopPoint.WalkingPace(5f);
+            Check(T55From(1f, new[] { 1f, 1f, 1f, 1f }, off, 1f, 15f, out FrameRead rw, wp) == 0f && rw == FrameRead.NotRead
+                && T55From(wp, new[] { wp, wp, wp, wp }, off, wp, 15f, out _, wp) == 0f
+                && T55From(1f, new[] { 1f, 1f, 1f, 1f }, off, 1f, 15f, out _, 0f) == StopPoint.CarriesOn,
+                "JR-T-056 FromFrames: 1 m/s steady at walking pace 5 km/h stands (not read); exactly 5 km/h stands; walking pace 0: carries on (1.6.5)");
             // speed of the element read decides the distance (articulated: trailer speed, controller frames)
-            float tt = T55From(9f, new[] { 12f, 10f, v1, 11f }, on, v1, 15f, out _);
+            float tt = T55From(9f, new[] { 10f, v1, v2, 11f }, two, v2, 15f, out _);
             Check(Math.Abs(tt - 81f / 12f) < 1e-3f, "FromFrames: the element's own speed (9 m/s) with the controller's observed 6 m/s2: 6.75 m");
-            // same as the plain two-speed form
-            Check(Math.Abs(T55From(6f, new[] { 10f, 6f }, new[] { false, true }, 6f, 15f, out _) - StopPoint.Travel(6f, 10f, 15f, step)) < 1e-5f,
-                "FromFrames equals Travel(speed, previous, braking, step) when the lights are the game's own");
+            // same as the plain three-speed form
+            Check(Math.Abs(T55From(4f, new[] { 10f, 7f, 4f }, new[] { false, true, true }, 4f, 15f, out _, wp) - StopPoint.Travel(4f, 7f, 10f, 15f, step, wp)) < 1e-5f,
+                "JR-T-056 FromFrames equals Travel(speed, previous, two back, braking, step, walking pace) when the lights are the game's own");
         }
 
         private static void JrT055RuleTests()
@@ -277,7 +292,7 @@ namespace JunctionRules.Tests
             string zs = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "ZebraSections.cs"));
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             string sight = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRSight.cs"));
-            Check(wj.Contains("(m_Ring[j].m_Flags & TransformFlags.Braking) != 0") && wj.Contains("StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, out read)")
+            Check(wj.Contains("(m_Ring[j].m_Flags & TransformFlags.Braking) != 0") && wj.Contains("StopPoint.FromFrames(speed, ref view, m.m_Velocity.x, m.m_Velocity.y, m.m_Velocity.z, maxBraking, StopPoint.GameStep, walkingPace, out read)")
                 && wj.Contains("cd.m_Braking") && !wj.Contains("StopPoint.LatestFrame("),
                 "job (JR-T-055b F2): StopTravel is a thin caller of Core StopPoint.FromFrames (TransformFrame ring, Moving velocity, prefab CarData.m_Braking)");
             // JR-T-055b (review F1): matched / unmatched reads counted and on the timing line

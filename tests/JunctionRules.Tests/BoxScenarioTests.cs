@@ -50,6 +50,8 @@ namespace JunctionRules.Tests
             public bool ArticElement;
             /// <summary>JR-T-055 sim: its speed one step (SimDt) before (NaN = no history yet: judged steady).</summary>
             public float PrevSpeed = float.NaN;
+            /// <summary>JR-T-056 sim: its speed two steps before (NaN = no such history: no two-update brake read, judged steady).</summary>
+            public float PrevSpeed2 = float.NaN;
 
             public SimVehicle Clone() => (SimVehicle)MemberwiseClone();
         }
@@ -105,9 +107,41 @@ namespace JunctionRules.Tests
         private static float SimPrefabBraking(SimVehicle o)
             => o.ArticElement ? 13f : o.Length < 5f ? 15f : o.Length < 7f ? 13f : o.Length < 13f ? 12f : 13f;
 
-        /// <summary>JR-T-055 sim: the seen vehicle's stop travel from its last two speeds (brake lights by the game's test over SimDt).</summary>
-        private static float SimStop(SimVehicle o)
-            => SimSplitStop(o.Speed, float.IsNaN(o.PrevSpeed) ? StopPoint.Steady(o.Speed) : StopPoint.Travel(o.Speed, o.PrevSpeed, SimPrefabBraking(o), SimDt));
+        /// <summary>
+        /// JR-T-055 / JR-T-056 sim: the seen vehicle's stop travel from its speed history, as the job reads it (Core StopPoint):
+        /// 1.6.6 = the walking pace <see cref="s_SimWalk"/> and the two-update brake read (lights by the game's test over the
+        /// last two SimDt steps); <see cref="s_SimOneUpdate"/> = the 1.6.5 one-update read (attribution split).
+        /// </summary>
+        private static float SimStop(SimVehicle o) => SimSplitStop(o.Speed, SimHistoryStop(o.Speed, o.PrevSpeed, o.PrevSpeed2, SimDt, SimDt, SimPrefabBraking(o)));
+
+        /// <summary>
+        /// JR-T-056 sim: the stop travel from the last three speeds (oldest <paramref name="s2"/>, <paramref name="s1"/>, now
+        /// <paramref name="s"/>; <paramref name="dt1"/> = seconds s1 -> s, <paramref name="dt2"/> = s2 -> s1; NaN = no history).
+        /// </summary>
+        private static float SimHistoryStop(float s, float s1, float s2, float dt1, float dt2, float maxBraking)
+        {
+            if (s_SimOneUpdate)
+                return float.IsNaN(s1) || !(dt1 > 0f) ? StopPoint.Steady(s, s_SimWalk)
+                    : StopPoint.Travel(s, StopPoint.BrakeLights(s1, s, dt1), StopPoint.Observed(s1, s, dt1), maxBraking, s_SimWalk);
+            // two updates: no braking read without both (a ring of one update reads as carrying on, as the job's ring of 2)
+            if (float.IsNaN(s1) || float.IsNaN(s2) || !(dt1 > 0f) || !(dt2 > 0f)) return StopPoint.Steady(s, s_SimWalk);
+            bool lights = StopPoint.BrakeLights(s2, s1, dt2) && StopPoint.BrakeLights(s1, s, dt1);
+            return StopPoint.Travel(s, lights, StopPoint.Observed(s2, s, dt1 + dt2), maxBraking, s_SimWalk);
+        }
+
+        /// <summary>JR-T-056 sim: the walking pace (m/s) the sims read with (default = the setting's default; 0 = off, attribution split).</summary>
+        private static float s_SimWalk = StopPoint.DefaultWalkingPace;
+
+        /// <summary>JR-T-056 sim: the 1.6.5 one-update brake read instead of the two-update read (attribution split).</summary>
+        private static bool s_SimOneUpdate;
+
+        /// <summary>JR-T-056: run <paramref name="body"/> with the 1.6.5 reading (walking pace off, one-update brake read), then restore.</summary>
+        private static T As165<T>(Func<T> body)
+        {
+            float w = s_SimWalk; bool o = s_SimOneUpdate;
+            s_SimWalk = 0f; s_SimOneUpdate = true;
+            try { return body(); } finally { s_SimWalk = w; s_SimOneUpdate = o; }
+        }
 
         /// <summary>
         /// JR-T-055 attribution only (ViewBlockerNumbersTests): 0 = the 1.6.5 rule; 1 = no brake lights read (every moving seen
@@ -221,6 +255,7 @@ namespace JunctionRules.Tests
         {
             bool lb = false;
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
+            scan.WalkingPace = s_SimWalk;   // JR-T-056: as the job sets it from the setting
             s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
@@ -382,6 +417,7 @@ namespace JunctionRules.Tests
                             v.EnteredCommittedAmber = lane.Light && SimLightStops(lane, step) && !v.LastCanStop;
                             v.CommittedCounted = false;
                         }
+                    v.PrevSpeed2 = v.PrevSpeed;   // JR-T-056: two-update brake read
                     v.PrevSpeed = v.Speed;   // JR-T-055: speed history (brake lights)
                     v.Speed = move / SimDt;
                     v.Front += move;

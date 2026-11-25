@@ -13,6 +13,11 @@ namespace JunctionRules.Core
     ///   already braking, its driver has reacted.
     /// - Otherwise (moving, not braking): it carries on (<see cref="CarriesOn"/>); it stops only behind a standing vehicle / queue
     ///   or at a red light the driver sees, which the scan reads itself (the nearest of these wins: the scan's least room).
+    /// JR-T-056 (1.6.6, owner ruling 25 Nov 2026: "very slow is evidence again"): a seen vehicle at or below the walking pace
+    /// (setting "Walking pace", default <see cref="DefaultWalkingPaceKmh"/> km/h, 0 = off = 1.6.5) stands where it is, braking or
+    /// not, any class. Brake lights count only when shown over the last two updates (review F3): the game's lights in both
+    /// of the last two frames; the observed deceleration is then the drop over those two updates (<see cref="TwoUpdateLights"/>).
+    /// A one-update ease-off (a bend, a step-down to a new cruise) carries on.
     /// Pure arithmetic: Burst-safe.
     /// </summary>
     public static class StopPoint
@@ -29,6 +34,22 @@ namespace JunctionRules.Core
 
         /// <summary>Travel of a vehicle that carries on (no stop point of its own).</summary>
         public const float CarriesOn = float.MaxValue;
+
+        /// <summary>JR-T-056: setting "Walking pace" (km/h): default 5, range 0-15, step 1; 0 = off (1.6.5).</summary>
+        public const int DefaultWalkingPaceKmh = 5, WalkingPaceKmhMin = 0, WalkingPaceKmhMax = 15, WalkingPaceKmhStep = 1;
+
+        /// <summary>JR-T-056: the walking pace in m/s from km/h (0 or less = off).</summary>
+        public static float WalkingPace(float kmh) => kmh > 0f ? kmh / 3.6f : 0f;
+
+        /// <summary>JR-T-056: the default walking pace (m/s).</summary>
+        public static float DefaultWalkingPace => DefaultWalkingPaceKmh / 3.6f;
+
+        /// <summary>
+        /// JR-T-056: the vehicle counts as standing where it is: at or below the float-noise floor <see cref="StandingSpeed"/> or
+        /// at or below the walking pace <paramref name="walkingPace"/> (m/s; 0 = off). A reversing vehicle stands as well.
+        /// </summary>
+        public static bool Stands(float speed, float walkingPace)
+            => !(speed > StandingSpeed) || !(speed > walkingPace);
 
         /// <summary>
         /// The game's brake lights (CarMoveSystem: TransformFlags.Braking): the new speed is at or below
@@ -47,16 +68,39 @@ namespace JunctionRules.Core
         /// rate (CarData.m_Braking; &lt;= 0 = not known: no clamp).
         /// </summary>
         public static float Travel(float speed, bool braking, float observedDecel, float maxBraking)
+            => Travel(speed, braking, observedDecel, maxBraking, 0f);
+
+        /// <summary>JR-T-056: as above with the walking pace (m/s; at or below it = stands; 0 = off = 1.6.5).</summary>
+        public static float Travel(float speed, bool braking, float observedDecel, float maxBraking, float walkingPace)
         {
-            if (!(speed > StandingSpeed)) return 0f;
+            if (Stands(speed, walkingPace)) return 0f;
             if (!braking || !(observedDecel > 0f)) return CarriesOn;
             float b = maxBraking > 0f && observedDecel > maxBraking ? maxBraking : observedDecel;
             return speed * speed / (2f * b);
         }
 
-        /// <summary>As above from the speeds of the last two updates (<paramref name="step"/> s apart): brake lights by the game's own test.</summary>
+        /// <summary>
+        /// 1.6.5 one-update read (kept for the harness attribution split only): from the speeds of the last two updates
+        /// (<paramref name="step"/> s apart), brake lights by the game's own test over ONE update. No walking pace.
+        /// </summary>
         public static float Travel(float speed, float previousSpeed, float maxBraking, float step)
             => Travel(speed, BrakeLights(previousSpeed, speed, step), Observed(previousSpeed, speed, step), maxBraking);
+
+        /// <summary>
+        /// JR-T-056 (review F3): brake lights shown over the last two updates: the game's lights for the update before
+        /// (<paramref name="speed2"/> -> <paramref name="speed1"/>) AND for the latest one (<paramref name="speed1"/> ->
+        /// <paramref name="speed"/>). Speeds of the last three updates: speed2 (oldest), speed1, speed (now).
+        /// </summary>
+        public static bool TwoUpdateLights(float speed2, float speed1, float speed, float step)
+            => BrakeLights(speed2, speed1, step) && BrakeLights(speed1, speed, step);
+
+        /// <summary>
+        /// JR-T-056: the two-update read from the speeds of the last three updates (<paramref name="step"/> s apart): braking
+        /// only when the lights showed in both updates (<see cref="TwoUpdateLights"/>); b_obs = the drop over the two updates
+        /// ((speed2 - speed) / 2 step), clamped to <paramref name="maxBraking"/>; at or below <paramref name="walkingPace"/> stands.
+        /// </summary>
+        public static float Travel(float speed, float speed1, float speed2, float maxBraking, float step, float walkingPace)
+            => Travel(speed, TwoUpdateLights(speed2, speed1, speed, step), Observed(speed2, speed, 2f * step), maxBraking, walkingPace);
 
         /// <summary>
         /// The game's frame ring (TransformFrame, one frame written per vehicle update): the newest of <paramref name="count"/>
@@ -85,6 +129,9 @@ namespace JunctionRules.Core
         /// <summary>A vehicle seen without its speed history: stands when not moving, else carries on (never braking).</summary>
         public static float Steady(float speed) => speed > StandingSpeed ? CarriesOn : 0f;
 
+        /// <summary>JR-T-056: as above with the walking pace (m/s): at or below it stands.</summary>
+        public static float Steady(float speed, float walkingPace) => Stands(speed, walkingPace) ? 0f : CarriesOn;
+
         /// <summary>
         /// JR-T-055b (review F2): the whole stop-travel decision from a vehicle's frame ring (pure; the job's StopTravel only
         /// adapts the game's TransformFrame buffer to <see cref="IFrameRing"/>). <paramref name="speed"/> = the forward speed of
@@ -93,27 +140,38 @@ namespace JunctionRules.Core
         /// CarData.m_Braking (&lt;= 0 = no clamp); <paramref name="step"/> = the update step (<see cref="GameStep"/>).
         /// <paramref name="read"/> (review F1, the timing log): <see cref="FrameRead.NotRead"/> = standing (no read needed),
         /// <see cref="FrameRead.Matched"/> = the newest frame was found, <see cref="FrameRead.Unmatched"/> = ring length outside
-        /// 2..32 or no frame carries the current velocity (then: no brake lights seen, carries on).
+        /// 3..32 or no frame carries the current velocity (then: no brake lights seen, carries on).
+        /// JR-T-056 (1.6.6): <paramref name="walkingPace"/> (m/s; 0 = off): at or below it the vehicle stands (NotRead). Braking
+        /// only when the lights show in the newest frame AND the one before it (two updates, review F3); b_obs = the speed drop
+        /// from the frame two updates back to the newest, over 2 steps, clamped. A ring of 2 frames holds only one update:
+        /// Unmatched (carries on); the game's ring is 4.
         /// </summary>
-        public static float FromFrames<T>(float speed, ref T ring, float movingX, float movingY, float movingZ, float maxBraking, float step, out FrameRead read)
+        public static float FromFrames<T>(float speed, ref T ring, float movingX, float movingY, float movingZ, float maxBraking, float step, float walkingPace, out FrameRead read)
             where T : struct, IFrameRing
         {
             read = FrameRead.NotRead;
-            if (!(speed > StandingSpeed)) return 0f;
+            if (Stands(speed, walkingPace)) return 0f;
             read = FrameRead.Unmatched;
             int n = ring.Count;
-            if (n < 2 || n > 32) return CarriesOn;
+            if (n < 3 || n > 32) return CarriesOn;
+            int latest = LatestFrame(MatchMask(ref ring, n, movingX, movingY, movingZ), n);
+            if (latest < 0) return CarriesOn;
+            read = FrameRead.Matched;
+            int prev = PreviousFrame(latest, n), prev2 = PreviousFrame(prev, n);
+            bool lights = ring.BrakeLights(latest) && ring.BrakeLights(prev);
+            float now = Length(ref ring, latest), before2 = Length(ref ring, prev2);
+            return Travel(speed, lights, Observed(before2, now, 2f * step), maxBraking, walkingPace);
+        }
+
+        private static uint MatchMask<T>(ref T ring, int n, float movingX, float movingY, float movingZ) where T : struct, IFrameRing
+        {
             uint match = 0u;
             for (int j = 0; j < n; j++)
             {
                 ring.Velocity(j, out float x, out float y, out float z);
                 if (x == movingX && y == movingY && z == movingZ) match |= 1u << j;
             }
-            int latest = LatestFrame(match, n);
-            if (latest < 0) return CarriesOn;
-            read = FrameRead.Matched;
-            float now = Length(ref ring, latest), before = Length(ref ring, PreviousFrame(latest, n));
-            return Travel(speed, ring.BrakeLights(latest), Observed(before, now, step), maxBraking);
+            return match;
         }
 
         private static float Length<T>(ref T ring, int j) where T : struct, IFrameRing

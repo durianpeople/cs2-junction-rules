@@ -7,8 +7,9 @@ namespace JunctionRules.Core
     /// next to the stage 2 mode (whose 32 bits are all taken). Every field is 0 at its default, so a tuning of 0 (also a
     /// job struct made with <c>default</c>, as the tests do) is exactly the 1.5.0 behaviour.
     /// Bits 0-7: look-ahead distance at a box in steps of <see cref="SightStep"/> m (0 = <see cref="RoomScan.LookPastSightMetres"/>).
-    /// Bits 8-15: unused since 1.6.5 (JR-T-055, owner ruling 25 Nov 2026: the "clearly moving" speed A2 is gone; a seen vehicle
-    /// counts at its predicted stop point, Core StopPoint); always 0, ignored when read.
+    /// Bits 8-15: JR-T-056 (1.6.6, owner ruling 25 Nov 2026) "Walking pace" in km/h + 1 (0 = <see cref="StopPoint.DefaultWalkingPaceKmh"/>,
+    /// 5 km/h; 1 = off). Until 1.6.4 these bits held the retired A2 "clearly moving" speed (a different setting key, never read
+    /// back into these bits: the int is built from the settings at run time, not saved).
     /// Bits 16-19: give-way look-ahead time in half seconds + 1 (0 = <see cref="ArrivalProjection.StockLookAhead"/>, 2 s).
     /// Bit 20: who blocks the view: 0 = large vehicles only (default), 1 = all vehicles.
     /// Bits 21-24 (JR-T-049, owner ruling 23 Nov 2026): building shadow inset in half metres + 1 (0 = <see cref="DefaultInset"/>, 2 m).
@@ -22,6 +23,7 @@ namespace JunctionRules.Core
         public const float InsetMin = 0f, InsetMax = 5f, InsetStep = 0.5f, DefaultInset = 2f;
 
         private const int SightMask = 0xFF;
+        private const int WalkShift = 8, WalkMask = 0xFF << WalkShift;
         private const int AheadShift = 16, AheadMask = 0xF << AheadShift;
         public const int AllVehiclesBit = 1 << 20;
         private const int InsetShift = 21, InsetMask = 0xF << InsetShift;
@@ -30,10 +32,17 @@ namespace JunctionRules.Core
         public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock)
             => Pack(sightMetres, lookAheadSeconds, allVehiclesBlock, DefaultInset);
 
-        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        /// <summary>As below with the default walking pace (5 km/h).</summary>
         public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres)
+            => Pack(sightMetres, lookAheadSeconds, allVehiclesBlock, buildingInsetMetres, StopPoint.DefaultWalkingPaceKmh);
+
+        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres, float walkingPaceKmh)
         {
             int t = 0;
+            float w = Clamp(walkingPaceKmh, StopPoint.WalkingPaceKmhMin, StopPoint.WalkingPaceKmhMax);
+            int wk = (int)System.Math.Round(w);
+            if (wk != StopPoint.DefaultWalkingPaceKmh) t |= ((wk + 1) << WalkShift) & WalkMask;
             float s = Clamp(sightMetres, SightMin, SightMax);
             int si = (int)System.Math.Round(s / SightStep);
             if (si * SightStep != RoomScan.LookPastSightMetres) t |= si & SightMask;
@@ -53,6 +62,16 @@ namespace JunctionRules.Core
             int si = tuning & SightMask;
             return si == 0 ? RoomScan.LookPastSightMetres : si * SightStep;
         }
+
+        /// <summary>JR-T-056: "Walking pace" (km/h; 0 = off): a seen vehicle this slow or slower counts as standing.</summary>
+        public static int WalkingPaceKmh(int tuning)
+        {
+            int wk = (tuning & WalkMask) >> WalkShift;
+            return wk == 0 ? StopPoint.DefaultWalkingPaceKmh : wk - 1;
+        }
+
+        /// <summary>JR-T-056: the walking pace in m/s (0 = off).</summary>
+        public static float WalkingPace(int tuning) => StopPoint.WalkingPace(WalkingPaceKmh(tuning));
 
         /// <summary>A3: every vehicle blocks the view (false = large vehicles only).</summary>
         public static bool AllVehiclesBlock(int tuning) => (tuning & AllVehiclesBit) != 0;
@@ -74,7 +93,9 @@ namespace JunctionRules.Core
         public static string Describe(int tuning)
         {
             var ci = System.Globalization.CultureInfo.InvariantCulture;
+            int wk = WalkingPaceKmh(tuning);
             return "driver's sight " + SightMetres(tuning).ToString("0", ci) + " m, seen vehicles count at their stop point"
+                + (wk > 0 ? " (walking pace " + wk.ToString(ci) + " km/h or slower = standing)" : " (walking pace off)")
                 + ", view blocked by " + (AllVehiclesBlock(tuning) ? "all vehicles" : "large vehicles only")
                 + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s"
                 + ", building shadow inset " + BuildingInset(tuning).ToString("0.0", ci) + " m";

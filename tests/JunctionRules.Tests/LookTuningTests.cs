@@ -16,7 +16,7 @@ namespace JunctionRules.Tests
             Check(LookTuning.SightMetres(0) == RoomScan.LookPastSightMetres && RoomScan.LookPastSightMetres == 100f, "tuning 0: look-ahead distance 100 m");
             Check(!LookTuning.AllVehiclesBlock(0), "tuning 0: large vehicles only block the view");
             Check(LookTuning.LookAhead(0) == ArrivalProjection.StockLookAhead && ArrivalProjection.StockLookAhead == 2f, "tuning 0: give-way look-ahead 2 s");
-            Check(LookTuning.Describe(0) == "driver's sight 100 m, seen vehicles count at their stop point, view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
+            Check(LookTuning.Describe(0) == "driver's sight 100 m, seen vehicles count at their stop point (walking pace 5 km/h or slower = standing), view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
                 $"tuning 0 described for the log ({LookTuning.Describe(0)})");
 
             // ---- round trips over the slider ranges
@@ -28,16 +28,29 @@ namespace JunctionRules.Tests
                         int t = LookTuning.Pack(m, h * 0.5f, all);
                         if (LookTuning.SightMetres(t) != m || LookTuning.LookAhead(t) != h * 0.5f || LookTuning.AllVehiclesBlock(t) != all || (t & 0xFF00) != 0) rt = false;
                     }
-            Check(rt, "tuning: every slider position packs and unpacks exactly (46 x 13 x 2); bits 8-15 (the 1.6.4 moving speed) stay 0");
+            Check(rt, "tuning: every slider position packs and unpacks exactly (46 x 13 x 2); with the default walking pace bits 8-15 stay 0");
+            // JR-T-056: "Walking pace" (km/h, 0-15 step 1, default 5 = bits 0; stored + 1 in bits 8-15)
+            bool wrt = true;
+            for (int k = 0; k <= 15; k++)
+            {
+                int t = LookTuning.Pack(100f, 2f, false, 2f, k);
+                if (LookTuning.WalkingPaceKmh(t) != k || Math.Abs(LookTuning.WalkingPace(t) - k / 3.6f) > 1e-6f || LookTuning.SightMetres(t) != 100f
+                    || LookTuning.LookAhead(t) != 2f || LookTuning.BuildingInset(t) != 2f || ((t == 0) != (k == 5))) wrt = false;
+            }
+            Check(wrt && LookTuning.WalkingPaceKmh(0) == 5 && StopPoint.DefaultWalkingPaceKmh == 5 && LookTuning.WalkingPace(LookTuning.Pack(100f, 2f, false, 2f, 0f)) == 0f
+                && LookTuning.Pack(100f, 2f, false, 2f) == 0 && LookTuning.WalkingPaceKmh(LookTuning.Pack(100f, 2f, false, 2f, 99f)) == 15
+                && LookTuning.WalkingPaceKmh(LookTuning.Pack(100f, 2f, false, 2f, -3f)) == 0 && LookTuning.WalkingPaceKmh(LookTuning.Pack(100f, 2f, false, 2f, float.NaN)) == 0,
+                "JR-T-056 tuning: walking pace 0-15 km/h round trips; default 5 = tuning 0; 0 = off (0 m/s); out of range clamps to 0 / 15"); 
             int clamped = LookTuning.Pack(9999f, 99f, false);
             Check(LookTuning.SightMetres(clamped) == 250f && LookTuning.LookAhead(clamped) == 6f, "tuning: out-of-range values clamp to the slider ends");
             int low = LookTuning.Pack(float.NaN, -1f, true);
             Check(LookTuning.SightMetres(low) == 25f && LookTuning.LookAhead(low) == 0f && LookTuning.AllVehiclesBlock(low), "tuning: NaN / negative values clamp to the low ends");
             Check(LookTuning.Pack(102f, 2.2f, false) == 0, "tuning: values snap to the slider steps (102 m -> 100, 2.2 s -> 2)");
-            Check(LookTuning.Describe(LookTuning.Pack(50f, 0f, true)) == "driver's sight 50 m, seen vehicles count at their stop point, view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
-            // JR-T-055: a 1.6.4 tuning int with a moving speed in bits 8-15 reads the same apart from it (nothing reads those bits)
+            Check(LookTuning.Describe(LookTuning.Pack(50f, 0f, true, 2f, 0f)) == "driver's sight 50 m, seen vehicles count at their stop point (walking pace off), view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
+            // JR-T-056: bits 8-15 now carry the walking pace; the other fields read the same whatever is in them (the int is
+            // built from the settings each run, never saved, so no 1.6.4 moving speed can arrive in it)
             int old = LookTuning.Pack(50f, 0f, true) | (30 << 8);
-            Check(LookTuning.SightMetres(old) == 50f && LookTuning.AllVehiclesBlock(old) && LookTuning.LookAhead(old) == 0f, "JR-T-055: old bits 8-15 are ignored");
+            Check(LookTuning.SightMetres(old) == 50f && LookTuning.AllVehiclesBlock(old) && LookTuning.LookAhead(old) == 0f, "JR-T-056: bits 8-15 do not touch the other fields");
 
             // ---- A1: the sight radius
             Check(RoomScan.SightPast(10f) == RoomScan.SightPast(10f, 100f), "A1: SightPast default = 100 m");
@@ -48,9 +61,14 @@ namespace JunctionRules.Tests
             Check(near.HasRoom && near.BeyondSightSkipped == 1, "A1: a standing car beyond a 40 m look-ahead is not read");
 
             // ---- A2 (the clearly moving speed): gone in 1.6.5 (JR-T-055, owner ruling 25 Nov 2026); the speed no longer decides
-            RoomScan s5 = RoomScan.Begin(4.2f, 1f); s5.FreeNow = true; s5.LookPast = true;
+            // JR-T-056 (1.6.6, owner ruling 25 Nov 2026): the "Walking pace" setting (default 5 km/h): at or below it stands
+            RoomScan s5 = RoomScan.Begin(4.2f, 1f); s5.FreeNow = true; s5.LookPast = true; s5.WalkingPace = 0f;
             s5.Add(1f, 4.2f, 3f, 1, 1, 1f); s5.FinishLookPast();
-            Check(s5.HasRoom && s5.AdmittedByLookPast, "JR-T-055: a car at 1 m/s past the box, not braking, carries on (1.6.4: held below 18 km/h)");
+            Check(s5.HasRoom && s5.AdmittedByLookPast, "JR-T-055: walking pace off (0): a car at 1 m/s past the box, not braking, carries on (as 1.6.5)");
+            RoomScan w5 = RoomScan.Begin(4.2f, 1f); w5.FreeNow = true; w5.LookPast = true;
+            w5.Add(1f, 4.2f, 3f, 1, 1, 1f); w5.FinishLookPast();
+            Check(!w5.HasRoom && w5.BlockerIndex == 1 && RoomScan.Begin(4f, 1f).WalkingPace == StopPoint.DefaultWalkingPace,
+                "JR-T-056: default walking pace 5 km/h: the car at 1 m/s (3.6 km/h) past the box counts as standing: held, naming it");
 
             // ---- A3: who blocks the view (path order, no eye)
             RoomScan lg = RoomScan.Begin(4.2f, 1f); lg.FreeNow = true; lg.LookPast = true;
@@ -91,6 +109,18 @@ namespace JunctionRules.Tests
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             string wj = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRWholeJunction.cs"));
             string eg = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
+            // JR-T-056: the "Walking pace" setting: a NEW key (BoxWalkingPaceKmh, not the retired A2 BoxMovingSpeedKmh, so an old
+            // saved 18 never lands on it); default 5 from SetDefaults, which the settings constructor runs before the game loads
+            // the saved file: a file saved before 1.6.6 has no such key and keeps 5
+            Check(set.Contains("public int BoxWalkingPaceKmh { get; set; }") && set.Contains("BoxWalkingPaceKmh = StopPoint.DefaultWalkingPaceKmh;")
+                && set.Contains("[SettingsUISlider(min = StopPoint.WalkingPaceKmhMin, max = StopPoint.WalkingPaceKmhMax, step = StopPoint.WalkingPaceKmhStep, unit = \"integer\")]")
+                && StopPoint.WalkingPaceKmhMin == 0 && StopPoint.WalkingPaceKmhMax == 15 && StopPoint.WalkingPaceKmhStep == 1
+                && set.Contains("GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxWalkingPaceKmh)), \"Walking pace (km/h)\"")
+                && set.Contains("A seen vehicle this slow or slower counts as standing")
+                && set.Contains("BuildingShadowInset, BoxWalkingPaceKmh)") && !set.Contains("public int BoxMovingSpeedKmh"),
+                "JR-T-056 settings: Walking pace slider 0-15 km/h step 1, default 5, new key, label + description, packed into the tuning");
+            Check(set.IndexOf("SetDefaults();", StringComparison.Ordinal) > 0 && set.IndexOf("SetDefaults();", StringComparison.Ordinal) < set.IndexOf("public override void SetDefaults()", StringComparison.Ordinal),
+                "JR-T-056 settings: the constructor runs SetDefaults (a saved file without the walking pace key loads 5)");
             Check(set.Contains("BoxLookAheadMetres = (int)RoomScan.LookPastSightMetres;") && !set.Contains("BoxMovingSpeedKmh =")
                 && set.Contains("BoxViewBlockers = BoxViewBlockers.LargeVehicles;") && set.Contains("GiveWayLookAheadSeconds = ArrivalProjection.StockLookAhead;"),
                 "settings: defaults 100 m, large vehicles only, 2 s (JR-T-055: no moving-speed setting)");
@@ -119,13 +149,18 @@ namespace JunctionRules.Tests
         {
             // JR-T-054 (1.6.4): every mode without the JR-T-042 cap (1.6.3 numbers: the JR-T-054 digest)
             // JR-T-055 (1.6.5): + two attribution runs (large only): no brake lights read, and the 1.6.4 moving speed kept on top
-            foreach (int run in new[] { 0, 1, 2, 3, 4 })
+            // JR-T-056 (1.6.6): + walking pace off (setting 0), the 1.6.5 one-update brake read, and 1.6.5 itself (both) per A3 choice
+            foreach (int run in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 })
             {
-                int mode = run > 2 ? 0 : run;
-                string name = "1.6.5, " + (run == 0 ? "large only (default)" : run == 1 ? "all vehicles block" : run == 2 ? "no vehicle blocks (split only)"
-                    : run == 3 ? "split: no brake lights read (moving = carries on)" : "split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)");
+                int mode = run == 1 || run == 8 ? 1 : run == 2 ? 2 : 0;
+                string name = run == 0 ? "1.6.6, large only (default)" : run == 1 ? "1.6.6, all vehicles block" : run == 2 ? "1.6.6, no vehicle blocks (split only)"
+                    : run == 3 ? "1.6.6 split: no brake lights read (moving above walking pace = carries on)" : run == 4 ? "1.6.6 split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)"
+                    : run == 5 ? "1.6.6 split: walking pace off (setting 0), two-update brake read" : run == 6 ? "1.6.6 split: one-update brake read (1.6.5), walking pace 5 km/h"
+                    : run == 7 ? "1.6.5 (walking pace off + one-update read), large only" : "1.6.5 (walking pace off + one-update read), all vehicles block";
                 s_SimBlockers = mode;
                 s_SimStopSplit = run == 3 ? 1 : run == 4 ? 2 : 0;
+                s_SimWalk = run == 5 || run >= 7 ? 0f : StopPoint.DefaultWalkingPace;
+                s_SimOneUpdate = run >= 6;
                 try
                 {
                     int viol = 0, nose = 0, resid = 0; bool drained = true;
@@ -146,12 +181,12 @@ namespace JunctionRules.Tests
                         }
                     VisibleStopTotals vs = VisibleStopRuns(false);
                     FbTally fb = FbReplay(FbLoad(), true);
-                    Console.WriteLine($"  JR-T-055 numbers, {name}: box set standing {viol}, nose {nose}, light-change residual {resid}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through};"
+                    Console.WriteLine($"  JR-T-056 numbers, {name}: box set standing {viol}, nose {nose}, light-change residual {resid}; scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through};"
                         + $" seen stop: set {vs.SetViolOn}, nose {vs.SetNoseOn}, scenes pauses {vs.PausesOn}, needless {vs.NeedOn}, stood {vs.StoodOn}, let in {vs.StoodLook} + {vs.StoodLookDead} dead;"
                         + $" Fernbrook held / needless / stood {fb.Held} / {fb.Needless} / {fb.Misjudged}");
-                    Check(drained && vs.Drained, $"JR-T-055 numbers, {name}: everything drains (no deadlock)");
+                    Check(drained && vs.Drained, $"JR-T-056 numbers, {name}: everything drains (no deadlock)");
                 }
-                finally { s_SimBlockers = 0; s_SimStopSplit = 0; }
+                finally { s_SimBlockers = 0; s_SimStopSplit = 0; s_SimWalk = StopPoint.DefaultWalkingPace; s_SimOneUpdate = false; }
             }
         }
     }
