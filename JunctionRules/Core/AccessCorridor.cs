@@ -36,7 +36,17 @@ namespace JunctionRules.Core
     /// still on its lot lane (no game clamp, B2's gap &lt; 0), 5 while it waited for road traffic, 27 pavement walkers at the game
     /// span edge (B2's hold place, inside the car's real sweep) or released by max wait.
     ///
-    /// Pure logic, Burst-compatible (generic over <see cref="IPoints"/>, no allocation); tests/JunctionRules.Tests/AccessCorridorTests.cs.
+    /// JR-T-058 (1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route from the road edge to where it stops at / enters the
+    /// building is car space: the access lane, the building's / lot's own sub-net car lanes and aisles, up to the parking bay
+    /// (its target pose off the lane curve), drop-off, garage / connection entry or area connection; and back out from the bay
+    /// to the road. A ROUTE corridor per car on it (<see cref="RouteAhead"/> m along its path ahead, key per access lane
+    /// <see cref="RouteKey"/>) closes like the mouth corridor, the reach measured along the route (<see cref="RouteCloses"/>).
+    /// Walkers on the building's own paths and the pedestrian street find it by the cached, capped proximity search.
+    /// A pedestrian-street access is an access like any other, but the street's own length is not car route
+    /// (<see cref="MouthSamples"/>: a mouth corridor on a pedestrian street keeps only the route lanes).
+    ///
+    /// Pure logic, Burst-compatible (generic over <see cref="IPoints"/>, no allocation); tests/JunctionRules.Tests/AccessCorridorTests.cs,
+    /// AccessRouteTests.cs.
     /// </summary>
     public static class AccessCorridor
     {
@@ -120,7 +130,20 @@ namespace JunctionRules.Core
             public float HoldLimit;
             /// <summary>JR-T-053c (re-review L3): the hold's max-wait cap, decided when the hold starts and kept for it (0 = no hold yet, 1 = capped, 2 = uncapped).</summary>
             public byte CapLatch;
+            /// <summary>
+            /// JR-T-058: the access the hold episode belongs to (<see cref="Step"/>'s family; 0 = none). A hold at another corridor
+            /// key of the same access (its mouth corridor, a route corridor keyed by its access lane) within
+            /// <see cref="RejoinSeconds"/> of the last judgement goes on with the same episode: same start, same max wait.
+            /// </summary>
+            public uint Family;
         }
+
+        /// <summary>
+        /// JR-T-058: a hold at another key of the same access this soon after the last judgement continues the episode (live-like
+        /// drop-off model: a walker at the margin of a queue on one route switched between the access's mouth and route corridor
+        /// 135 times in 189 s, each switch a fresh episode, so the 20 s max wait never fired).
+        /// </summary>
+        public const float RejoinSeconds = 5f;
 
         /// <summary>The corridor episode key of one access lane (entity index, version); never 0.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -460,7 +483,7 @@ namespace JunctionRules.Core
         /// (hysteresis, commit and max wait from <see cref="AccessClear.Step(ref AccessClear.State,bool,uint,bool,bool,uint,bool,out AccessClear.Event)"/>).
         /// capped = <see cref="Capped"/> (false only for a waiter while the car stands for walkers). entered = the walker just entered an occupied corridor (counter).
         /// </summary>
-        public static bool Step(ref WalkerState w, bool has, Verdict verdict, uint key, uint frame, bool capped, out AccessClear.Event ev, out bool entered)
+        public static bool Step(ref WalkerState w, bool has, Verdict verdict, uint key, uint frame, bool capped, out AccessClear.Event ev, out bool entered, uint family = 0)
         {
             ev = AccessClear.Event.None;
             entered = false;
@@ -478,6 +501,9 @@ namespace JunctionRules.Core
             {
                 w.OutsideKey = key;
                 w.OutsideFrame = frame;
+                // JR-T-058: another corridor of the same access goes on with the episode (start, max wait, release)
+                if (ContinuesEpisode(w, key, family, frame)) w.Hold.Key = key;
+                w.Family = family;
                 // re-review L3: the cap is latched per hold (the car's blocker flips while it creeps; the max wait must not fire
                 // mid-wait for that): a starting hold (none running at this key) decides it, a running hold keeps it
                 if (w.CapLatch == 0 || w.Hold.Key != key || w.Hold.Kind == AccessClear.KindNone || !fresh) w.CapLatch = (byte)(capped ? 1 : 2);
@@ -488,5 +514,189 @@ namespace JunctionRules.Core
                 return AccessClear.Step(ref w.Hold, true, w.Hold.Key, false, false, frame, capped, out ev);
             return false;
         }
+
+        /// <summary>
+        /// JR-T-058: a hold at <paramref name="key"/> continues the walker's running episode (another key) when both belong to the
+        /// same access (<paramref name="family"/> != 0) and the episode was judged within <see cref="RejoinSeconds"/>.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ContinuesEpisode(in WalkerState w, uint key, uint family, uint frame) =>
+            family != 0 && w.Family == family && w.Hold.Key != 0 && w.Hold.Key != key && w.Hold.Episode != 0
+            && unchecked(frame - w.Hold.Last) <= RejoinSeconds * AccessClear.FramesPerSecond;
+
+        // ---- JR-T-058 (JR 1.6.7-lot, owner 26 Nov 2026): the car's WHOLE route between the road edge and the spot ----
+        //
+        // Owner: "the whole corridor between the road and the building entry should be treated like the whole road: pedestrians
+        // give way there." The car route from the road edge to where the car stops at / enters the building (the access lane, the
+        // building's / lot's own sub-net car lanes and aisles, up to the parking bay, drop-off, garage / connection entry, area
+        // connection) is car space. A ROUTE corridor per car on such a route: its own lanes from its rear to the route's end (or
+        // RouteAhead m ahead), plus the final bay manoeuvre (the bay target pose, off the lane curve). JR-T-053's width model,
+        // core / margin, stop span and closing tests are kept; the crossing point is measured ALONG the car's route
+        // (RouteCloses). Both ways: a car leaving its spot for the road (route = its current lane .. the access lane's end) and a
+        // car coming in from the road (route = the access lane .. the spot; road metres before it count to the gap only).
+        // Main 26 Nov: an access onto a PEDESTRIAN STREET is an access like any other; the pedestrian street's own length is NOT
+        // car route (walkers keep their street): the corridor there is only the access lane and the building's lanes.
+
+        /// <summary>JR-T-058: metres of the car's route kept ahead of its front (lot speeds ~5-8 m/s: G11's reach for 2.5 s + 1 s at 7 m/s plus braking is ~28 m).</summary>
+        public const float RouteAhead = 30f;
+
+        /// <summary>JR-T-058: route corridor sample step (m): 30 m ahead + a 12 m truck stays within <see cref="MaxPoints"/>.</summary>
+        public const float RouteSampleStep = 1.25f;
+
+        /// <summary>JR-T-058: metres around a walking lane searched for cars on a route (more than <see cref="NearReach"/>: a lot car closes from farther along its route).</summary>
+        public const float RouteSearch = 16f;
+
+        /// <summary>JR-T-058: most cars read from one route search (more: counted as a route cap hit, those cars unread).</summary>
+        public const int MaxRouteCars = 24;
+
+        /// <summary>JR-T-058: most route corridors built in one frame (per walker system; more: the corridor stays open, counted).</summary>
+        public const int MaxRouteBuildsPerFrame = 96;
+
+        /// <summary>
+        /// JR-T-058 (main 26 Nov): a walking lane at least this wide (NetLaneData.m_Width, m) on a public road edge is a PEDESTRIAN
+        /// STREET's own surface (live "Tiled Pedestrian Lane 8"; road pavements are "Pedestrian Lane 2 / 3 / 4", at most 4 m).
+        /// </summary>
+        public const float PedStreetLaneWidth = 6f;
+
+        /// <summary>Game.Vehicles.CarLaneFlags mirrored (navigation lane flags; decompile CarNavigationSystem 1004-1047): the element where the car stops / enters.</summary>
+        public const uint NavTransformTarget = 0x8u, NavParkingSpace = 0x10u, NavConnection = 0x1000000u, NavArea = 0x4000000u;
+
+        /// <summary>JR-T-058: where a corridor lies, for the counters (B2 line: mouth / lot / ped-street).</summary>
+        public enum Zone : byte
+        {
+            /// <summary>The access mouth on a road (JR-T-053's corridor).</summary>
+            Mouth = 0,
+            /// <summary>The car's route inside the lot / building (route corridor of an access on a road).</summary>
+            Lot = 1,
+            /// <summary>Any corridor of an access on a pedestrian street.</summary>
+            PedStreet = 2,
+        }
+
+        /// <summary>JR-T-058: the episode key slot of ROUTE corridors (mouth corridors use <see cref="KeySlot"/>).</summary>
+        public const int RouteKeySlot = 9;
+
+        /// <summary>
+        /// JR-T-058: the hold episode key of a route corridor: its ACCESS lane (every car using that access shares it, so the 20 s
+        /// max wait is per walker and access, as at the mouth, not per car: a queue of cars never adds up waits); a car whose
+        /// route read holds no access lane (inside a garage) keys by the car itself. Never equal to the mouth key of the same lane.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint RouteKey(int laneOrCarIndex, int version) => AccessClear.EdgeKey(laneOrCarIndex, version, RouteKeySlot, true);
+
+        /// <summary>JR-T-058: the zone of a corridor (an access on a pedestrian street wins).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Zone ZoneOf(bool route, bool pedStreet) => pedStreet ? Zone.PedStreet : route ? Zone.Lot : Zone.Mouth;
+
+        /// <summary>
+        /// JR-T-058: a lane of the car's path is CAR ROUTE between the road edge and the spot: the access lane (a SideConnection
+        /// car lane) or a lane owned by a building (directly or through its sub-nets: lot roads and aisles, its parking lanes, its
+        /// connection lanes to a garage / entry / area). Public road lanes (a pedestrian street's own lanes, kerbside parking on a
+        /// public road) are not.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool RouteLane(bool accessLane, bool buildingOwned) => accessLane || buildingOwned;
+
+        /// <summary>JR-T-058: the navigation element ends the route (the car parks, enters a connection / area, or stops at a spawn location: drop-off, service).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool RouteEnd(uint navFlags) => (navFlags & (NavParkingSpace | NavConnection | NavArea | NavTransformTarget)) != 0;
+
+        /// <summary>What the route builder does with the next lane of the car's path.</summary>
+        public enum RouteAction : byte
+        {
+            /// <summary>Not route yet (a road lane before the access): its metres count to the lead (gap), no points.</summary>
+            Lead = 0,
+            /// <summary>Route: sample its points.</summary>
+            Sample = 1,
+            /// <summary>The route is over (a road lane after it: the car left onto the road; or the route ended at the spot): stop.</summary>
+            Stop = 2,
+        }
+
+        /// <summary>
+        /// JR-T-058: the route builder's step for the next lane of the car's path: started = route points were already sampled;
+        /// ended = the previous element ended the route (<see cref="RouteEnd"/>); routeLane = <see cref="RouteLane"/>.
+        /// </summary>
+        public static RouteAction NextRouteStep(bool routeLane, bool started, bool ended)
+        {
+            if (ended) return RouteAction.Stop;
+            if (routeLane) return RouteAction.Sample;
+            return started ? RouteAction.Stop : RouteAction.Lead;
+        }
+
+        /// <summary>
+        /// JR-T-058: the mouth corridor (JR-T-053) samples a lane of the car's path: always on a road; on a pedestrian street only
+        /// route lanes (the access lane and the building's lanes), never the street's own length (walker space, main 26 Nov).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool MouthSamples(bool pedStreet, bool routeLane) => !pedStreet || routeLane;
+
+        /// <summary>JR-T-058: a public walking lane (not a crossing, not a side connection) this wide is a pedestrian street's own surface.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool PedStreetLane(float laneWidth, int pedestrianLaneFlags) =>
+            laneWidth >= PedStreetLaneWidth && (pedestrianLaneFlags & (ZebraSections.PedestrianCrosswalk | PedestrianSideConnection)) == 0;
+
+        /// <summary>
+        /// JR-T-058: the route metres (from point 0) of the point of the car's path nearest (x, z) by clearance (the same
+        /// measure as <see cref="Clearance"/>: the segment where the walker is deepest in / nearest to the corridor). Fewer than 2
+        /// points: 0.
+        /// </summary>
+        public static float AlongRoute<T>(ref T pts, float x, float z) where T : struct, IPoints
+        {
+            int n = pts.Count;
+            if (n < 2) return 0f;
+            float best = float.PositiveInfinity, bestS = 0f, run = 0f;
+            float hPrev = pts.H(0);
+            for (int i = 0; i < n - 1; i++)
+            {
+                float hNext = pts.H(i + 1);
+                float ax = pts.X(i), az = pts.Z(i), dx = pts.X(i + 1) - ax, dz = pts.Z(i + 1) - az;
+                float l2 = dx * dx + dz * dz;
+                float l = (float)System.Math.Sqrt(l2);
+                float t = l2 > 1e-8f ? ((x - ax) * dx + (z - az) * dz) / l2 : 0f;
+                t = t < 0f ? 0f : t > 1f ? 1f : t;
+                float px = ax + dx * t - x, pz = az + dz * t - z;
+                float d = (float)System.Math.Sqrt(px * px + pz * pz) - (hPrev + (hNext - hPrev) * t);
+                if (d < best) { best = d; bestS = run + l * t; }
+                run += l;
+                hPrev = hNext;
+            }
+            return bestS;
+        }
+
+        /// <summary>JR-T-058: the route metres of the whole polyline.</summary>
+        public static float RouteLength<T>(ref T pts) where T : struct, IPoints
+        {
+            float run = 0f;
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                float dx = pts.X(i + 1) - pts.X(i), dz = pts.Z(i + 1) - pts.Z(i);
+                run += (float)System.Math.Sqrt(dx * dx + dz * dz);
+            }
+            return run;
+        }
+
+        /// <summary>
+        /// JR-T-058: the ROUTE corridor is closed by its car for a walker crossing at route metres <paramref name="along"/> from
+        /// point 0: gap = lead (route metres from the car's front to point 0; negative when point 0 is behind the front, e.g. the
+        /// car's rear) + along. Then JR-T-053's <see cref="CarCloses"/> unchanged, generalised along the route: coming (G11's
+        /// CarBlocks reach within the walker's clear time + 1 s), waiting (standing, crossing within
+        /// <see cref="AccessClear.WaitReach"/> ahead of its front, any binding reason), standing beside / on it only when its own
+        /// blocker is a walker; past its rear (gap below -(length + <see cref="OnCrossingSlack"/>)): never.
+        /// </summary>
+        public static bool RouteCloses(float lead, float along, float speed, float braking, float clearTime, bool walkerBound, float carLength, out bool waiting, out float gap)
+        {
+            gap = lead + along;
+            return CarCloses(gap, false, speed, braking, clearTime, true, walkerBound, carLength, out waiting);
+        }
+
+        /// <summary>
+        /// JR-T-058: the lead of a route corridor whose first point is the car's rear: rear (bounds min z, &lt;= 0) minus front
+        /// (bounds max z): minus the car's length.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float RearLead(float back, float front) => (back < 0f ? back : 0f) - (front > 0f ? front : 0f);
+
+        /// <summary>JR-T-058: the route reaches past <see cref="RouteAhead"/> m ahead of the car's front: sample no more.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool PastRouteAhead(float lead, float sampled) => lead + sampled > RouteAhead;
     }
 }

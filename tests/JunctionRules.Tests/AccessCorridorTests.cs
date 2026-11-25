@@ -530,7 +530,7 @@ namespace JunctionRules.Tests
                 "F1 / R1: core / margin verdict per corridor; the car's own blocker and every walker in its stop span are never held");
             Check(sys.Contains("if (cj.Verdict == AccessCorridor.Verdict.HoldHere) Add(AccessClearCounts.CorridorMarginHolds, 1);") && sys.Contains("float limit = tp;"),
                 "F1: a margin hold keeps the walker where they stand (limit = their own position; never moved forward)");
-            Check(sys.Contains("if (accs.Length == 0 && NearLane(lane.m_Lane, pedFlags))") && sys.Contains("m_BuildingData.HasComponent(o)") && sys.Contains("AccessCorridor.PedestrianSideConnection")
+            Check(sys.Contains("if (NearLane(lane.m_Lane, pedFlags, out bool pedStreetWalk))") && sys.Contains("m_BuildingData.HasComponent(o)") && sys.Contains("AccessCorridor.PedestrianSideConnection")
                 && sys.Contains("if (na.Searched != 0 && unchecked(m_Frame - na.Frame) < AccessCorridor.NearCacheFrames)") && sys.Contains("Add(AccessClearCounts.CorridorNearFound, 1);"),
                 "F2: building paths / side-connection lanes with no access overlap find accesses by proximity (reused 16 frames per lane, counted)");
             // JR-T-053c re-review fixes
@@ -540,15 +540,15 @@ namespace JunctionRules.Tests
                 && stop.Contains("AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);")
                 && sys.Contains("CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref cor, out bool inWayNow, out float wayLimit)"),
                 "R1: the car's stop span read as the car side reads it (its own lanes' overlap range on the walker's lane, the walker's curve position, B1 / G23 test)");
-            Check(sys.Contains("AddCarLane(ref cor.Lanes, cl.m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, nav[k].m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, access);"),
+            Check(sys.Contains("if (curSampled) AddCarLane(ref cor.Lanes, cl.m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, nav[k].m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, access);"),
                 "R1: the corridor keeps the closing car's own lanes (current, navigation, the access)");
             Check(sys.Contains("if (atWay) { limit = wayLimit; entryD = wayD; }") && sys.Contains("Add(AccessClearCounts.CorridorStopSpanFree, 1);"),
                 "R1: held before the stop span when it comes first; walkers let on in it counted");
             int iNear = sys.IndexOf("private void NearAccessLanes(");
             string near = iNear > 0 ? sys.Substring(iNear, Math.Min(3000, sys.Length - iNear)) : "";
             Check(near.IndexOf("if (na.Gate == 1) { Add(AccessClearCounts.CorridorNearSkipped, 1); return; }") > 0
-                && near.IndexOf("if (na.Gate == 1)") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("private bool AccessNear(Entity walkLane, int pedFlags, Bounds2 box)")
-                && sys.Contains("edge = bd.m_RoadEdge;") && sys.Contains("if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0) return true;"),
+                && near.IndexOf("if (na.Gate == 1)") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("private bool AccessNear(Entity walkLane, int pedFlags, bool pedStreet, Bounds2 box)")
+                && sys.Contains("edge = bd.m_RoadEdge;") && sys.Contains("if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0 && !pedStreet) return true;"),
                 "L1: the pre-gate (an access lane of the lane's road within reach; unknown road = search as before) runs before the moving-object search");
             Check(sys.Contains("if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;"), "L1: a building whose road edge is its own sub-net road (owned) is always searched (its access lanes sit on the public edge / node)");
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers)") && !sys.Contains("cj.Key, m_Frame, !final"), "F3: a waiter is uncapped only while the car stands for walkers");

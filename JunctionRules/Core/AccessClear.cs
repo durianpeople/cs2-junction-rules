@@ -867,7 +867,23 @@ namespace JunctionRules.Core
         public const int CorridorStopSpanFree = 28;
         /// <summary>JR-T-053c (re-review L1): proximity searches skipped by the pre-gate (no access lane of the lane's road within reach).</summary>
         public const int CorridorNearSkipped = 29;
-        public const int Count = 30;
+        /// <summary>JR-T-058: of <see cref="CorridorHolds"/>: holds at a ROUTE corridor inside a lot / building (an access on a road).</summary>
+        public const int CorridorHoldsLot = 30;
+        /// <summary>JR-T-058: of <see cref="CorridorHolds"/>: holds at any corridor of an access on a pedestrian street.</summary>
+        public const int CorridorHoldsPedStreet = 31;
+        /// <summary>JR-T-058: of <see cref="CorridorEntered"/>: walkers entering an occupied route corridor in a lot / building.</summary>
+        public const int CorridorEnteredLot = 32;
+        /// <summary>JR-T-058: of <see cref="CorridorEntered"/>: walkers entering an occupied corridor of a pedestrian-street access.</summary>
+        public const int CorridorEnteredPedStreet = 33;
+        /// <summary>JR-T-058: route corridors built (one per car on a route and frame, only when a walker near it is judged; cost).</summary>
+        public const int RouteBuilt = 34;
+        /// <summary>JR-T-058: points of the route corridors built (cost; per corridor at most AccessCorridor.MaxPoints).</summary>
+        public const int RoutePoints = 35;
+        /// <summary>JR-T-058: cars on a route found by the walkers' route searches (cost).</summary>
+        public const int RouteCars = 36;
+        /// <summary>JR-T-058: route cap hits (points cut before the route's end within RouteAhead, MaxRouteCars per search, MaxRouteBuildsPerFrame): those corridors open / shorter.</summary>
+        public const int RouteCapHits = 37;
+        public const int Count = 38;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -891,15 +907,21 @@ namespace JunctionRules.Core
                 + (d[CapHits] > 0 ? ", car cap hits " + d[CapHits].ToString(ci) : "")
                 + (d[PlaceCapHits] > 0 ? ", place cap hits " + d[PlaceCapHits].ToString(ci) : "")
                 + (d[FeederSearches] > 0 ? ", feeder searches " + d[FeederSearches].ToString(ci) : "")
-                + ", corridor: holds " + d[CorridorHolds].ToString(ci) + " (updates " + d[CorridorHeldUpdates].ToString(ci) + ")"
+                + ", corridor: holds " + d[CorridorHolds].ToString(ci) + " (updates " + d[CorridorHeldUpdates].ToString(ci)
+                + ", mouth " + (d[CorridorHolds] - d[CorridorHoldsLot] - d[CorridorHoldsPedStreet]).ToString(ci) + ", lot " + d[CorridorHoldsLot].ToString(ci)
+                + ", ped-street " + d[CorridorHoldsPedStreet].ToString(ci) + ")"
                 + ", clear-waits " + d[CorridorClearWaits].ToString(ci)
                 + ", entered occupied " + d[CorridorEntered].ToString(ci)
+                + " (mouth " + (d[CorridorEntered] - d[CorridorEnteredLot] - d[CorridorEnteredPedStreet]).ToString(ci) + ", lot " + d[CorridorEnteredLot].ToString(ci)
+                + ", ped-street " + d[CorridorEnteredPedStreet].ToString(ci) + ")"
                 + ", max-wait releases " + d[CorridorMaxWaitReleases].ToString(ci)
                 + ", margin holds " + d[CorridorMarginHolds].ToString(ci)
                 + ", stop-span free " + d[CorridorStopSpanFree].ToString(ci)
                 + ", built " + d[CorridorsBuilt].ToString(ci) + ", judged " + d[CorridorJudged].ToString(ci)
                 + ", near found " + d[CorridorNearFound].ToString(ci) + " (searches " + d[CorridorNearSearches].ToString(ci) + ", skipped " + d[CorridorNearSkipped].ToString(ci) + ")"
                 + (d[CorridorCapHits] > 0 ? ", corridor car cap hits " + d[CorridorCapHits].ToString(ci) : "")
+                + ", route built " + d[RouteBuilt].ToString(ci) + " (points " + d[RoutePoints].ToString(ci) + ", cars " + d[RouteCars].ToString(ci)
+                + ", cap hits " + d[RouteCapHits].ToString(ci) + ")"
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 
@@ -910,7 +932,8 @@ namespace JunctionRules.Core
             for (int i = 0; i < PeopleOnAccessLanes; i++) if (d[i] != 0) return true;
             return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0
                 || d[CorridorHolds] != 0 || d[CorridorHeldUpdates] != 0 || d[CorridorClearWaits] != 0 || d[CorridorEntered] != 0 || d[CorridorMaxWaitReleases] != 0
-                || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0;
+                || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0
+                || d[CorridorHoldsLot] != 0 || d[CorridorHoldsPedStreet] != 0 || d[CorridorEnteredLot] != 0 || d[CorridorEnteredPedStreet] != 0 || d[RouteCapHits] != 0;
         }
     }
 }

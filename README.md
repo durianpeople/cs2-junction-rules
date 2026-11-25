@@ -56,7 +56,10 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
 - People keep building accesses clear (on by default): people on the pavement wait before a drive, car park
   entrance or depot gate (its whole width) while a car could reach it or a car stands at it waiting for them, and don't stop on it;
   from 1.6.3 they also keep out of the whole path the car will drive through (the full width of the car, including the
-  swing of its turn, on the pavement and on footpaths and gate paths beside it), and anyone already in it keeps walking; a person who would wait on it, such as
+  swing of its turn, on the pavement and on footpaths and gate paths beside it), and anyone already in it keeps walking;
+  from 1.6.7 the whole way the car drives from the road to its parking space, drop-off or entrance (car park aisles
+  and the turn into the bay included, and back out again) is car space too; at a pedestrian street the street itself
+  stays the walkers', only the way into the building is car space; a person who would wait on it, such as
   someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them. Cars
   still always stop for anyone in their way.
 - Pets and other animals on pavements and crossings now follow every people rule: they pass a standing car after the people-pass wait, give way at unmarked crossings and keep building accesses clear, at their own speed. The why readout names them 'animal'.
