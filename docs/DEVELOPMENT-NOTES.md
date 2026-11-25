@@ -262,6 +262,11 @@ PROBE-STAGE3-PAINT.md section 10.
   (A3's large class) is blocked only by large vehicles for every caller (`SightView.SetViewer`). Offline harnesses carry
   a speed history (`PrevSpeed`) and prefab braking rates; `s_SimStopSplit` splits the effect (1 = no brake lights,
   2 = 1.6.4 moving speed kept). Standing in a box rises (slow, not braking queues now carry on); pauses fall.
+  JR-T-056 (1.6.6, owner ruling 25 Nov 2026): a seen vehicle at or below the Walking pace setting (`StopPoint.Stands`,
+  `RoomScan.WalkingPace`, `LookTuning` bits 8-15, default 5 km/h, 0 = 1.6.5) stands where it is, braking or not. Brake
+  lights count only when on in the newest TransformFrame and the one before (`StopPoint.FromFrames`, needs 3 frames of
+  the 4-frame ring; fewer = Unmatched); b_obs over the two updates. Harnesses carry `PrevSpeed2`; `s_SimWalk` /
+  `s_SimOneUpdate` split the two changes (ViewBlockerNumbersTests prints them).
   JR-T-045 (1.6.0-gap, owner rulings 23 Nov 2026): ONE sight module, Core `SightView` (Core/Sight.cs), for the box
   look-past and every give-way read; no caller keeps sight / radius / occlusion code. Question: "is this target (front +
   rear, its id) seen from this eye (own id) within radius R?" Seen when either end within R has a clear line; returns
@@ -302,7 +307,8 @@ PROBE-STAGE3-PAINT.md section 10.
   game's own pedestrian check); the zebra-wait counter needs the car's own blocker to be a person on that zebra.
 - **Look-ahead distance at a box** (1.6.0, JR-T-040 A1; 25-250 m, step 5, default 100 = `RoomScan.LookPastSightMetres`),
   **What blocks the view at a box** (A3; large vehicles only (default) / all vehicles), both disabled with the look-past off
-  (the A2 moving-speed slider is gone since 1.6.5, JR-T-055); **Give-way
+  (the A2 moving-speed slider is gone since 1.6.5, JR-T-055); **Walking pace** (1.6.6, JR-T-056; km/h, 0-15, step 1,
+  default 5, 0 = off; key `BoxWalkingPaceKmh`, disabled with the look-past off); **Give-way
   look-ahead time** (A4, Car driving; 0-6 s, step 0.5, default 2 = `ArrivalProjection.StockLookAhead`): the Whole junction
   projection (`ArrivalProjection.ExtendLookAhead`: the stock y + v * 2 / len scaled by (t + delta) / 2, the stock divisor
   kept, no division by zero; at 2 s the 1.5.0 expression) and the building-exit give-way reach (`ExitGiveWay.VehicleBlocks`:
