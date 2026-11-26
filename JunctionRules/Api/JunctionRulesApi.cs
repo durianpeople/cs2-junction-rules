@@ -91,6 +91,23 @@ namespace JunctionRules.Api
             return book.Json(ModVersion, notes, history);
         }
 
+        /// <summary>
+        /// JR-T-061 (1.7.0): why is this walker waiting / going at a building access (keep accesses clear). argsJson: null / "{}" =
+        /// read; {"walker":"index:version"} = track that walker (person or animal; its first record comes with its next update,
+        /// within 16 frames); {"walker":null} / {"clear":true} = stop. Returns {"ok":true,...,"action":"why_walker",
+        /// "tracking":"i:v"|null,"current":{walker,frame,position,lane,laneOwner,lanePrefab,ownerPrefab,verdict,reason,held,
+        /// heldSeconds,corridors:[{kind,access,building,closed,car,carLane,gap,speed,lead,eta,heightDiff,reason,cars:[{car,lane,
+        /// gap,speed,lead,eta,heightDiff,takesAccess,closes}]}]}|null,"notes":[..]}. One walker at a time; no cost when none.
+        /// </summary>
+        public static string WhyWalker(string argsJson) => Run("why_walker", argsJson, WhyWalkerCore);
+
+        private static string WhyWalkerCore(string json)
+        {
+            string body = JunctionRules.Systems.AccessClearSystem.WhyWalkerJson(json, out string bad);
+            if (body == null) return BoxApi.Error(ModVersion, "why_walker", BoxApiErrors.BadTarget, bad);
+            return BoxApi.Begin(true, ModVersion, "why_walker").ToString() + "," + body + "}";
+        }
+
         // ------------------------------------------------------------------ plumbing
 
         private static string Run(string action, string input, Func<string, string> body)

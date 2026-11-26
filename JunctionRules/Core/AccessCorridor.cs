@@ -245,7 +245,11 @@ namespace JunctionRules.Core
         /// <summary>The episode key's span slot for corridor holds (B2 span keys use 0..3).</summary>
         public const int KeySlot = 8;
 
-        /// <summary>Points of a polyline (x, z in metres) with a half width per point (the corridor; 0 for a walker's route), read by index.</summary>
+        /// <summary>
+        /// Points of a polyline (x, z in metres) with a half width per point (the corridor; 0 for a walker's route), read by index.
+        /// JR-T-061: Y = the point's height (world y, m; NaN = unknown: never filtered). A corridor segment and a walker point
+        /// further apart in height than <see cref="PavementRoute.HeightBand"/> never meet (another floor of a car park, a road above).
+        /// </summary>
         public interface IPoints
         {
             int Count { get; }
@@ -253,6 +257,7 @@ namespace JunctionRules.Core
             float Z(int i);
             float H(int i);
             void SetH(int i, float h);
+            float Y(int i);
         }
 
         /// <summary>Sets every point's half width (<see cref="HalfAt"/>) once the car's path is read: the corridor is ready.</summary>
@@ -306,7 +311,14 @@ namespace JunctionRules.Core
         /// Clearance of point (x, z) from a finished corridor (<see cref="Finish"/>): distance to the car's path minus the half
         /// width there (interpolated along each segment; m; &lt;= 0 = inside). No path (fewer than 2 points): +infinity.
         /// </summary>
-        public static float Clearance<T>(ref T pts, float x, float z) where T : struct, IPoints
+        public static float Clearance<T>(ref T pts, float x, float z) where T : struct, IPoints => Clearance(ref pts, x, float.NaN, z);
+
+        /// <summary>
+        /// JR-T-061: <see cref="Clearance{T}(ref T, float, float)"/> for a point at height <paramref name="y"/> (NaN = unknown):
+        /// segments whose height there differs from y by more than <see cref="PavementRoute.HeightBand"/> are not car space for
+        /// this point (Core PavementRoute.SameLevel). No segment on the point's level: +infinity.
+        /// </summary>
+        public static float Clearance<T>(ref T pts, float x, float y, float z) where T : struct, IPoints
         {
             int n = pts.Count;
             if (n < 2) return float.PositiveInfinity;
@@ -319,6 +331,7 @@ namespace JunctionRules.Core
                 float l2 = dx * dx + dz * dz;
                 float t = l2 > 1e-8f ? ((x - ax) * dx + (z - az) * dz) / l2 : 0f;
                 t = t < 0f ? 0f : t > 1f ? 1f : t;
+                if (!PavementRoute.SameLevel(pts.Y(i), pts.Y(i + 1), t, y)) { hPrev = hNext; continue; }
                 float px = ax + dx * t - x, pz = az + dz * t - z;
                 float d = (float)System.Math.Sqrt(px * px + pz * pz) - (hPrev + (hNext - hPrev) * t);
                 if (d < best) best = d;
@@ -369,7 +382,8 @@ namespace JunctionRules.Core
             entryDist = exitDist = 0f;
             int n = route.Count;
             if (n < 1 || corridor.Count < 2) return false;
-            float c0 = Clearance(ref corridor, route.X(0), route.Z(0));
+            // JR-T-061: every route point is judged at its own height (route.Y; NaN = unknown): another floor never meets it
+            float c0 = Clearance(ref corridor, route.X(0), route.Y(0), route.Z(0));
             if (c0 <= 0f)
             {
                 insideNow = true;
@@ -380,7 +394,7 @@ namespace JunctionRules.Core
                 {
                     float sx = route.X(i) - route.X(i - 1), sz = route.Z(i) - route.Z(i - 1);
                     run0 += (float)System.Math.Sqrt(sx * sx + sz * sz);
-                    if (CoreClearance(ref corridor, route.X(i), route.Z(i)) <= 0f) { coreDist = run0; break; }
+                    if (Clearance(ref corridor, route.X(i), route.Y(i), route.Z(i)) + Margin <= 0f) { coreDist = run0; break; }
                 }
                 return true;
             }
@@ -389,13 +403,13 @@ namespace JunctionRules.Core
             {
                 float sx = route.X(i) - route.X(i - 1), sz = route.Z(i) - route.Z(i - 1);
                 float sl = (float)System.Math.Sqrt(sx * sx + sz * sz);
-                if (Clearance(ref corridor, route.X(i), route.Z(i)) > 0f) { run += sl; continue; }
+                if (Clearance(ref corridor, route.X(i), route.Y(i), route.Z(i)) > 0f) { run += sl; continue; }
                 // the edge lies on segment i-1 -> i: bisection for the last outside fraction
                 float lo = 0f, hi = 1f;
                 for (int it = 0; it < 10; it++)
                 {
                     float m = 0.5f * (lo + hi);
-                    if (Clearance(ref corridor, route.X(i - 1) + sx * m, route.Z(i - 1) + sz * m) > 0f) lo = m; else hi = m;
+                    if (Clearance(ref corridor, route.X(i - 1) + sx * m, PavementRoute.Lerp(route.Y(i - 1), route.Y(i), m), route.Z(i - 1) + sz * m) > 0f) lo = m; else hi = m;
                 }
                 float back = sl > 1e-4f ? BackOff / sl : 0f;
                 f = lo - back < 0f ? 0f : lo - back;
@@ -409,7 +423,7 @@ namespace JunctionRules.Core
                     float ex = route.X(j) - route.X(j - 1), ez = route.Z(j) - route.Z(j - 1);
                     r2 += (float)System.Math.Sqrt(ex * ex + ez * ez);
                     exitDist = r2;
-                    if (Clearance(ref corridor, route.X(j), route.Z(j)) > 0f) break;
+                    if (Clearance(ref corridor, route.X(j), route.Y(j), route.Z(j)) > 0f) break;
                 }
                 return true;
             }
@@ -816,7 +830,10 @@ namespace JunctionRules.Core
         /// measure as <see cref="Clearance"/>: the segment where the walker is deepest in / nearest to the corridor). Fewer than 2
         /// points: 0.
         /// </summary>
-        public static float AlongRoute<T>(ref T pts, float x, float z) where T : struct, IPoints
+        public static float AlongRoute<T>(ref T pts, float x, float z) where T : struct, IPoints => AlongRoute(ref pts, x, float.NaN, z);
+
+        /// <summary>JR-T-061: <see cref="AlongRoute{T}(ref T, float, float)"/> for a point at height y (segments on another level skipped, as <see cref="Clearance{T}(ref T, float, float, float)"/>).</summary>
+        public static float AlongRoute<T>(ref T pts, float x, float y, float z) where T : struct, IPoints
         {
             int n = pts.Count;
             if (n < 2) return 0f;
@@ -830,6 +847,7 @@ namespace JunctionRules.Core
                 float l = (float)System.Math.Sqrt(l2);
                 float t = l2 > 1e-8f ? ((x - ax) * dx + (z - az) * dz) / l2 : 0f;
                 t = t < 0f ? 0f : t > 1f ? 1f : t;
+                if (!PavementRoute.SameLevel(pts.Y(i), pts.Y(i + 1), t, y)) { run += l; hPrev = hNext; continue; }
                 float px = ax + dx * t - x, pz = az + dz * t - z;
                 float d = (float)System.Math.Sqrt(px * px + pz * pz) - (hPrev + (hNext - hPrev) * t);
                 if (d < best) { best = d; bestS = run + l * t; }

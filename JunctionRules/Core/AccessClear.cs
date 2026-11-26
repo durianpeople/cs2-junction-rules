@@ -896,7 +896,25 @@ namespace JunctionRules.Core
         public const int LaneCacheHits = 42;
         /// <summary>JR-T-059: walking / pavement lanes whose access list or spans were read from the overlap buffer (cost).</summary>
         public const int LaneCacheMisses = 43;
-        public const int Count = 44;
+        /// <summary>JR-T-061: mouth corridors closed by a car found on a PAVEMENT ROUTE lane (the road / lot lanes leading to the access, not the access lane itself; Core PavementRoute).</summary>
+        public const int PaveRouteBuilt = 44;
+        /// <summary>JR-T-061: of <see cref="CorridorHolds"/>: holds at a corridor closed by a pavement-route car.</summary>
+        public const int PaveRouteHolds = 45;
+        /// <summary>JR-T-061: of <see cref="CorridorEntered"/>: walkers entering a corridor closed by a pavement-route car.</summary>
+        public const int PaveRouteEntered = 46;
+        /// <summary>JR-T-061: route lanes found by the static walks (per static miss; cost).</summary>
+        public const int PaveRouteLanes = 47;
+        /// <summary>JR-T-061: route lanes whose cars were read (per mouth corridor built; cost).</summary>
+        public const int PaveRouteLanesRead = 48;
+        /// <summary>JR-T-061: cars checked on the route lanes (cost; Core PavementRoute.MaxCarsChecked per corridor).</summary>
+        public const int PaveRouteCarsChecked = 49;
+        /// <summary>JR-T-061: pavement route caps hit (lanes per access, owners scanned, cars per corridor): part of the route unread.</summary>
+        public const int PaveRouteCapHits = 50;
+        /// <summary>JR-T-061: mouth corridors of an access lane with no route lane found (lane graph unresolved): 1.6.9's feeding lane + 10 m box used.</summary>
+        public const int PaveRouteFallbacks = 51;
+        /// <summary>JR-T-061: B2 feeder cars skipped because the crossing is on another level (Core PavementRoute.HeightBand).</summary>
+        public const int HeightSkips = 52;
+        public const int Count = 53;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -922,11 +940,11 @@ namespace JunctionRules.Core
                 + (d[FeederSearches] > 0 ? ", feeder searches " + d[FeederSearches].ToString(ci) : "")
                 + ", corridor: holds " + d[CorridorHolds].ToString(ci) + " (updates " + d[CorridorHeldUpdates].ToString(ci)
                 + ", mouth " + (d[CorridorHolds] - d[CorridorHoldsLot] - d[CorridorHoldsPedStreet]).ToString(ci) + ", lot " + d[CorridorHoldsLot].ToString(ci)
-                + ", ped-street " + d[CorridorHoldsPedStreet].ToString(ci) + ")"
+                + ", ped-street " + d[CorridorHoldsPedStreet].ToString(ci) + ", pavement route " + d[PaveRouteHolds].ToString(ci) + ")"
                 + ", clear-waits " + d[CorridorClearWaits].ToString(ci)
                 + ", entered occupied " + d[CorridorEntered].ToString(ci)
                 + " (mouth " + (d[CorridorEntered] - d[CorridorEnteredLot] - d[CorridorEnteredPedStreet]).ToString(ci) + ", lot " + d[CorridorEnteredLot].ToString(ci)
-                + ", ped-street " + d[CorridorEnteredPedStreet].ToString(ci) + ")"
+                + ", ped-street " + d[CorridorEnteredPedStreet].ToString(ci) + ", pavement route " + d[PaveRouteEntered].ToString(ci) + ")"
                 + ", max-wait releases " + d[CorridorMaxWaitReleases].ToString(ci)
                 + ", margin holds " + d[CorridorMarginHolds].ToString(ci)
                 + ", stop-span free " + d[CorridorStopSpanFree].ToString(ci)
@@ -937,6 +955,10 @@ namespace JunctionRules.Core
                 + ", cap hits " + d[RouteCapHits].ToString(ci) + ")"
                 + ", static: hits " + d[StaticHits].ToString(ci) + ", misses " + d[StaticMisses].ToString(ci) + ", invalidations " + d[StaticInvalidations].ToString(ci)
                 + ", dynamic rebuilds " + d[DynamicBuilds].ToString(ci) + ", lane cache " + d[LaneCacheHits].ToString(ci) + "/" + d[LaneCacheMisses].ToString(ci)
+                + ", pavement route: built " + d[PaveRouteBuilt].ToString(ci) + ", holds " + d[PaveRouteHolds].ToString(ci)
+                + " (lanes " + d[PaveRouteLanes].ToString(ci) + ", lanes read " + d[PaveRouteLanesRead].ToString(ci) + ", cars checked " + d[PaveRouteCarsChecked].ToString(ci)
+                + ", cap hits " + d[PaveRouteCapHits].ToString(ci) + ", fallbacks " + d[PaveRouteFallbacks].ToString(ci) + ")"
+                + (d[HeightSkips] > 0 ? ", height skips " + d[HeightSkips].ToString(ci) : "")
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 
@@ -948,7 +970,8 @@ namespace JunctionRules.Core
             return d[NoPlace] != 0 || d[PlaceCapHits] != 0 || d[OwnSidePlaces] != 0 || d[WaitingCarHolds] != 0 || d[WaitingCarUpdates] != 0
                 || d[CorridorHolds] != 0 || d[CorridorHeldUpdates] != 0 || d[CorridorClearWaits] != 0 || d[CorridorEntered] != 0 || d[CorridorMaxWaitReleases] != 0
                 || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0
-                || d[CorridorHoldsLot] != 0 || d[CorridorHoldsPedStreet] != 0 || d[CorridorEnteredLot] != 0 || d[CorridorEnteredPedStreet] != 0 || d[RouteCapHits] != 0;
+                || d[CorridorHoldsLot] != 0 || d[CorridorHoldsPedStreet] != 0 || d[CorridorEnteredLot] != 0 || d[CorridorEnteredPedStreet] != 0 || d[RouteCapHits] != 0
+                || d[PaveRouteBuilt] != 0 || d[PaveRouteHolds] != 0 || d[PaveRouteEntered] != 0 || d[PaveRouteCapHits] != 0 || d[HeightSkips] != 0;
         }
     }
 }

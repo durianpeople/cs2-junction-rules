@@ -438,6 +438,24 @@ namespace JunctionRules.Tests
             Console.WriteLine($"  NUMBERS JR-T-062 bench ({humans} humans, slice {slice}, {accesses} accesses, {lanes} lanes, {keys / (double)updates:0} keys per update, {workers} workers): " +
                 $"chain per update 1.6.9 as profiled (serial collect, build on one worker) {sMs:0.000} ms, 1.6.9 as designed (build in batches of 4) {dMs:0.000} ms -> 1.6.10 {pMs:0.000} ms " +
                 $"({sMs / Math.Max(pMs, 1e-6):0.0}x / {dMs / Math.Max(pMs, 1e-6):0.0}x); per frame at 4x (4.5 updates) {sMs * 4.5:0.00} / {dMs * 4.5:0.00} -> {pMs * 4.5:0.00} ms");
+            // JR-T-061 (1.7.0): the same keys (per access, unchanged), each key's car read changes: 1.6.10 = access lane + road lane +
+            // one moving-tree search (10 m box); 1.7.0 = access lane + the lanes it leads onto (<= 4) + the cached route lanes'
+            // LaneObjects (non-empty only) + a path read per candidate car (<= 48), no tree search. Priced at the bench's key cost
+            // x 1.0 (tree search ~ the lane reads it replaces) and x 1.5 (pessimistic: busy route lanes); live: the log's
+            // "pavement route: built, lanes read, cars checked" per update
+            double base7 = 0;
+            foreach (double f in new[] { 1.0, 1.5 })
+            {
+                w.KeySpin = (int)(1500 * f);
+                var c7 = new T62Caches();
+                var crit7 = new Stopwatch();
+                for (int u = 0; u < updates; u++) T62Phased(w, walkers[u], c7, (uint)(100 + u), true, workers, crit7);
+                double p7 = crit7.Elapsed.TotalMilliseconds / updates;
+                if (f == 1.0) base7 = p7;
+                Console.WriteLine($"  NUMBERS JR-T-061 bench (phased alone): key cost x {f:0.0}{(f == 1.0 ? " (= 1.6.10)" : "")}: chain per update {p7:0.000} ms ({p7 / Math.Max(base7, 1e-6) - 1:+0%;-0%;0%} vs 1.6.10), per frame at 4x {p7 * 4.5:0.00} ms (1.6.9 profiled {sMs * 4.5:0.00} ms)");
+                if (f == 1.5) Check(p7 < sMs, $"bench: 1.7.0 with a 1.5x key cost stays below the 1.6.9 profiled chain ({p7:0.000} < {sMs:0.000} ms per update)");
+            }
+            w.KeySpin = 1500;
         }
 
         // ---------------------------------------------------------------- repo pins

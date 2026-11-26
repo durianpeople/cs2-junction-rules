@@ -241,11 +241,11 @@ namespace JunctionRules.Tests
             Check(api.Contains("namespace JunctionRules.Api") && api.Contains("public static class JunctionRulesApi"), "API type JunctionRules.Api.JunctionRulesApi, public static");
             Check(Regex.IsMatch(api, @"public const int ApiVersion\s*="), "API: ApiVersion is a public const int field");
             Check(Regex.IsMatch(api, @"public static string ModVersion\s*\r?\n?\s*\{") && Regex.IsMatch(api, @"public static bool IsReady\s*\r?\n?\s*\{"), "API: ModVersion / IsReady static properties");
-            foreach (string m in new[] { "List(string filterJson)", "Preview(string targetJson)", "Add(string targetJson)", "Remove(string targetJson)" })
+            foreach (string m in new[] { "List(string filterJson)", "Preview(string targetJson)", "Add(string targetJson)", "Remove(string targetJson)", "WhyWalker(string argsJson)" })
                 Check(api.Contains("public static string " + m), "API: public static string " + m);
             Check(api.Contains("catch (Exception e)") && api.Contains("BoxApiErrors.Internal") && api.Contains("BoxApiErrors.NotReady"), "API: catches everything (internal) and answers not_ready");
             // version
-            Check(csproj.Contains("<Version>1.6.10</Version>") && csproj.Contains("<InformationalVersion>1.6.10</InformationalVersion>"), "csproj version 1.6.10 (release; API v1 shipped since 0.4.13-probe)");
+            Check(csproj.Contains("<Version>1.7.0</Version>") && csproj.Contains("<InformationalVersion>1.7.0</InformationalVersion>"), "csproj version 1.7.0 (release; API v1 shipped since 0.4.13-probe)");
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             Check(mod.Contains("JunctionRulesApi.MarkMainThread()"), "Mod.OnLoad marks the main thread for the API");
         }

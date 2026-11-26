@@ -22,7 +22,11 @@ namespace JunctionRules.Tests
             public float Z(int i) => P[i][1];
             public float H(int i) => P[i][2];
             public void SetH(int i, float h) => P[i][2] = h;
+            /// <summary>JR-T-061: the point's height (NaN = unknown, never filtered).</summary>
+            public float Y(int i) => P[i].Length > 3 ? P[i][3] : float.NaN;
             public static TPts Of(IEnumerable<(float x, float z)> pts) => new TPts { P = pts.Select(q => new[] { q.x, q.z, 0f }).ToList() };
+            /// <summary>JR-T-061: every point at height y.</summary>
+            public static TPts OfY(IEnumerable<(float x, float z)> pts, float y) => new TPts { P = pts.Select(q => new[] { q.x, q.z, 0f, y }).ToList() };
         }
 
         /// <summary>Points every <paramref name="step"/> m on a straight line from a to b (both ends).</summary>
@@ -517,8 +521,9 @@ namespace JunctionRules.Tests
                 "the corridor is built once per access lane and frame (cost bounded; JR-T-059/062: once per key in KEYS' list)");
             Check(sys.Contains("SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z") && sys.Contains("nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y"),
                 "the corridor follows the car's own lanes (current lane + navigation lanes), not the pavement span");
-            Check(sys.Contains("AccessCorridor.CarCloses(") && sys.Split("AccessCorridor.CarCloses(").Length - 1 == 3 && sys.Contains("WalkerBound("),
-                "closing cars: on the access lane, turning in from the road, on a feeding lane (lot); on-crossing only when walker-bound");
+            // JR-T-061: through Core PavementRoute.Closes (CarCloses with the pavement-route lead): the access lane, the route lanes, the fallback road + feeder
+            Check(sys.Split("PavementRoute.Closes(").Length - 1 == 5 && sys.Contains("WalkerBound(") && File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "PavementRoute.cs")).Contains("AccessCorridor.CarCloses(gap, rearPast, speed, StopDistance("),
+                "closing cars: on the access lane, pulling out / in over the crossing, along the pavement route (road / lot lanes), the fallback road + feeder; on-crossing only when walker-bound");
             Check(sys.Contains("m_Walkers.IsWalker(cb.m_Blocker)") && sys.Contains("Walkers.Lanes(chunk"), "people and animals alike (shared Walkers)");
             Check(sys.Contains("Hold(ref lane, navs, blockers, i, transform, prefab, curve, limit, forward, hd, geometry, radius, car, BlockerType.Crossing);")
                 && sys.Contains("limit = forward ? math.min(limit, math.max(x, tp)) : math.max(limit, math.min(x, tp));"), "held at the edge as the game's clamp, never moved forward");
@@ -553,7 +558,7 @@ namespace JunctionRules.Tests
                 "L1: the pre-gate (an access lane of the lane's road within reach; unknown road = search as before) runs before the moving-object search");
             Check(sys.Contains("if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;"), "L1: a building whose road edge is its own sub-net road (owned) is always searched (its access lanes sit on the public edge / node)");
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers)") && !sys.Contains("cj.Key, m_Frame, !final"), "F3: a waiter is uncapped only while the car stands for walkers");
-            int iClosed = sys.IndexOf("if (!anyClosed) return j;"), iRoute = sys.IndexOf("var r = default(RoutePts);");
+            int iClosed = sys.IndexOf("if (!anyClosed)"), iRoute = sys.IndexOf("var r = default(RoutePts);");
             Check(iClosed > 0 && iRoute > iClosed, "F4: the route is sampled only after a closed corridor is found");
             Check(sys.Contains("bool stop = AccessCorridor.Merge(ref best, ref bestD, v,") && sys.Contains("if (stop) break;"), "F5: every closed corridor judged (merge), only the car's path ends the search");
             Check(sys.Split("Add(AccessClearCounts.CorridorCapHits, 1);").Length - 1 >= 4, "F6: corridor car cap hits counted (access lane, road lane, feeder search, proximity search)");
