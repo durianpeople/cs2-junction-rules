@@ -1322,8 +1322,9 @@ namespace JunctionRules.Tests
             string dev = File.ReadAllText(Path.Combine(root, "DEVIATIONS.md"));
             Check(mod.Contains("updateSystem.UpdateAfter<AccessClearSystem, HumanNavigationSystem>(SystemUpdatePhase.GameSimulation);"), "registered after the game's HumanNavigationSystem (post-pass)");
             Check(!Directory.GetFiles(Path.Combine(root, "JunctionRules", "Vanilla")).Any(f2 => Path.GetFileName(f2).Contains("Human")), "no copy of HumanNavigationSystem");
-            Check(sys.Contains("if (AccessClear.PavementLane((int)ped.m_Flags) && m_LaneOverlaps.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneOverlap> ov)")
-                && sys.Contains("if (m_RuleOn && AccessCorridor.WalkingLane((int)ped.m_Flags))") && sys.Contains("!AccessCorridor.WalkingLane((int)np.m_Flags)) break;"),
+            // JR-T-062: the walker's pedestrian flags are read once in PRE (w.PedFlags = the lane's PedestrianLane flags)
+            Check(sys.Contains("if (AccessClear.PavementLane(w.PedFlags) && m_LaneOverlaps.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneOverlap> ov)")
+                && sys.Contains("if (m_RuleOn && AccessCorridor.WalkingLane(w.PedFlags))") && sys.Contains("w.PedFlags = (int)ped.m_Flags;") && sys.Contains("!AccessCorridor.WalkingLane((int)np.m_Flags)) break;"),
                 "zebras / signal crossings untouched (B2 pavement lanes only; JR-T-053 corridor: walking lanes = pavement, paths, unmarked crossings)");
             // JR-T-051c: judged on the game's own car span (Core GiveWaySpan: -1 once the person is past its near edge)
             string giveWay = "int j = AccessClear.GiveWaySpan(p, forward, Metres(acc.Game, len), m, out float lo, out float hi, out float wlo, out float whi, out bool beforeWide);";

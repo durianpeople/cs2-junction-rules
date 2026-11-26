@@ -349,14 +349,14 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (cor.Route != 0 && !RouteClosed(ref cor, ref r, enters, insideNow, e, f, entryD, wayD)) continue;")
                 && sys.Contains("AccessCorridor.RouteCloses(cor.Lead, along, cor.Speed, cor.Braking, AccessCorridor.ClearSeconds, cor.ForWalkers != 0, cor.Length, out _, out _)"),
                 "route corridors close per walker: their crossing point along the car's route (coming / waiting / standing for walkers)");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_CarLaneData.HasComponent(key), ref m_RouteBuilds);") && sys.Contains("if (kind == CorridorPlan.RouteCapped) Add(AccessClearCounts.RouteCapHits, 1);")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_CarLaneData.HasComponent(key), ref routeBuilds);") && sys.Contains("if (kind == CorridorPlan.RouteCapped) Add(AccessClearCounts.RouteCapHits, 1);")
                 && sys.Contains("Add(AccessClearCounts.RouteCapHits, 1); }") && sys.Contains("m_Cap = AccessCorridor.MaxRouteCars"),
                 "bounded: route builds per frame and cars per search capped, cap hits counted");
             Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM))"),
                 "pedestrian street: the mouth corridor never samples the street's own length");
             Check(sys.Contains("AccessCorridor.PedStreetLane(PedStreetOwner(ow.m_Owner), pedFlags)") && sys.Contains("(nd.m_RequiredLayers & Layer.PublicTransportRoad) != 0")
                 && !core.Contains("PedStreetLaneWidth"), "JR-T-058b (review F3): pedestrian street by the game's marker (PublicOnly through car lanes, not a PT road), never by lane width");
-            Check(sys.Contains("pedStreet = PedStreetWalk(walkLane, pedFlags);") && sys.Contains("if (building && OwnsCarLanes(o)) return true;"),
+            Check(sys.Contains("near = pedStreet;") && sys.Contains("if (building && OwnsCarLanes(o)) return true;"),
                 "walkers on a pedestrian street's surface and on paths of a building with car lanes search for route cars (L1 pre-gate extended)");
             Check(sys.Contains("if (cj.Zone == (byte)AccessCorridor.Zone.Lot) Add(AccessClearCounts.CorridorHoldsLot, 1);") && sys.Contains("Add(AccessClearCounts.CorridorEnteredPedStreet, 1);"),
                 "counters split by zone");
@@ -364,7 +364,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)") && !b.Contains("FinalSpot("), "route corridors never move waiters (JR-T-051 unchanged)");
             Check(!core.Contains("using Unity") && !core.Contains("unsafe"), "Core route: pure C#");
             Check(sys.Contains("public FixedList128Bytes<Entity> Lanes;") && sys.Contains("public FixedList128Bytes<Entity> Accs;"), "fixed-size lists (Burst-safe, no allocation)");
-            Check(sys.Contains("public FixedList512Bytes<Entity> Cars;") && sys.Contains("FixedList512Bytes<Entity> accs") && sys.Contains("CopyNear(in na, ref accs);")
+            Check(sys.Contains("public FixedList512Bytes<Entity> Cars;") && sys.Contains("FixedList512Bytes<Entity> accs") && sys.Contains("CopyNear(in nr.Na, ref accs);")
                 && sys.Contains("if (na.Cars.Length >= na.Cars.Capacity) { full = true; continue; }"),
                 "JR-T-058b (review F4): access lanes (15) and route cars (63 > MaxRouteCars) in separate lists; a full list still counts a cap hit");
         }

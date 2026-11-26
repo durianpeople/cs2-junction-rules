@@ -150,28 +150,31 @@ namespace JunctionRules.Tests
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             string plan = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "CorridorPlan.cs"));
             // phases and threads
-            Check(sys.Contains("private struct CollectJob : IJobChunk") && sys.Contains("private struct BuildJob : IJobParallelForDefer")
-                && sys.Contains("private struct JudgeJob : IJobParallelForDefer") && sys.Contains("private struct ClearJob : IJobChunk") && sys.Contains("private struct PrepareJob : IJob"),
-                "phases: prepare, collect (serial), build and judge (parallel, IJobParallelForDefer), apply (serial)");
-            Check(sys.Contains("}.Schedule(m_Keys, kBatch, h);") && sys.Contains("}.Schedule(m_Plans, kBatch, h);") && sys.Contains("m_Keys.AsDeferredJobArray()") && sys.Contains("m_Plans.AsDeferredJobArray()"),
+            // JR-T-062: COLLECT split into PRE / LANES / ASSEMBLE (parallel) and KEYS (serial over planned walkers only)
+            Check(sys.Contains("private struct PreJob : IJobChunk") && sys.Contains("private struct LaneJob : IJobParallelForDefer") && sys.Contains("private struct AssembleJob : IJobParallelForDefer")
+                && sys.Contains("private struct KeyJob : IJob") && sys.Contains("private struct BuildJob : IJobParallelForDefer")
+                && sys.Contains("private struct JudgeJob : IJobParallelForDefer") && sys.Contains("private struct ClearJob : IJob") && sys.Contains("private struct PrepareJob : IJob"),
+                "phases: prepare, collect (JR-T-062: parallel pre / lanes / assemble, serial keys), build and judge (parallel, IJobParallelForDefer), apply (serial)");
+            Check(sys.Contains("}.Schedule(m_Keys, kBuildBatch, h);") && sys.Contains("}.Schedule(m_Plans, kBatch, h);") && sys.Contains("m_Keys.AsDeferredJobArray()") && sys.Contains("m_Plans.AsDeferredJobArray()"),
                 "build and judge scheduled in parallel over the collected keys / walkers");
             int iChain = sys.IndexOf("JobHandle h = new PrepareJob", StringComparison.Ordinal);
             int iTree = sys.IndexOf("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);", StringComparison.Ordinal);
-            int iClear = sys.IndexOf("h = job.Schedule(m_HumanQuery, h);", StringComparison.Ordinal);
+            int iClear = sys.IndexOf("h = job.Schedule(h);", StringComparison.Ordinal);
             int iSweep = sys.IndexOf("if (sweep) h = new SweepJob", StringComparison.Ordinal);
-            Check(iChain > 0 && iClear > iChain && iTree > iClear && iSweep > iTree && sys.Contains("JobHandle.CombineDependencies(Dependency, treeDeps)"),
+            Check(iChain > 0 && iClear > iChain && iTree > iClear && iSweep > iTree && sys.Contains("JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps)"),
                 "one chain: the moving tree reader handle = the end of every phase that reads it; the sweep after it");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_B.m_CarLaneData.HasComponent(key), ref m_RouteBuilds);") && sys.Contains("for (int k = 0; k < accs.Length; k++) Need(accs[k]);"),
-                "the route build cap is applied in COLLECT on each key's first encounter, walker x key order (1.6.8's serial semantics)");
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_B.m_CarLaneData.HasComponent(key), ref routeBuilds);") && sys.Contains("for (int slot = 0; slot < m_HasPlan.Length; slot++)")
+                && sys.Contains("for (int k = 0; k < accs.Length; k++)"),
+                "the route build cap is applied in KEYS on each key's first encounter, walker x key order (1.6.8's serial semantics)");
             Check(!sys.Contains("GetCorridor(") && !sys.Contains("m_Corridors") && !sys.Contains("cor.Frame == m_Frame"),
                 "no per-frame corridor map: each key is built once per update into the build list");
             Check(sys.Contains("public Judgement Judge(in WalkerPlan w, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built)")
-                && sys.Contains("if (m_PlanIndex.TryGetValue(entities[i], out int pi)) cj = m_Judged[pi];"),
+                && sys.Contains("if (m_HasPlan[i] != 0) cj = m_Judged[i];"),
                 "the judgement is made in JUDGE and applied in walker order in ClearJob");
             Check(sys.Contains("System.Threading.Interlocked.Add(ref p[slot], v);") && !sys.Contains("m_Counts[slot] = m_Counts[slot] + v"), "counters added atomically (threads)");
             // static cache + invalidation
             Check(sys.Contains("public Corridor BuildCorridor(Entity access, in MouthStatic s)") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
-                && sys.Contains("m_Static.TryGetValue(key, out MouthStatic s);"), "the mouth corridor is built from the cached static part (only cars read per update)");
+                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("cor = m_B.BuildCorridor(key, in s);"), "the mouth corridor is built from the cached static part (only cars read per update)");
             int iBc = sys.IndexOf("public Corridor BuildCorridor(Entity access, in MouthStatic s)", StringComparison.Ordinal);
             int iFc = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iEnd = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);

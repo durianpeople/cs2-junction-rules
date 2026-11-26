@@ -165,11 +165,14 @@ namespace JunctionRules.Tests
                 "animal systems = the person systems with ForAnimals (no animal variant of any rule)");
             foreach (var (name, src) in new[] { ("people pass", pass), ("G11", g11), ("B2", b2) })
             {
-                Check(src.Contains("protected virtual bool ForAnimals => false;") && src.Contains("ComponentType.ReadWrite<AnimalCurrentLane>()"), name + ": animal query when ForAnimals");
+                // JR-T-062: B2 reads the slice through read-only handles and writes the changed walkers back through lookups
+                bool b2Lookups = name == "B2";
+                Check(src.Contains("protected virtual bool ForAnimals => false;") && src.Contains(b2Lookups ? "ComponentType.ReadOnly<AnimalCurrentLane>()" : "ComponentType.ReadWrite<AnimalCurrentLane>()"), name + ": animal query when ForAnimals");
                 Check(src.Contains("Walkers.Lanes(chunk, ref m_CurrentLaneType, ref m_AnimalLaneType, out NativeArray<AnimalCurrentLane>"), name + ": chunk lanes through the shared walker read");
-                Check(src.Contains("Walkers.WriteBack("), name + ": animal changes written back");
-                Check(!src.Contains("ComponentLookup<HumanData>") && !src.Contains("ComponentLookup<Human>") && !src.Contains("ComponentLookup<HumanCurrentLane>"),
-                    name + ": no person-only lookup left (walkers read through Systems/Walkers.cs)");
+                Check(b2Lookups ? src.Contains("Walkers.Apply(ref al, aw.Lane);") && src.Contains("Walkers.Apply(ref an, navs[aw.Slot]);") : src.Contains("Walkers.WriteBack("), name + ": animal changes written back");
+                string noWrite = b2Lookups ? src.Replace("ComponentLookup<HumanCurrentLane> m_LaneW;", "").Replace("m_LaneW = GetComponentLookup<HumanCurrentLane>(false),", "") : src;
+                Check(!noWrite.Contains("ComponentLookup<HumanData>") && !noWrite.Contains("ComponentLookup<Human>") && !noWrite.Contains("ComponentLookup<HumanCurrentLane>"),
+                    name + ": no person-only lookup left (walkers read through Systems/Walkers.cs; B2's only one is its write-back)");
             }
             Check(g11.Contains("HumanData hd = m_Walkers.Data(prefab.m_Prefab);") && g11.Split("m_Walkers.Data(prefab.m_Prefab)").Length - 1 == 2, "G11: speeds and braking from the walker data (both reads)");
             Check(b2.Contains("HumanData hd = m_Walkers.Data(prefab.m_Prefab);") && b2.Contains("!m_Walkers.IsWalker(o)") && b2.Contains("!m_Walkers.IsWalker(b.m_Blocker)")
