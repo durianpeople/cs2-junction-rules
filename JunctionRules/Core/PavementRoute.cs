@@ -153,6 +153,92 @@ namespace JunctionRules.Core
             return limit;
         }
 
+        /// <summary>Lateral margin (m) on the body of a car pulling out / in (FindPullingOut): its half width + this covers the crossing.</summary>
+        public const float PullMargin = 0.5f;
+
+        /// <summary>Most car rows the walker readout keeps per access lane per update (a key's finder can check more: then truncated, noted).</summary>
+        public const int MaxWhyRowsPerKey = 128;
+
+        /// <summary>Distance (m) from point (px, pz) to the segment (ax, az)-(bx, bz).</summary>
+        public static float SegmentDistance(float ax, float az, float bx, float bz, float px, float pz)
+        {
+            float dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+            float t = l2 > 1e-8f ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0f;
+            t = t < 0f ? 0f : t > 1f ? 1f : t;
+            float ex = ax + dx * t - px, ez = az + dz * t - pz;
+            return (float)Math.Sqrt(ex * ex + ez * ez);
+        }
+
+        /// <summary>
+        /// JR-T-061 (n), review fix F3 (JR-T-061f): a car on a lane the access lane leads onto still pulls out / in across the
+        /// crossing. Two tests, both on the plane: (1) it came from the access lane: its REAR is nearer the access lane's curve
+        /// than the lane it is now on (<paramref name="rearToAccess"/> &lt; <paramref name="rearToNext"/>); a through car on the
+        /// road lane (way out: the access joins the road lane in its middle) has its rear on the road lane itself, so it never
+        /// counts, however wide it is or however close the crossing's near end lies to the road lane; (2) its body (rear r to
+        /// front f) is within half width + <see cref="PullMargin"/> of the crossing span's centre m or either end (lo, hi).
+        /// </summary>
+        public static bool PullingAcross(float rx, float rz, float fx, float fz, float half, float mx, float mz, float lx, float lz, float hx, float hz,
+            float rearToAccess, float rearToNext)
+        {
+            if (!(rearToAccess < rearToNext)) return false;
+            float near = Math.Min(SegmentDistance(rx, rz, fx, fz, mx, mz), Math.Min(SegmentDistance(rx, rz, fx, fz, lx, lz), SegmentDistance(rx, rz, fx, fz, hx, hz)));
+            return near <= half + PullMargin;
+        }
+
+        /// <summary>
+        /// JR-T-061f (review F2): how an access lane's static route walk ended (MouthStatic.Walk). <see cref="Walked"/> = the walk
+        /// ran (no crossing span / no lane: never walked). The other bits say what it could not read: a cap (lanes, owners, next
+        /// lanes), a path node whose owner was not found next to the lane (that branch ended unread), the road lane the access
+        /// branches off (1.6.10's turn-in lane) not among the route lanes, no lane it leads onto, no route lane at all (the
+        /// finder falls back to 1.6.9's road lane + 10 m box).
+        /// </summary>
+        [Flags]
+        public enum Walk : byte
+        {
+            None = 0,
+            Capped = 1,
+            OwnerNotFound = 2,
+            RoadLaneMissing = 4,
+            NoNextLanes = 8,
+            NoRouteLanes = 16,
+            Walked = 32,
+        }
+
+        /// <summary>The walk's flags from what it found (see <see cref="Walk"/>).</summary>
+        public static Walk WalkOf(bool capped, bool ownerNotFound, bool hasRoadLane, bool roadLaneInRoute, int nextLanes, int routeLanes)
+        {
+            Walk w = Walk.Walked;
+            if (capped) w |= Walk.Capped;
+            if (ownerNotFound) w |= Walk.OwnerNotFound;
+            if (hasRoadLane && !roadLaneInRoute) w |= Walk.RoadLaneMissing;
+            if (nextLanes <= 0) w |= Walk.NoNextLanes;
+            if (routeLanes <= 0) w |= Walk.NoRouteLanes;
+            return w;
+        }
+
+        /// <summary>The finder uses 1.6.9's road lane + 10 m box (no route lane).</summary>
+        public static bool Fallback(Walk w) => (w & Walk.Walked) != 0 && (w & Walk.NoRouteLanes) != 0;
+
+        /// <summary>Route lanes were found but part of the graph was not read (cap, owner not found, road lane missing, no next lane): the finder still uses only the route lanes.</summary>
+        public static bool Partial(Walk w) => (w & Walk.Walked) != 0 && !Fallback(w) && (w & (Walk.Capped | Walk.OwnerNotFound | Walk.RoadLaneMissing | Walk.NoNextLanes)) != 0;
+
+        /// <summary>"full", "partial", "fallback" or "not walked".</summary>
+        public static string WalkState(Walk w) => (w & Walk.Walked) == 0 ? "not walked" : Fallback(w) ? "fallback" : Partial(w) ? "partial" : "full";
+
+        /// <summary>The walk's gaps in words (empty for a full walk).</summary>
+        public static string WalkGaps(Walk w)
+        {
+            if ((w & Walk.Walked) == 0) return "no crossing span or lane: the route was not walked";
+            var sb = new StringBuilder();
+            void Add(string t) { if (sb.Length > 0) sb.Append(", "); sb.Append(t); }
+            if ((w & Walk.NoRouteLanes) != 0) Add("no route lane (1.6.9 road lane + 10 m box used)");
+            if ((w & Walk.Capped) != 0) Add("cap hit (lanes / owners / next lanes)");
+            if ((w & Walk.OwnerNotFound) != 0) Add("a path node's owner not found (branch unread)");
+            if ((w & Walk.RoadLaneMissing) != 0) Add("the road lane it branches off is not a route lane");
+            if ((w & Walk.NoNextLanes) != 0) Add("no lane it leads onto (pulling out / in unread)");
+            return sb.ToString();
+        }
+
         /// <summary>Seconds to the crossing at the car's speed (+infinity standing or moving away; 0 on it).</summary>
         public static float Eta(float gap, float speed)
         {
@@ -257,6 +343,12 @@ namespace JunctionRules.Core
             public float Gap, Speed, Lead, Eta, Dy;
             public Reason Reason;
             public List<CarRow> Cars = new List<CarRow>();
+            /// <summary>JR-T-061f (review F2): the access lane's static route walk (mouth / pavement-route / ped-street rows; <see cref="Walk.None"/> = not shown), its route and next lane counts.</summary>
+            public Walk Walk;
+            public int RouteLanes, NextLanes;
+            /// <summary>JR-T-061f (review F4): car rows were dropped (the per-key cap <see cref="MaxWhyRowsPerKey"/> or the 16 shown): <see cref="CarsSeen"/> rows were written.</summary>
+            public bool CarsTruncated;
+            public int CarsSeen;
         }
 
         /// <summary>The walker readout: lane, corridors judged, cars found, verdict + reason (plain data; built on the main thread).</summary>
@@ -293,7 +385,12 @@ namespace JunctionRules.Core
                     sb.Append(",\"car\":").Append(KeyOrNull(c.Car)).Append(",\"carLane\":").Append(KeyOrNull(c.CarLane));
                     sb.Append(",\"gap\":").Append(Num(c.Gap)).Append(",\"speed\":").Append(Num(c.Speed)).Append(",\"lead\":").Append(Num(c.Lead));
                     sb.Append(",\"eta\":").Append(Num(c.Eta)).Append(",\"heightDiff\":").Append(Num(c.Dy));
-                    sb.Append(",\"reason\":\"").Append(Esc(ReasonText(c.Reason))).Append("\",\"cars\":[");
+                    sb.Append(",\"reason\":\"").Append(Esc(ReasonText(c.Reason))).Append('"');
+                    if (c.Walk != Walk.None)
+                        sb.Append(",\"routeWalk\":{\"state\":\"").Append(WalkState(c.Walk)).Append("\",\"gaps\":\"").Append(Esc(WalkGaps(c.Walk)))
+                            .Append("\",\"routeLanes\":").Append(c.RouteLanes.ToString(ci)).Append(",\"nextLanes\":").Append(c.NextLanes.ToString(ci)).Append('}');
+                    if (c.CarsTruncated) sb.Append(",\"carsTruncated\":true,\"carsSeen\":").Append(c.CarsSeen.ToString(ci));
+                    sb.Append(",\"cars\":[");
                     for (int k = 0; k < c.Cars.Count; k++)
                     {
                         CarRow r = c.Cars[k];
@@ -308,6 +405,22 @@ namespace JunctionRules.Core
                 sb.Append("]}");
                 return sb.ToString();
             }
+        }
+
+        /// <summary>JR-T-061f: the readout's notes on its corridors: a route walk that was partial or fell back, car rows truncated (live checks read these first).</summary>
+        public static List<string> Notes(WalkerReadout r)
+        {
+            var notes = new List<string>();
+            if (r == null) return notes;
+            foreach (CorridorRow c in r.Corridors)
+            {
+                if (Fallback(c.Walk) || Partial(c.Walk))
+                    notes.Add("route walk " + WalkState(c.Walk) + " at access " + Key(c.Access) + ": " + WalkGaps(c.Walk));
+                if (c.CarsTruncated)
+                    notes.Add("car rows truncated at access " + Key(c.Access) + ": " + c.CarsSeen.ToString(CultureInfo.InvariantCulture) + " written, "
+                        + c.Cars.Count.ToString(CultureInfo.InvariantCulture) + " shown (the nearest; at most " + MaxWhyRowsPerKey.ToString(CultureInfo.InvariantCulture) + " kept per access)");
+            }
+            return notes;
         }
 
         /// <summary>"index:version" of an entity key (JunctionWatch key layout: index in the high 32 bits).</summary>

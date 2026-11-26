@@ -914,7 +914,9 @@ namespace JunctionRules.Core
         public const int PaveRouteFallbacks = 51;
         /// <summary>JR-T-061: B2 feeder cars skipped because the crossing is on another level (Core PavementRoute.HeightBand).</summary>
         public const int HeightSkips = 52;
-        public const int Count = 53;
+        /// <summary>JR-T-061f (review F2): mouth corridors built on a PARTIAL route walk (route lanes found, but a cap, an owner not found, the road lane missing or no next lane: Core PavementRoute.Partial); the finder used only the lanes it found.</summary>
+        public const int PaveRoutePartial = 53;
+        public const int Count = 54;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -957,7 +959,7 @@ namespace JunctionRules.Core
                 + ", dynamic rebuilds " + d[DynamicBuilds].ToString(ci) + ", lane cache " + d[LaneCacheHits].ToString(ci) + "/" + d[LaneCacheMisses].ToString(ci)
                 + ", pavement route: built " + d[PaveRouteBuilt].ToString(ci) + ", holds " + d[PaveRouteHolds].ToString(ci)
                 + " (lanes " + d[PaveRouteLanes].ToString(ci) + ", lanes read " + d[PaveRouteLanesRead].ToString(ci) + ", cars checked " + d[PaveRouteCarsChecked].ToString(ci)
-                + ", cap hits " + d[PaveRouteCapHits].ToString(ci) + ", fallbacks " + d[PaveRouteFallbacks].ToString(ci) + ")"
+                + ", cap hits " + d[PaveRouteCapHits].ToString(ci) + ", fallbacks " + d[PaveRouteFallbacks].ToString(ci) + ", partial walks " + d[PaveRoutePartial].ToString(ci) + ")"
                 + (d[HeightSkips] > 0 ? ", height skips " + d[HeightSkips].ToString(ci) : "")
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
@@ -971,7 +973,8 @@ namespace JunctionRules.Core
                 || d[CorridorHolds] != 0 || d[CorridorHeldUpdates] != 0 || d[CorridorClearWaits] != 0 || d[CorridorEntered] != 0 || d[CorridorMaxWaitReleases] != 0
                 || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0
                 || d[CorridorHoldsLot] != 0 || d[CorridorHoldsPedStreet] != 0 || d[CorridorEnteredLot] != 0 || d[CorridorEnteredPedStreet] != 0 || d[RouteCapHits] != 0
-                || d[PaveRouteBuilt] != 0 || d[PaveRouteHolds] != 0 || d[PaveRouteEntered] != 0 || d[PaveRouteCapHits] != 0 || d[HeightSkips] != 0;
+                || d[PaveRouteBuilt] != 0 || d[PaveRouteHolds] != 0 || d[PaveRouteEntered] != 0 || d[PaveRouteCapHits] != 0 || d[HeightSkips] != 0
+                || d[PaveRouteFallbacks] != 0 || d[PaveRoutePartial] != 0;
         }
     }
 }

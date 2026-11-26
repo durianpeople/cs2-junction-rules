@@ -65,7 +65,7 @@ namespace JunctionRules.Tests
             string tx = AccessClearCounts.Format(d, true);
             Check(tx.Contains("static: hits 900, misses 12, invalidations 3, dynamic rebuilds 912, lane cache 400/20"), "B2 line: static cache counters: " + tx);
             Check(!AccessClearCounts.Any(d), "cache counters alone make no log line");
-            Check(AccessClearCounts.Count == 53 && AccessClearCounts.LaneCacheMisses == 43, "53 counters (JR-T-059's 6 then JR-T-061's 9 at the end: the slots of 1.6.8 unchanged)");
+            Check(AccessClearCounts.Count == 54 && AccessClearCounts.LaneCacheMisses == 43, "54 counters (JR-T-059's 6 then JR-T-061's 9 and JR-T-061f's 1 at the end: the slots of 1.6.8 unchanged)");
         }
 
         /// <summary>
@@ -174,7 +174,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("System.Threading.Interlocked.Add(ref p[slot], v);") && !sys.Contains("m_Counts[slot] = m_Counts[slot] + v"), "counters added atomically (threads)");
             // static cache + invalidation
             Check(sys.Contains("public Corridor BuildCorridor(Entity access, in MouthStatic s, bool track,") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
-                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("cor = m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref m_WhyCars);"), "the mouth corridor is built from the cached static part (only cars read per update)");
+                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("cor = m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink);"), "the mouth corridor is built from the cached static part (only cars read per update)");
             int iBc = sys.IndexOf("public Corridor BuildCorridor(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iFc = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iEnd = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);

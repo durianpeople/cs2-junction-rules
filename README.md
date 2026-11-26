@@ -64,8 +64,12 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
   from 1.6.8 the whole way the car drives from the road to its parking space, drop-off or entrance (car park aisles
   and the turn into the bay included, and back out again) is car space too; at a pedestrian street the street itself
   stays the walkers', only the way into the building is car space; a person who would wait on it, such as
-  someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them. Cars
-  still always stop for anyone in their way.
+  someone in a queue at a bus stop, waits just beside it instead; everyone else waits where the game puts them;
+  from 1.7.0 people on a road pavement also wait for a car still coming along the road or the car park lanes to that
+  access, early enough for it to stop (a faster car is seen from further back, up to 100 m; a car driving straight past
+  is ignored), keep waiting while a car pulling out or in still spans the pavement, wait at the near edge of a drive
+  rather than on its other lane, and ignore cars on another floor of a car park. Cars still always stop for anyone in
+  their way.
 - Pets and other animals on pavements and crossings now follow every people rule: they pass a standing car after the people-pass wait, give way at unmarked crossings and keep building accesses clear, at their own speed. The why readout names them 'animal'.
 
 **Unboxed junctions** behave like normal junctions: a turning vehicle may enter and wait inside for space in its

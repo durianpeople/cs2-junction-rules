@@ -138,9 +138,94 @@ namespace JunctionRules.Tests
             d[AccessClearCounts.PaveRouteBuilt] = 40; d[AccessClearCounts.PaveRouteLanes] = 300; d[AccessClearCounts.PaveRouteLanesRead] = 120; d[AccessClearCounts.PaveRouteCarsChecked] = 90;
             d[AccessClearCounts.HeightSkips] = 3;
             string tx = AccessClearCounts.Format(d, true);
-            Check(tx.Contains("pavement route 5)") && tx.Contains("pavement route 1)") && tx.Contains("pavement route: built 40, holds 5 (lanes 300, lanes read 120, cars checked 90, cap hits 0, fallbacks 0)") && tx.Contains("height skips 3"),
+            Check(tx.Contains("pavement route 5)") && tx.Contains("pavement route 1)") && tx.Contains("pavement route: built 40, holds 5 (lanes 300, lanes read 120, cars checked 90, cap hits 0, fallbacks 0, partial walks 0)") && tx.Contains("height skips 3"),
                 "log line: holds / entered split adds pavement route; pavement route built, holds and cost; height skips: " + tx);
-            Check(AccessClearCounts.Count == 53 && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52, "53 counters (9 new at the end)");
+            Check(AccessClearCounts.Count == 54 && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52 && AccessClearCounts.PaveRoutePartial == 53, "54 counters (JR-T-061's 9, then JR-T-061f's partial walks at the end)");
+            JrT061fCore();
+        }
+
+        // ---------------------------------------------------------------- JR-T-061f review fixes (F2 walk state, F3 pulling out, F4 rows)
+
+        /// <summary>The body test of 1.7.0's FindPullingOut before JR-T-061f (half width + 0.5 m of the crossing's centre or ends).</summary>
+        private static bool BodyOnly(float rx, float rz, float fx, float fz, float half, float mx, float mz, float lx, float lz, float hx, float hz) =>
+            Math.Min(PavementRoute.SegmentDistance(rx, rz, fx, fz, mx, mz), Math.Min(PavementRoute.SegmentDistance(rx, rz, fx, fz, lx, lz), PavementRoute.SegmentDistance(rx, rz, fx, fz, hx, hz))) <= half + PavementRoute.PullMargin;
+
+        private static void JrT061fCore()
+        {
+            // F3 path test. Way out: the road lane runs along x at z 0; the access lane runs from the building (0, 6) to the road
+            // lane's middle node (0, 0); the pavement walking lane covers z 1.5..4.5, so the crossing span is lo (0, 4.5), centre
+            // (0, 3), hi (0, 1.5): its road-side end 1.5 m from the road lane centre (a kerb-side pavement on a 3 m lane).
+            const float ax = 0f, az0 = 6f, az1 = 0f;
+            float mx = 0f, mz = 3f, lx = 0f, lz = 4.5f, hx = 0f, hz = 1.5f;
+            float ToAccess(float x, float z) => PavementRoute.SegmentDistance(ax, az0, ax, az1, x, z);
+            float ToRoad(float x, float z) => PavementRoute.SegmentDistance(-50f, 0f, 50f, 0f, x, z);
+            Check(Math.Abs(PavementRoute.SegmentDistance(0f, 0f, 10f, 0f, 5f, 2f) - 2f) < 1e-5f && Math.Abs(PavementRoute.SegmentDistance(0f, 0f, 10f, 0f, -3f, 4f) - 5f) < 1e-5f
+                && Math.Abs(PavementRoute.SegmentDistance(1f, 1f, 1f, 1f, 4f, 5f) - 5f) < 1e-5f, "segment distance (inside, beyond an end, a zero-length segment)");
+            // through vehicles on the road lane, front 0.5..12 m past the join (the (n) window), car / van / bus half widths
+            var through = new (string Name, float Half, float Len)[] { ("car", 0.92f, 4.5f), ("delivery van", 1.42f, 8.05f), ("bus", 1.64f, 12.68f) };
+            int oldCloses = 0, newCloses = 0;
+            foreach (var (name, half, len) in through)
+            {
+                for (float past = 0.5f; past <= 12f; past += 0.5f)
+                {
+                    float fx = past, rx = past - len;
+                    if (BodyOnly(rx, 0f, fx, 0f, half, mx, mz, lx, lz, hx, hz)) oldCloses++;
+                    if (PavementRoute.PullingAcross(rx, 0f, fx, 0f, half, mx, mz, lx, lz, hx, hz, ToAccess(rx, 0f), ToRoad(rx, 0f))) newCloses++;
+                }
+            }
+            Check(oldCloses > 0, $"F3: before the fix a wide through vehicle just past a middle join covered the crossing's road-side end (body test alone closed {oldCloses} positions)");
+            Check(newCloses == 0, $"F3: a through car / van / bus just past the middle join never closes the mouth ({newCloses} positions)");
+            // the rear exactly on the join (both distances 0): not pulling out
+            Check(!PavementRoute.PullingAcross(0f, 0f, 8f, 0f, 1.42f, mx, mz, lx, lz, hx, hz, ToAccess(0f, 0f), ToRoad(0f, 0f)), "F3: rear on the join point itself = a through vehicle");
+            // a car pulling out: rear still on the access lane over the pavement, front just onto the road lane (turning)
+            float prx = 0.1f, prz = 3.2f, pfx = 2.2f, pfz = -0.3f;
+            Check(PavementRoute.PullingAcross(prx, prz, pfx, pfz, 0.92f, mx, mz, lx, lz, hx, hz, ToAccess(prx, prz), ToRoad(prx, prz)), "F3 kept: a car pulling out with its rear over the crossing closes the mouth");
+            // a van pulling out, rear at the kerb (1.6 m from the lane centre, 0.4 m off-tracking): still from the access
+            Check(PavementRoute.PullingAcross(0.4f, 1.6f, 7.5f, -0.6f, 1.42f, mx, mz, lx, lz, hx, hz, ToAccess(0.4f, 1.6f), ToRoad(0.4f, 1.6f)), "F3 kept: a van pulling out, rear at the kerb, closes it");
+            // way in: the lot lane it leads onto starts at (0, 6) and runs on to (0, 20); a lot aisle passes the access end along z 6
+            float ToLot(float x, float z) => PavementRoute.SegmentDistance(0f, 6f, 0f, 20f, x, z);
+            float ToAisle(float x, float z) => PavementRoute.SegmentDistance(-30f, 6f, 30f, 6f, x, z);
+            float wlx = 0f, wlz = 1.5f, whx = 0f, whz = 4.5f;
+            Check(PavementRoute.PullingAcross(0f, 2.5f, 0f, 7f, 0.92f, mx, mz, wlx, wlz, whx, whz, ToAccess(0f, 2.5f), ToLot(0f, 2.5f)), "F3 kept: a car pulling in with its rear over the crossing closes it");
+            Check(BodyOnly(-6f, 6f, 2f, 6f, 1.42f, mx, mz, wlx, wlz, whx, whz) && !PavementRoute.PullingAcross(-6f, 6f, 2f, 6f, 1.42f, mx, mz, wlx, wlz, whx, whz, ToAccess(-6f, 6f), ToAisle(-6f, 6f)),
+                "F3: a van driving along a lot aisle past the access end (middle join) does not close it (it did by the body test alone)");
+
+            // F2: the walk state
+            var full = PavementRoute.WalkOf(false, false, true, true, 2, 6);
+            var lost = PavementRoute.WalkOf(false, true, true, true, 1, 3);
+            var noRoad = PavementRoute.WalkOf(false, false, true, false, 1, 4);
+            var noNext = PavementRoute.WalkOf(false, false, false, false, 0, 2);
+            var capped = PavementRoute.WalkOf(true, false, true, true, 4, 24);
+            var fb = PavementRoute.WalkOf(false, true, true, false, 0, 0);
+            Check(PavementRoute.WalkState(full) == "full" && !PavementRoute.Partial(full) && !PavementRoute.Fallback(full) && PavementRoute.WalkGaps(full) == "", "F2: a full walk");
+            Check(PavementRoute.Partial(lost) && PavementRoute.Partial(noRoad) && PavementRoute.Partial(noNext) && PavementRoute.Partial(capped)
+                && PavementRoute.WalkState(lost) == "partial" && PavementRoute.WalkGaps(lost).Contains("owner not found") && PavementRoute.WalkGaps(noRoad).Contains("road lane")
+                && PavementRoute.WalkGaps(noNext).Contains("no lane it leads onto") && PavementRoute.WalkGaps(capped).Contains("cap hit"), "F2: partial walks (owner not found, road lane missing, no next lane, cap) are named");
+            Check(PavementRoute.Fallback(fb) && !PavementRoute.Partial(fb) && PavementRoute.WalkState(fb) == "fallback" && PavementRoute.WalkGaps(fb).StartsWith("no route lane"), "F2: no route lane = fallback (not partial)");
+            Check(PavementRoute.WalkState(PavementRoute.Walk.None) == "not walked" && !PavementRoute.Partial(PavementRoute.Walk.None) && !PavementRoute.Fallback(PavementRoute.Walk.None), "F2: an unwalked static (no span / lane) is neither");
+            Check(PavementRoute.WalkOf(false, false, false, false, 1, 3) == PavementRoute.Walk.Walked, "F2: no road lane (a lot-side access) is not a gap");
+            // F2 + F4: the readout shows the walk, truncation and notes
+            var ro = new PavementRoute.WalkerReadout { Walker = JunctionWatch.Key(7, 1), Lane = JunctionWatch.Key(9, 2), Frame = 16 };
+            ro.Corridors.Add(new PavementRoute.CorridorRow { Kind = PavementRoute.Kind.Mouth, Access = JunctionWatch.Key(11, 1), Walk = lost, RouteLanes = 3, NextLanes = 1, Reason = PavementRoute.Reason.NoCar });
+            ro.Corridors.Add(new PavementRoute.CorridorRow { Kind = PavementRoute.Kind.Mouth, Access = JunctionWatch.Key(12, 1), Walk = fb, Reason = PavementRoute.Reason.NoCar, CarsTruncated = true, CarsSeen = 140 });
+            ro.Corridors.Add(new PavementRoute.CorridorRow { Kind = PavementRoute.Kind.Mouth, Access = JunctionWatch.Key(13, 1), Walk = full, RouteLanes = 6, NextLanes = 2, Reason = PavementRoute.Reason.NoCar });
+            ro.Corridors.Add(new PavementRoute.CorridorRow { Kind = PavementRoute.Kind.Route, Reason = PavementRoute.Reason.NoCar });
+            string js = ro.Json();
+            Check(js.Contains("\"routeWalk\":{\"state\":\"partial\",\"gaps\":\"a path node's owner not found (branch unread)\",\"routeLanes\":3,\"nextLanes\":1}")
+                && js.Contains("\"routeWalk\":{\"state\":\"fallback\"") && js.Contains("\"carsTruncated\":true,\"carsSeen\":140")
+                && js.Contains("\"routeWalk\":{\"state\":\"full\",\"gaps\":\"\",\"routeLanes\":6,\"nextLanes\":2}") && js.Split("routeWalk").Length - 1 == 3,
+                "F2/F4 readout: each mouth row shows its route walk (state, gaps, lane counts) and truncated car rows; route rows show none: " + js);
+            var notes = PavementRoute.Notes(ro);
+            Check(notes.Count == 3 && notes[0].StartsWith("route walk partial at access 11:1") && notes[1].StartsWith("route walk fallback at access 12:1") && notes[2].StartsWith("car rows truncated at access 12:1: 140 written, 0 shown"),
+                "F2/F4 readout notes: partial and fallback walks and truncated rows are named (" + string.Join(" | ", notes) + ")");
+            Check(PavementRoute.MaxWhyRowsPerKey >= AccessClear.MaxCars + PavementRoute.MaxCarsChecked + AccessClear.MaxFeeders, "F4: the per-key row cap still holds every row of the (a) + (r) + box searches; only (n) on four busy lanes can reach it");
+            // F2 counters
+            var d = new long[AccessClearCounts.Count];
+            Check(!AccessClearCounts.Any(d), "counters: nothing moved");
+            d[AccessClearCounts.PaveRouteFallbacks] = 2;
+            Check(AccessClearCounts.Any(d), "F2: fallbacks alone are worth a log line (were silent)");
+            d[AccessClearCounts.PaveRouteFallbacks] = 0; d[AccessClearCounts.PaveRoutePartial] = 5;
+            Check(AccessClearCounts.Any(d) && AccessClearCounts.Format(d, true).Contains("fallbacks 0, partial walks 5)"), "F2: partial walks counted on the log line and worth a log line");
         }
 
         // ---------------------------------------------------------------- offline harness: 1.6.10 vs 1.7.0 side by side
@@ -261,8 +346,22 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (!PavementRoute.SameLevel(t.m_Position.y, point.y)) { Add(AccessClearCounts.HeightSkips, 1); continue; }") && sys.Split("PavementRoute.SameLevel(").Length - 1 == 3 && sys.Contains("if (!PavementRoute.SameLevel(t.m_Position.y, my)) continue;")
                 && sys.Contains("r.Add(new float4(t.m_Position.xz, 0f, tp), t.m_Position.y);") && sys.Contains("public void Add(float3 q) { P.Add(new float3(q.xz, 0f)); Ys.Add(q.y); }"),
                 "height band everywhere corridors are judged: corridor and walker route points carry heights (mouth, route, pavement route), the box feeders (fallback, B2) filtered");
-            Check(sys.Contains("if (FindPullingOut(access, in s, ref found, track, ref why)) return true;") && sys.Contains("ScanStarting(eo, al.m_EndNode, access, ref s);") && sys.Contains("public FixedList128Bytes<RouteLane> Next;"),
+            Check(sys.Contains("if (FindPullingOut(access, in s, ref found, track, ref why)) return true;") && sys.Contains("ScanStarting(eo, al.m_EndNode, access, ref s, ref capped);") && sys.Contains("public FixedList128Bytes<RouteLane> Next;"),
                 "per access: the lanes the access lane leads onto are static (cached); a car pulling out / in keeps the mouth closed while its body spans the crossing");
+            // JR-T-061f review fixes
+            Check(sys.Contains("if (!PavementRoute.PullingAcross(a2.x, a2.y, b2.x, b2.y, half, mid.x, mid.y, cLo.x, cLo.y, cHi.x, cHi.y, toAccess, toNext)) continue;")
+                && sys.Contains("float toAccess = MathUtils.Distance(ac.m_Bezier.xz, a2, out _), toNext = MathUtils.Distance(nc.m_Bezier.xz, a2, out _);"),
+                "F3: (n) uses Core PullingAcross with the rear's distance to the access lane and to the lane it is on (a through car never closes)");
+            Check(sys.Contains("s.Walk = (byte)PavementRoute.WalkOf(capped, lost, s.Road != Entity.Null, roadIn, s.Next.Length, s.Route.Length);")
+                && sys.Contains("if (o == Entity.Null) { lost = true; return; }") && sys.Contains("else lost = true;")
+                && sys.Contains("if (s.Next.Length >= PavementRoute.MaxNextLanes) { capped = true; return; }")
+                && sys.Contains("if (PavementRoute.Partial((PavementRoute.Walk)s.Walk)) Add(AccessClearCounts.PaveRoutePartial, 1);"),
+                "F2: the walk records owners not found, caps (incl. next lanes), the road lane missing, no next / route lanes; partial walks counted per corridor built");
+            Check(sys.Contains("Walk = (PavementRoute.Walk)c.Walk, RouteLanes = c.RouteLanes, NextLanes = c.NextLanes,") && sys.Contains("notes.AddRange(PavementRoute.Notes(r));"),
+                "F2: the readout carries each mouth's walk and notes partial / fallback walks");
+            Check(sys.Contains("if (why.Rows >= PavementRoute.MaxWhyRowsPerKey) return;") && sys.Contains("int rows = accs.Length * PavementRoute.MaxWhyRowsPerKey + 16;")
+                && sys.Contains("CarsTruncated = c.WhySeen > c.WhyRows, CarsSeen = c.WhySeen,") && !sys.Contains("why.Add(access, new WhyCar"),
+                "F4: car rows capped per key in WhyRow and the map sized for exactly that (never past capacity); truncation shown");
             Check(sys.Contains("j.Limit = PavementRoute.DriveEdge(tp, j.Limit, in drives.Spans);"), "held at the drive's edge (never on the other access lane of the same drive)");
             Check(sys.Contains("if (cj.Pave != 0) m_B.Add(AccessClearCounts.PaveRouteHolds, 1);") || sys.Contains("if (cj.Pave != 0) Add(AccessClearCounts.PaveRouteHolds, 1);"), "pavement-route holds counted");
             // the readout: opt-in, bounded, read-only
