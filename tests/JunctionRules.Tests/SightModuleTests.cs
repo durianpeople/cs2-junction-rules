@@ -17,11 +17,13 @@ namespace JunctionRules.Tests
             public VehicleBox[] Boxes;
             public int[] Index;
             public bool[] Large;
+            /// <summary>JR-T-061s: each element's size tier (null = from Large: 3 / 1).</summary>
+            public byte[] Tier;
             public int Queries, Visited;
             /// <summary>JR-T-049: the job's budget as in JRSight.MovingSight: most blocking-class items tested (0 = no limit), and the cuts.</summary>
             public int Budget, Tested, Cuts;
 
-            public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+            public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, int minTier,
                 out int occluderIndex, out int occluderVersion, out bool cut)
             {
                 occluderIndex = 0; occluderVersion = 0; cut = false;
@@ -30,7 +32,8 @@ namespace JunctionRules.Tests
                 for (int k = 0; Boxes != null && k < Boxes.Length; k++)
                 {
                     Visited++;
-                    if (!allBlock && !Large[k]) continue;
+                    int tier = Tier != null ? Tier[k] : Large[k] ? VehicleTier.Large : VehicleTier.Car;
+                    if (tier < minTier) continue;   // JR-T-061s: the tier rule (as JRSight.MovingOnLine)
                     if (Budget > 0 && Tested >= Budget) { Cuts++; cut = true; return false; }
                     Tested++;
                     if (SightView.SameVehicle(Index[k], 1, selfIndex, selfVersion) || SightView.SameVehicle(Index[k], 1, targetIndex, targetVersion)) continue;
@@ -42,6 +45,14 @@ namespace JunctionRules.Tests
                     }
                 }
                 return false;
+            }
+
+            /// <summary>JR-T-061s: elements with their size tiers.</summary>
+            public static ListMoving Tiered(params (VehicleBox box, int index, byte tier)[] v)
+            {
+                var m = new ListMoving { Boxes = new VehicleBox[v.Length], Index = new int[v.Length], Large = new bool[v.Length], Tier = new byte[v.Length] };
+                for (int i = 0; i < v.Length; i++) { m.Boxes[i] = v[i].box; m.Index[i] = v[i].index; m.Tier[i] = v[i].tier; m.Large[i] = v[i].tier == VehicleTier.Large; }
+                return m;
             }
 
             public static ListMoving Of(params (VehicleBox box, int index, bool large)[] v)

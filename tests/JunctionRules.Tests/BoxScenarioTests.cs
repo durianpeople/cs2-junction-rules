@@ -271,6 +271,28 @@ namespace JunctionRules.Tests
         /// </summary>
         private static bool SimLarge(SimVehicle o) => (s_SimBlockers == 1 && !s_SimViewerLarge) || (s_SimBlockers != 2 && (o.Length >= 12f || o.ArticElement));
 
+        /// <summary>
+        /// JR-T-061s: true (default) = the JR-T-061s size-tier rule in the sims (Core VehicleTier: the sim's 4.2 m cars tier 1, 6.5 m
+        /// vans tier 2, 12 m lorries and artic elements tier 3; A3 and the viewer's tier set on the scan); false = the 1.6.9
+        /// class flag (<see cref="SimLarge"/>), for the digest's before / after numbers.
+        /// </summary>
+        private static bool s_SimTierRule = true;
+
+        /// <summary>JR-T-061s: a sim vehicle's size tier from its length (no geometry in the sims).</summary>
+        private static byte SimTier(SimVehicle o) => o.Length >= 12f || o.ArticElement ? VehicleTier.Large : o.Length > 5f ? VehicleTier.Van : VehicleTier.Car;
+
+        /// <summary>JR-T-061s: the tiers the sim scan passes for <paramref name="o"/> (mode 2 = nothing hides: part tier 0).</summary>
+        private static int SimTiers(SimVehicle o)
+            => !s_SimTierRule ? VehicleTier.Tiers(SimLarge(o)) : VehicleTier.Pack(s_SimBlockers == 2 ? VehicleTier.TwoWheeler : SimTier(o), SimTier(o));
+
+        /// <summary>JR-T-061s: A3 and the viewer's tier on a sim scan (tier rule only; the 1.6.9 flag bakes both into SimLarge).</summary>
+        private static void SimViewer(ref RoomScan scan, SimVehicle me)
+        {
+            if (!s_SimTierRule) return;
+            scan.AllVehiclesBlock = s_SimBlockers == 1;
+            scan.Sight.SetViewerTier(SimTier(me));
+        }
+
         /// <summary>JR-T-055 addendum: the deciding vehicle of the scan being built is large (12 m and over: bus, lorry, artic).</summary>
         private static bool s_SimViewerLarge;
 
@@ -286,6 +308,7 @@ namespace JunctionRules.Tests
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
             scan.WalkingPace = s_SimWalk;   // JR-T-056: as the job sets it from the setting
             s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
+            SimViewer(ref scan, me);   // JR-T-061s
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
@@ -308,7 +331,7 @@ namespace JunctionRules.Tests
                         // 0.4.10 (chains): a STANDING vehicle ahead in the box / before its line blocks (free now); a moving one goes first
                         if (robust && o.Speed < 0.5f) scan.BlockByQueued(o.Id, 1, rear - b1, o.Length);   // JR-T-057: in the box = evidence
                         else if (legacy) scan.AddQueued(o.Length);
-                        else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimLarge(o), default);   // JR-T-055: at its stop point
+                        else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimTiers(o), default);   // JR-T-055: at its stop point
                     }
                     else if (rear >= b1) past.Add(o);
                 }
@@ -354,7 +377,7 @@ namespace JunctionRules.Tests
                 if (scan.Blocked) break;
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
                 if (legacy || o.Id < 0) scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1);   // a light's stop line: the old call
-                else scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimLarge(o), default);   // JR-T-055
+                else scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimTiers(o), default);   // JR-T-055
                 Extensions();
             }
             if (!legacy) scan.FinishLookPast();

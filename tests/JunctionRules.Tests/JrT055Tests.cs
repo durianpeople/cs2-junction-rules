@@ -282,7 +282,7 @@ namespace JunctionRules.Tests
             Check(!pb.HasRoom && pb.BlockerIndex == 4 && pc.HasRoom && pc.HiddenSeen == 1, "box, no eye (path order): a bus is not hidden by a car, a car is (A3 All vehicles)");
             // LookTuning / A3 text says it
             string set = File.ReadAllText(Path.Combine(RepoRoot(), "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
-            Check(set.Contains("only by other large vehicles"), "A3 option text: large vehicles are view-blocked only by other large vehicles");
+            Check(set.Contains("a van hides a car from a car driver but nothing from a bus driver"), "A3 option text (JR-T-061s tiers): a bigger viewer is not view-blocked by smaller vehicles");
         }
 
         private static void JrT055RepoTests()
@@ -317,11 +317,11 @@ namespace JunctionRules.Tests
                 string t = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", f));
                 Check(!t.Contains("StopPoint") && !t.Contains("TransformFrame"), $"give-way untouched: {f} reads no stop point");
             }
-            Check(wj.Contains("scan.Sight.SetViewer(ViewerLarge(self, ref prefabRefs, ref prefabCars));") && sight.Contains("m_GwSight.SetViewer(ViewerLarge(self, ref *m_SightPrefabRefs, ref *m_SightCars));"),
-                "addendum: the box view and the give-way view both take the viewer's class");
+            Check(wj.Contains("scan.Sight.SetViewerTier(ViewerTier(self, ref prefabRefs, ref geometries, ref prefabCars));") && sight.Contains("m_GwSight.SetViewerTier(PartTierOf(self));"),
+                "addendum (JR-T-061s: tier): the box view and the give-way view both take the viewer's size tier");
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "Sight.cs"));
-            Check(core.Contains("index, version, BlocksAll, out occluderIndex") && core.Contains("public readonly bool Blocks(bool large) => large || BlocksAll;"),
-                "addendum: kept footprints and the moving tree both use the viewer's blocking class");
+            Check(core.Contains("index, version, minTier, out occluderIndex") && core.Contains("if (bt < minTier ||") && core.Contains("int minTier = VehicleTier.MinHider(ViewerTier, VehicleTier.AsTarget(targetTier), AllBlock);"),
+                "addendum (JR-T-061s: tier rule): kept footprints and the moving tree both use the one least-hider tier (viewer, target, A3)");
             string gwCore = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "ExitGiveWay.cs"));
             Check(!gwCore.Contains("StopPoint"), "give-way core untouched");
         }

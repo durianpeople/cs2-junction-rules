@@ -12,7 +12,7 @@ namespace JunctionRules.Core
     /// - A target vehicle is tested with sight lines to its FRONT and to its REAR (ruling 5): SEEN when some end lies within
     ///   the radius and its line is clear; HIDDEN only when every end within the radius is blocked; BEYOND SIGHT when no end
     ///   lies within it. Hidden or beyond = not read at all (ruling 3).
-    /// - What blocks a line (ruling 4, "gap"): every vehicle of the blocking class (setting A3: SizeClass Large, or every vehicle)
+    /// - What blocks a line (ruling 4, "gap"): every vehicle part whose size tier may hide the target from this viewer (JR-T-061s, <see cref="VehicleTier"/>; setting A3: tier 3 only, or tiers 1-3)
     ///   anywhere around the eye, on the car's route or not (the caller's <see cref="IMovingSight"/>: the game's moving-object
     ///   search tree in the job), the footprints the caller keeps (<see cref="AddBlocker"/>, nearest first) and buildings (the
     ///   caller's <see cref="ISightTest"/>: the game's static search tree, lot boxes, each inset by the setting "Building shadow
@@ -25,6 +25,90 @@ namespace JunctionRules.Core
     /// Test order per line, cheapest first, stopping at the first hit: kept footprints, the moving tree, buildings. Burst-safe:
     /// fixed fields, no allocation, generic struct sources.
     /// </summary>
+    /// <summary>
+    /// JR-T-061s (owner addenda 1-4, 26 Nov 2026): vehicle SIZE TIERS decide who casts a sight shadow on whom. One rule for every
+    /// caller of the sight module (box look-past, every give-way, exit give-way, zebra room):
+    /// - 0 = two-wheelers (bicycles, electric scooters, motorbikes): never hide anything;
+    /// - 1 = regular cars (taxis, police cars, hearses and other car-sized vehicles);
+    /// - 2 = vans, delivery vans, small trucks (and a tall trailer / caravan behind a car);
+    /// - 3 = buses and big trucks (lorries, articulated tractors and their trailers, fire engines, garbage trucks, other big).
+    /// A blocker B hides a target T from a viewer V only if tier(B) &gt;= tier(V) AND tier(B) &gt;= tier(T); tier 0 never hides.
+    /// Setting A3 decides which tiers can hide at all: Large only = tier 3 only; All vehicles = tiers 1-3 (both subject to the
+    /// rule). The JR-T-055 large-viewer rule is the case V = 3. Every part of a vehicle (tractor, each trailer) casts its own
+    /// shadow with its own tier and geometry; a target's tier is its whole vehicle's (the highest tier of its parts).
+    /// Derived from the game's data per prefab (<see cref="Of"/>): the bicycle flag (Game.Vehicles.Bicycle / BicyclePrefab), the
+    /// prefab's CarData.m_SizeClass and its ObjectGeometryData bounds (width, length, height).
+    /// </summary>
+    public static class VehicleTier
+    {
+        public const byte TwoWheeler = 0, Car = 1, Van = 2, Large = 3;
+
+        /// <summary>No CarData (trams, trains, people): casts no shadow (as 1.6.0), judged as a car when it is a target.</summary>
+        public const byte None = 255;
+
+        /// <summary>Narrower than this (m, ObjectGeometryData width) = a two-wheeler (motorbikes 0.71 m, bicycles 0.64 m, electric scooters 0.50 m; the narrowest car about 1.7 m).</summary>
+        public const float TwoWheelerMaxWidth = 1.2f;
+        /// <summary>A body at least this tall (m, bounds height) is at least tier 2 (the personal Van01 1.98 m, CamperTrailer01 2.81 m;
+        /// cars 1.40-1.93 m: the tallest car, Car04, is 1.93 m).</summary>
+        public const float VanMinHeight = 1.95f;
+        /// <summary>A body at least this tall (m) is tier 3 (snowplows, box lorries), whatever its SizeClass. Length never promotes:
+        /// CamperTrailer01 is 9.6 m long (towbar included) yet a caravan (tier 2).</summary>
+        public const float LargeMinHeight = 3.0f;
+
+        /// <summary>The game's SizeClass values (Game.Vehicles.SizeClass: Small 0, Medium 1, Large 2, Undefined 3).</summary>
+        public const int SizeSmall = 0, SizeMedium = 1, SizeLarge = 2;
+
+        /// <summary>
+        /// THE mapping, one prefab (or trailer) part: <paramref name="bicycle"/> (the Bicycle flag the navigation code reads as
+        /// isBicycle) or narrower than <see cref="TwoWheelerMaxWidth"/> = 0; SizeClass Large or at least
+        /// <see cref="LargeMinHeight"/> tall = 3; SizeClass Medium or at least <see cref="VanMinHeight"/> tall = 2; else 1.
+        /// NaN / unknown sizes count as 0 m (no promotion).
+        /// </summary>
+        public static byte Of(int sizeClass, bool bicycle, float width, float height)
+        {
+            if (bicycle || width > 0f && width < TwoWheelerMaxWidth) return TwoWheeler;
+            if (sizeClass == SizeLarge || height >= LargeMinHeight) return Large;
+            if (sizeClass == SizeMedium || height >= VanMinHeight) return Van;
+            return Car;
+        }
+
+        /// <summary>
+        /// The least tier that hides a target of tier <paramref name="target"/> from a viewer of tier <paramref name="viewer"/>
+        /// under A3 (<paramref name="allBlock"/>: All vehicles; else Large only). Always at least 1 (tier 0 never hides).
+        /// </summary>
+        public static int MinHider(int viewer, int target, bool allBlock)
+        {
+            int m = allBlock ? Car : Large;
+            if (viewer > m) m = viewer;
+            if (target > m) m = target;
+            return m;
+        }
+
+        /// <summary>THE rule: blocker tier <paramref name="blocker"/> hides target <paramref name="target"/> from viewer <paramref name="viewer"/>.</summary>
+        public static bool Hides(int blocker, int viewer, int target, bool allBlock)
+            => blocker != None && blocker >= MinHider(viewer, target, allBlock);
+
+        /// <summary>A target's tier for the rule: unknown (<see cref="None"/>) counts as a car.</summary>
+        public static int AsTarget(int tier) => tier == None ? Car : tier;
+
+        /// <summary>A vehicle's tier from its parts: the highest (unknown parts ignored; none known = <see cref="None"/>).</summary>
+        public static byte Max(byte a, byte b) => a == None ? b : b == None ? a : a > b ? a : b;
+
+        /// <summary>
+        /// The two tiers of one vehicle part as a scan passes them (RoomScan AddSeen / AddQueuedSeen): the part's own tier
+        /// (<paramref name="part"/>: what it hides, its own shadow) and its whole vehicle's (<paramref name="whole"/>: the highest
+        /// of its parts; what may hide it when it is the target).
+        /// </summary>
+        public static int Pack(int part, int whole) => (part & 0xFF) | ((whole & 0xFF) << 8);
+        public static int PartOf(int tiers) => tiers & 0xFF;
+        public static int WholeOf(int tiers) => (tiers >> 8) & 0xFF;
+        /// <summary>The 1.6.x class flag as tiers: large = 3 / 3, else a car 1 / 1 (the wrappers and the older sims).</summary>
+        public static int Tiers(bool large) => large ? Pack(Large, Large) : Pack(Car, Car);
+
+        /// <summary>Tier name (logs, tests).</summary>
+        public static string Name(int tier) => tier == TwoWheeler ? "two-wheeler" : tier == Car ? "car" : tier == Van ? "van" : tier == Large ? "large" : "none";
+    }
+
     public struct SightView
     {
         /// <summary>Most footprints kept per view (nearest the eye first; a farther one is replaced by a nearer one).</summary>
@@ -48,19 +132,31 @@ namespace JunctionRules.Core
         /// <summary>The sight radius (m) around the eye (setting A1).</summary>
         public float Radius;
 
-        /// <summary>Setting A3: every vehicle blocks the view (false = SizeClass Large only). For an ordinary viewer only (<see cref="LargeViewer"/>).</summary>
+        /// <summary>Setting A3: tiers 1-3 can hide (All vehicles); false = tier 3 only (Large only). JR-T-061s: subject to the tier rule (<see cref="VehicleTier.Hides"/>).</summary>
         public bool AllBlock;
 
         /// <summary>
-        /// JR-T-055 addendum (owner ruling 25 Nov 2026: "big vehicles are not blocked by normal cars, only by other big vehicles"):
-        /// the deciding vehicle is of the class A3 calls large (<see cref="RoomScan.BlocksView"/>: lorries, buses, articulated,
-        /// other big vehicles). Its view is blocked only by large vehicles, whatever A3 says; an ordinary viewer keeps A3.
-        /// Buildings are unchanged. Set by every caller (box look-past and give-way) with <see cref="SetViewer"/>.
+        /// JR-T-061s (owner addenda 2-3, 26 Nov 2026): the deciding vehicle's size tier (<see cref="VehicleTier"/>; its own part,
+        /// not its trailer: a car towing a caravan has a car driver's eye). Only a vehicle of at least this tier hides anything
+        /// from it. <see cref="Begin(float, bool)"/> sets <see cref="VehicleTier.Car"/>; every caller sets it (<see cref="SetViewerTier"/>).
         /// </summary>
-        public bool LargeViewer;
+        public byte ViewerTier;
 
-        /// <summary>JR-T-055 addendum: every vehicle blocks this viewer's view (A3 All vehicles and an ordinary viewer).</summary>
-        public readonly bool BlocksAll => AllBlock && !LargeViewer;
+        /// <summary>
+        /// JR-T-055 addendum (owner ruling 25 Nov 2026: "big vehicles are not blocked by normal cars, only by other big vehicles"),
+        /// now the tier rule's case viewer = 3: the deciding vehicle is tier 3.
+        /// </summary>
+        public bool LargeViewer
+        {
+            readonly get => ViewerTier == VehicleTier.Large;
+            set => ViewerTier = value ? VehicleTier.Large : VehicleTier.Car;
+        }
+
+        /// <summary>The least tier of a kept footprint that can hide anything from this viewer (A3 and the viewer's tier; any target).</summary>
+        public readonly int MinBlocker => VehicleTier.MinHider(ViewerTier, VehicleTier.TwoWheeler, AllBlock);
+
+        /// <summary>JR-T-055 addendum (kept for the wrappers): a car-tier vehicle can hide something from this viewer.</summary>
+        public readonly bool BlocksAll => MinBlocker <= VehicleTier.Car;
 
         /// <summary>
         /// JR-T-049 (owner ruling 23 Nov 2026, setting "Building shadow inset"): every building footprint used for sight is
@@ -97,6 +193,7 @@ namespace JunctionRules.Core
             SightView v = default;
             v.Radius = radius;
             v.AllBlock = allBlock;
+            v.ViewerTier = VehicleTier.Car;
             return v;
         }
 
@@ -135,8 +232,11 @@ namespace JunctionRules.Core
             m_Eye = true; m_EyeX = x; m_EyeZ = z;
         }
 
-        /// <summary>JR-T-055 addendum: the deciding vehicle's class (true = large: only large vehicles block its view).</summary>
+        /// <summary>JR-T-055 addendum: the deciding vehicle's class (true = tier 3, false = tier 1).</summary>
         public void SetViewer(bool large) => LargeViewer = large;
+
+        /// <summary>JR-T-061s: the deciding vehicle's size tier (<see cref="VehicleTier.None"/> = unknown: a car).</summary>
+        public void SetViewerTier(int tier) => ViewerTier = (byte)(tier == VehicleTier.None ? VehicleTier.Car : tier);
 
         /// <summary>The deciding vehicle's name (its controller): it never blocks its own eye.</summary>
         public void SetSelf(int index, int version)
@@ -152,8 +252,14 @@ namespace JunctionRules.Core
         /// <summary>Footprints kept.</summary>
         public readonly int Blockers => m_Blockers.Count;
 
-        /// <summary>A vehicle of this class blocks the view (setting A3: SizeClass Large, or every vehicle; a large viewer: large only).</summary>
-        public readonly bool Blocks(bool large) => large || BlocksAll;
+        /// <summary>A vehicle of this class blocks the view (true = tier 3, false = tier 1; <see cref="Blocks(int)"/>).</summary>
+        public readonly bool Blocks(bool large) => Blocks(large ? VehicleTier.Large : VehicleTier.Car);
+
+        /// <summary>
+        /// JR-T-061s: a part of this tier can hide something from this viewer (A3 and the viewer's tier; the target's tier is
+        /// tested per sight line): worth keeping as a footprint. Tier 0 and <see cref="VehicleTier.None"/> never.
+        /// </summary>
+        public readonly bool Blocks(int tier) => tier != VehicleTier.None && tier >= MinBlocker;
 
         /// <summary>
         /// Owner ruling 23 Nov 2026: the eye = the front tip of the deciding vehicle's own footprint (its Transform position plus
@@ -178,10 +284,13 @@ namespace JunctionRules.Core
         /// Keeps a footprint that blocks lines (the caller decides the class with <see cref="Blocks"/>): while there is room,
         /// else it replaces the farthest kept one when it is nearer the eye (<see cref="KeepFirst"/>: refused). False = not kept.
         /// </summary>
-        public bool AddBlocker(in VehicleBox box, int index, int version)
+        public bool AddBlocker(in VehicleBox box, int index, int version) => AddBlocker(box, index, version, VehicleTier.Large);
+
+        /// <summary>JR-T-061s: as above with the part's own size tier (it hides a target only by the tier rule).</summary>
+        public bool AddBlocker(in VehicleBox box, int index, int version, int tier)
         {
             if (!box.Valid) return false;
-            if (m_Blockers.Count < MaxBlockers) { m_Blockers.Add(box, index, version); return true; }
+            if (m_Blockers.Count < MaxBlockers) { m_Blockers.Add(box, index, version, tier); return true; }
             BlockerCapHits++;
             if (KeepFirst || !m_Eye) return false;
             float d = Dist2(box.X, box.Z);
@@ -194,7 +303,7 @@ namespace JunctionRules.Core
                 if (bd > farD) { farD = bd; far = k; }
             }
             if (far < 0) return false;
-            m_Blockers.Set(far, box, index, version);
+            m_Blockers.Set(far, box, index, version, tier);
             return true;
         }
 
@@ -205,6 +314,14 @@ namespace JunctionRules.Core
         /// </summary>
         public byte Look<TB, TM>(ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, out int occluderIndex, out int occluderVersion)
             where TB : struct, ISightTest where TM : struct, IMovingSight
+            => Look(ref buildings, ref moving, target, index, version, VehicleTier.Car, out occluderIndex, out occluderVersion);
+
+        /// <summary>
+        /// JR-T-061s: as above for a target whose whole vehicle is of size tier <paramref name="targetTier"/> (the highest tier
+        /// of its parts): only a vehicle part of a tier the rule allows hides it (<see cref="VehicleTier.Hides"/>).
+        /// </summary>
+        public byte Look<TB, TM>(ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, int targetTier, out int occluderIndex, out int occluderVersion)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             occluderIndex = 0; occluderVersion = 0;
             if (!m_Eye || !target.Valid) return Seen;
@@ -213,15 +330,16 @@ namespace JunctionRules.Core
             target.Front(out float fx, out float fz);
             bool rearIn = Within(rx, rz), frontIn = !RearOnly && Within(fx, fz);
             if (!rearIn && !frontIn) { BeyondCount++; return Beyond; }
+            int minTier = VehicleTier.MinHider(ViewerTier, VehicleTier.AsTarget(targetTier), AllBlock);   // JR-T-061s: the tier rule
             byte why = Seen;
             if (rearIn)
             {
-                why = Line(ref buildings, ref moving, rx, rz, index, version, out occluderIndex, out occluderVersion);
+                why = Line(ref buildings, ref moving, rx, rz, index, version, minTier, out occluderIndex, out occluderVersion);
                 if (why == Seen) return Seen;
             }
             if (frontIn)
             {
-                byte w2 = Line(ref buildings, ref moving, fx, fz, index, version, out int oi, out int ov);
+                byte w2 = Line(ref buildings, ref moving, fx, fz, index, version, minTier, out int oi, out int ov);
                 if (w2 == Seen) { occluderIndex = 0; occluderVersion = 0; return Seen; }
                 // both hidden: a vehicle on either line is the one named (a vehicle hides "more" than a wall, for the readout)
                 if (why != HiddenByVehicle) { why = w2; occluderIndex = oi; occluderVersion = ov; }
@@ -240,21 +358,26 @@ namespace JunctionRules.Core
             where TB : struct, ISightTest where TM : struct, IMovingSight
             => Look(ref buildings, ref moving, target, index, version, out _, out _) == Seen;
 
+        /// <summary>JR-T-061s: as above for a target of size tier <paramref name="targetTier"/>.</summary>
+        public bool Sees<TB, TM>(ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, int targetTier)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+            => Look(ref buildings, ref moving, target, index, version, targetTier, out _, out _) == Seen;
+
         /// <summary>
         /// One sight line eye -> (tx, tz): kept footprints (not the target's own, not the eye's own), then the moving tree
         /// (likewise), then buildings. Stops at the first hit. JR-T-049 (review F1): a moving walk cut short by the budget without
         /// a hit goes on as clear of vehicles (a target: read, the cautious side). JR-T-054: the road-point reading (the cap's)
         /// is gone.
         /// </summary>
-        private byte Line<TB, TM>(ref TB buildings, ref TM moving, float tx, float tz, int index, int version, out int occluderIndex, out int occluderVersion)
+        private byte Line<TB, TM>(ref TB buildings, ref TM moving, float tx, float tz, int index, int version, int minTier, out int occluderIndex, out int occluderVersion)
             where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             occluderIndex = 0; occluderVersion = 0;
             Lines++;
             for (int k = 0; k < m_Blockers.Count; k++)
             {
-                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
-                if (SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;
+                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv, out int bt);
+                if (bt < minTier || SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;   // JR-T-061s: the tier rule
                 if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
                 {
                     occluderIndex = bi; occluderVersion = bv;
@@ -262,7 +385,7 @@ namespace JunctionRules.Core
                 }
             }
             MovingTests++;
-            if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, BlocksAll, out occluderIndex, out occluderVersion, out bool cut))
+            if (moving.LineHit(m_EyeX, m_EyeZ, tx, tz, m_SelfIndex, m_SelfVersion, index, version, minTier, out occluderIndex, out occluderVersion, out bool cut))
                 return HiddenByVehicle;
             if (cut) BudgetCuts++;
             BuildingTests++;
@@ -272,13 +395,18 @@ namespace JunctionRules.Core
 
         /// <summary>Some kept footprint (not the target's own, not the eye's own) blocks the line eye -> (tx, tz) (tests / the 1.6.0 wrappers).</summary>
         public readonly bool KeptHides(float tx, float tz, int index, int version, out int occluderIndex, out int occluderVersion)
+            => KeptHides(tx, tz, index, version, VehicleTier.Car, out occluderIndex, out occluderVersion);
+
+        /// <summary>JR-T-061s: as above for a target of size tier <paramref name="targetTier"/> (the tier rule).</summary>
+        public readonly bool KeptHides(float tx, float tz, int index, int version, int targetTier, out int occluderIndex, out int occluderVersion)
         {
             occluderIndex = 0; occluderVersion = 0;
             if (!m_Eye) return false;
+            int minTier = VehicleTier.MinHider(ViewerTier, VehicleTier.AsTarget(targetTier), AllBlock);
             for (int k = 0; k < m_Blockers.Count; k++)
             {
-                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv);
-                if (SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;
+                m_Blockers.Get(k, out VehicleBox b, out int bi, out int bv, out int bt);
+                if (bt < minTier || SameVehicle(index, version, bi, bv) || SameVehicle(m_SelfIndex, m_SelfVersion, bi, bv)) continue;
                 if (SightLine.SightBlocked(m_EyeX, m_EyeZ, tx, tz, b.X, b.Z, b.Fx, b.Fz, b.MinX, b.MaxX, b.MinZ, b.MaxZ))
                 {
                     occluderIndex = bi; occluderVersion = bv;
@@ -310,21 +438,22 @@ namespace JunctionRules.Core
     /// JR-T-045 (ruling 4): the vehicles around the eye that block sight lines, wherever they drive (the job: a walk of the
     /// game's moving-object search tree along the line; tests: a list). A vehicle named <paramref name="selfIndex"/> /
     /// <paramref name="selfVersion"/> (the eye's own, by controller) or <paramref name="targetIndex"/> / <paramref name="targetVersion"/>
-    /// (the target's own elements) never blocks; <paramref name="allBlock"/> = setting A3 (else SizeClass Large only).
+    /// (the target's own elements) never blocks. JR-T-061s: only a vehicle part of size tier <paramref name="minTier"/> or above
+    /// blocks (<see cref="VehicleTier.MinHider"/>: A3, the viewer's and the target's tiers; always at least 1).
     /// <paramref name="cut"/> (JR-T-049, review F1): the walk ran out of its budget before it was complete and found no
     /// blocker (the line is not known to be clear; the module decides which side that errs to).
     /// Burst: used only as a generic struct constraint.
     /// </summary>
     public interface IMovingSight
     {
-        bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+        bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, int minTier,
             out int occluderIndex, out int occluderVersion, out bool cut);
     }
 
     /// <summary>No vehicles beyond the kept footprints (offline scans, the box without the job's tree).</summary>
     public struct NoMovingSight : IMovingSight
     {
-        public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+        public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, int minTier,
             out int occluderIndex, out int occluderVersion, out bool cut)
         {
             occluderIndex = 0; occluderVersion = 0; cut = false;
@@ -364,6 +493,11 @@ namespace JunctionRules.Core
         public static bool Reads<TB, TM>(ref SightView view, ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, float frontGap)
             where TB : struct, ISightTest where TM : struct, IMovingSight
             => Near(frontGap) || view.Sees(ref buildings, ref moving, target, index, version);
+
+        /// <summary>JR-T-061s: as above for a target of size tier <paramref name="targetTier"/> (its whole vehicle's).</summary>
+        public static bool Reads<TB, TM>(ref SightView view, ref TB buildings, ref TM moving, in VehicleBox target, int index, int version, int targetTier, float frontGap)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+            => Near(frontGap) || view.Sees(ref buildings, ref moving, target, index, version, targetTier);
 
         /// <summary>
         /// JR-T-049 (F4): S2-10, a car on the conflicting lane at curve offset <paramref name="x"/> (its LaneObject reference
