@@ -322,12 +322,12 @@ namespace JunctionRules.Tests
         private static void AccessRouteRepoTests()
         {
             string root = RepoRoot();
-            string sys = File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs"));
+            string sys = T59Flat(File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs")));
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessCorridor.cs"));
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers), out AccessClear.Event ev, out bool entered, cj.Family);") && sys.Contains("j.Family = cor.Family != 0 ? cor.Family : j.Key;")
                 && sys.Contains("if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);"),
                 "one hold episode per building across its mouth and route corridors (family = the building)");
-            Check(sys.Contains("if (bldM == Entity.Null) bldM = AccessBuilding(access);") && sys.Contains("if (building == Entity.Null && accessLane != Entity.Null) building = AccessBuilding(accessLane);")
+            Check(sys.Contains("if (bldM == Entity.Null) bldM = s.Building;") && sys.Contains("s.Building = AccessBuilding(access);") && sys.Contains("if (building == Entity.Null && accessLane != Entity.Null) building = AccessBuilding(accessLane);")
                 && sys.Contains("PathNode far = !al.m_StartNode.OwnerEquals(roadNode) ? al.m_StartNode : al.m_EndNode;")
                 && sys.Contains("if (far.OwnerEquals(new PathNode(edges[k].m_Edge, (ushort)0))) return OwnerBuilding(edges[k].m_Edge);"),
                 "JR-T-058n (merge review F1): mouth and route corridors take the access lane's own building (its building-end PathNode owner: the building sub-net edge at a node connected to the road edge) when no building lane is read");
@@ -338,7 +338,7 @@ namespace JunctionRules.Tests
             Check(kb.Contains("cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);") && kb.Contains("cor.Family = AccessCorridor.BuildingFamily(building.Index, building.Version);")
                 && kb.Contains("cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);") && kb.Contains("if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }")
                 && !sys.Contains("RouteKey(car.Index"), "JR-T-058b (review F1): route corridors keyed by the building, else the access lane, never the car");
-            int iB = sys.IndexOf("private Corridor BuildRoute(Entity car)");
+            int iB = sys.IndexOf("Corridor BuildRoute(Entity car)");
             string b = iB > 0 ? sys.Substring(iB, Math.Min(6000, sys.Length - iB)) : "";
             Check(b.Contains("AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane, ref building), started, ended)") && b.Contains("AccessCorridor.RouteEnd((uint)nl.m_Flags)")
                 && b.Contains("BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref cor.Pts, ref sampled)") && b.Contains("lead = AccessCorridor.RearLead(back, front);"),
@@ -349,7 +349,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (cor.Route != 0 && !RouteClosed(ref cor, ref r, enters, insideNow, e, f, entryD, wayD)) continue;")
                 && sys.Contains("AccessCorridor.RouteCloses(cor.Lead, along, cor.Speed, cor.Braking, AccessCorridor.ClearSeconds, cor.ForWalkers != 0, cor.Length, out _, out _)"),
                 "route corridors close per walker: their crossing point along the car's route (coming / waiting / standing for walkers)");
-            Check(sys.Contains("else if (m_RouteBuilds < AccessCorridor.MaxRouteBuildsPerFrame) { m_RouteBuilds++; cor = BuildRoute(access); }")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_CarLaneData.HasComponent(key), ref m_RouteBuilds);") && sys.Contains("if (kind == CorridorPlan.RouteCapped) Add(AccessClearCounts.RouteCapHits, 1);")
                 && sys.Contains("Add(AccessClearCounts.RouteCapHits, 1); }") && sys.Contains("m_Cap = AccessCorridor.MaxRouteCars"),
                 "bounded: route builds per frame and cars per search capped, cap hits counted");
             Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM))"),
@@ -361,7 +361,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (cj.Zone == (byte)AccessCorridor.Zone.Lot) Add(AccessClearCounts.CorridorHoldsLot, 1);") && sys.Contains("Add(AccessClearCounts.CorridorEnteredPedStreet, 1);"),
                 "counters split by zone");
             // JR-T-051 literal (main 26 Nov): the waiter move is untouched (only waiters whose spot is on an access are moved)
-            Check(sys.Contains("private bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)") && !b.Contains("FinalSpot("), "route corridors never move waiters (JR-T-051 unchanged)");
+            Check(sys.Contains("bool FinalSpot(Entity person, Entity lane, out bool stopWaiter, out float stopAt)") && !b.Contains("FinalSpot("), "route corridors never move waiters (JR-T-051 unchanged)");
             Check(!core.Contains("using Unity") && !core.Contains("unsafe"), "Core route: pure C#");
             Check(sys.Contains("public FixedList128Bytes<Entity> Lanes;") && sys.Contains("public FixedList128Bytes<Entity> Accs;"), "fixed-size lists (Burst-safe, no allocation)");
             Check(sys.Contains("public FixedList512Bytes<Entity> Cars;") && sys.Contains("FixedList512Bytes<Entity> accs") && sys.Contains("CopyNear(in na, ref accs);")
@@ -606,6 +606,8 @@ namespace JunctionRules.Tests
             public float BuildingHoldMax;
             public int HeldAgainAtB, HeldAtBAfterA;
             public double Steps, Built, RouteBuilt, RoutePts, Judged, Searches;
+            /// <summary>JR-T-059 (ModeSerialLazy / ModePhased only): keys built (mouth / route / route capped), as the system counts them.</summary>
+            public double KeysBuilt, MouthBuilds, RouteBuilds, RouteCapped;
 
             public void Add(RouteResult o)
             {
@@ -616,12 +618,32 @@ namespace JunctionRules.Tests
                 HoldMax = Math.Max(HoldMax, o.HoldMax); EpisodeHoldMax = Math.Max(EpisodeHoldMax, o.EpisodeHoldMax); HeldOverBound += o.HeldOverBound;
                 BuildingHoldMax = Math.Max(BuildingHoldMax, o.BuildingHoldMax); HeldAgainAtB += o.HeldAgainAtB; HeldAtBAfterA += o.HeldAtBAfterA;
                 Steps += o.Steps; Built += o.Built; RouteBuilt += o.RouteBuilt; RoutePts += o.RoutePts; Judged += o.Judged; Searches += o.Searches;
+                KeysBuilt += o.KeysBuilt; MouthBuilds += o.MouthBuilds; RouteBuilds += o.RouteBuilds; RouteCapped += o.RouteCapped;
             }
 
             public int EnteredAll => Entered[0] + Entered[1] + Entered[2];
         }
 
         private const float RDt = 16f / 60f;
+
+        /// <summary>JR-T-059: RouteRun corridor modes: eager (the 2-D model, every corridor built up front), serial lazy (1.6.8: built
+        /// the first time a walker needs it, in walker order) and phased (1.6.9: collect, parallel build, parallel judge, serial apply).</summary>
+        internal const int ModeEager = 0, ModeSerialLazy = 1, ModePhased = 2;
+        /// <summary>JR-T-059: route keys = this + the car id (mouth keys = the access index).</summary>
+        private const long RouteKeyBase = 1000000;
+        /// <summary>JR-T-059: a walker needs a mouth when it stands within this box of the access point (a superset of the judge's box
+        /// test: corridor points within Reach of the access, widened by at most a few metres, + LookAhead + 0.5).</summary>
+        private const float MouthNeedReach = AccessCorridor.Reach + AccessCorridor.LookAhead + 0.5f + 8f;
+
+        /// <summary>JR-T-059: one walker's judgement (RouteRun's JudgeWalker).</summary>
+        private sealed class RJudge
+        {
+            public AccessCorridor.Verdict Best;
+            public float Limit;
+            public uint Key, Fam;
+            public byte Zone;
+            public bool Any, RouteSeen;
+        }
 
         /// <summary>
         /// JR-T-058b (review F1): the hold-time bound per walker: one hold episode per walker and building holds at most
@@ -678,7 +700,7 @@ namespace JunctionRules.Tests
         /// "Entered occupied" is measured the same way under both: a walker stepping into a car's route corridor (rear .. spot /
         /// road) while that car closes it for them (Core RouteCloses), split by the scene's zone at their position.
         /// </summary>
-        internal static RouteResult RouteRun(RouteScene sc, int seed, int ver, float seconds = 600f)
+        internal static RouteResult RouteRun(RouteScene sc, int seed, int ver, float seconds = 600f, int mode = ModeEager, int routeCap = AccessCorridor.MaxRouteBuildsPerFrame, List<string> trace = null)
         {
             bool lot = ver != V166;
             var rng = new Random(seed);
@@ -797,6 +819,51 @@ namespace JunctionRules.Tests
                 return AccessCorridor.RouteCloses(m.Lead, along, v, c.Braking, AccessCorridor.ClearSeconds, c.Blocker != null, c.Len, out _, out _);
             }
 
+            // one walker against its candidate corridors (the policy's judgement; reads the walker and the corridors only: JR-T-059
+            // runs it before any walker moves, in parallel)
+            RJudge JudgeWalker(RWalker w, IEnumerable<MCor> cands)
+            {
+                var p0 = w.Path.At(w.S);
+                bool near = w.Path.KindAt(w.S) != 0;
+                var route = new List<(float, float)> { p0 };
+                float remain = w.Path.Len - w.S;
+                for (float d = AccessCorridor.RouteStep; d <= Math.Min(AccessCorridor.LookAhead, remain) + 1e-3f; d += AccessCorridor.RouteStep) route.Add(w.Path.At(w.S + d));
+                var r = TPts.Of(route);
+                AccessCorridor.Verdict best = AccessCorridor.Verdict.None;
+                float bestD = float.MaxValue, limit = 0f;
+                uint key = 0, fam = 0;
+                bool any = false, routeSeen = false;
+                byte zone = 0;
+                foreach (var m in cands)
+                {
+                    if (!m.Near(p0.x, p0.z, AccessCorridor.LookAhead + 0.5f)) continue;
+                    // route corridors are found by the proximity search from near lanes only (building paths, ped-street surface)
+                    if (m.Route && !near) continue;
+                    if (m.Route) routeSeen = true;
+                    any = true;
+                    bool enters = AccessCorridor.Entry(ref m.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _);
+                    // the car's own stop span on the walker's way
+                    bool inWayNow = InStopOn(m, p0.x, p0.z);
+                    float wayD = float.PositiveInfinity;
+                    if (!inWayNow)
+                        for (int i = 1; i < r.Count; i++) if (InStopOn(m, r.X(i), r.Z(i))) { wayD = Math.Max(0f, (i - 0.5f) * AccessCorridor.RouteStep); break; }
+                    if (!enters && !(wayD < float.PositiveInfinity)) continue;
+                    if (m.Route)
+                    {
+                        float qx = p0.x, qz = p0.z;
+                        if (!insideNow && enters && e > 0) { qx = r.X(e - 1) + (r.X(e) - r.X(e - 1)) * f; qz = r.Z(e - 1) + (r.Z(e) - r.Z(e - 1)) * f; }
+                        if (!RouteClosesFor(m, qx, qz)) continue;
+                    }
+                    var v = AccessCorridor.JudgeWay(true, enters, insideNow, inCore, coreD, entryD, m.Car.Blocker == w || inWayNow, wayD, out bool atWay);
+                    float lim = v == AccessCorridor.Verdict.HoldHere ? 0f : atWay ? Math.Max(0f, wayD - AccessCorridor.BackOff) : entryD;
+                    var before = best; float bd = bestD;
+                    bool stop = AccessCorridor.Merge(ref best, ref bestD, v, v == AccessCorridor.Verdict.Hold ? (atWay ? wayD : entryD) : 0f);
+                    if (best != before || bestD != bd) { key = m.Key; fam = m.Family; limit = lim; zone = m.Zone; }
+                    if (stop) break;
+                }
+                return new RJudge { Best = best, Limit = limit, Key = key, Fam = fam, Zone = zone, Any = any, RouteSeen = routeSeen };
+            }
+
             // the mouth corridor of one access (1.6.6 / JR-T-053, MouthSamples in 1.6.7)
             MCor MouthCor(int ai)
             {
@@ -895,60 +962,104 @@ namespace JunctionRules.Tests
                 // JR-T-058b: the measurement's route corridors do not depend on the version's keys (every car's route geometry)
                 foreach (var c in cars) if (!c.Done) { var m = RouteCor(c, false); if (m != null) routeCors.Add(m); }
                 cors.Clear();
-                for (int ai = 0; ai < sc.Accesses.Count; ai++) { var m = MouthCor(ai); if (m != null) { cors.Add(m); res.Built++; } }
-                if (lot)
-                    foreach (var c in cars)
-                    {
-                        if (c.Done) continue;
-                        var m = RouteCor(c, true);
-                        if (m != null) { cors.Add(m); res.Built++; res.RouteBuilt++; res.RoutePts += m.Pts.Count; }
-                    }
+                if (mode == ModeEager)
+                {
+                    for (int ai = 0; ai < sc.Accesses.Count; ai++) { var m = MouthCor(ai); if (m != null) { cors.Add(m); res.Built++; } }
+                    if (lot)
+                        foreach (var c in cars)
+                        {
+                            if (c.Done) continue;
+                            var m = RouteCor(c, true);
+                            if (m != null) { cors.Add(m); res.Built++; res.RouteBuilt++; res.RoutePts += m.Pts.Count; }
+                        }
+                }
                 res.Steps++;
                 var lanesSearched = new HashSet<int>();
 
+                // JR-T-059: the system's corridor work per update. ModeSerialLazy = 1.6.8 (each corridor built the first time a walker
+                // needs it, in walker order, route builds capped); ModePhased = 1.6.9 (collect every walker's keys and classify them in
+                // the same first-encounter order with Core CorridorPlan, build every key in parallel, judge every walker in parallel,
+                // then apply in walker order). ModeEager (default) is the 2-D model as before (every corridor built up front).
+                var built = new Dictionary<long, MCor>();
+                var plannedKeys = new List<long>();
+                var plannedKinds = new List<byte>();
+                int routeBuilds = 0;
+                MCor BuildKey(long k, byte kind) =>
+                    kind == CorridorPlan.Mouth ? MouthCor((int)k) : kind == CorridorPlan.Route ? RouteCor(KeyCar(k), true) : null;
+                RCar KeyCar(long k) { foreach (var c in cars) if (c.Id == (int)(k - RouteKeyBase)) return c; return null; }
+                void CountBuild(byte kind, MCor m)
+                {
+                    res.KeysBuilt++;
+                    if (kind == CorridorPlan.Mouth) res.MouthBuilds++;
+                    else if (kind == CorridorPlan.Route) res.RouteBuilds++;
+                    else res.RouteCapped++;
+                    if (m != null) { res.Built++; if (m.Route) { res.RouteBuilt++; res.RoutePts += m.Pts.Count; } }
+                }
+                // the keys a walker needs this update, in its order (the system: overlap accesses, then near accesses / route cars):
+                // every mouth whose corridor could meet the judge's box test (a superset), then every car when the walker is on a near lane
+                List<long> Needs(RWalker w)
+                {
+                    var p = w.Path.At(w.S);
+                    var ks = new List<long>();
+                    for (int ai = 0; ai < sc.Accesses.Count; ai++)
+                        if (Math.Abs(p.x - sc.Accesses[ai].X) <= MouthNeedReach && Math.Abs(p.z - sc.Accesses[ai].Z) <= MouthNeedReach) ks.Add(ai);
+                    if (lot && w.Path.KindAt(w.S) != 0)
+                        foreach (var c in cars) if (!c.Done) ks.Add(RouteKeyBase + c.Id);
+                    return ks;
+                }
+                RJudge[] judged = null;
+                var walkerIndex = new Dictionary<RWalker, int>();
+                if (mode == ModePhased)
+                {
+                    // 1. collect (serial, walker order): keys classified on first encounter (the route cap keeps 1.6.8's order)
+                    var live = walkers.Where(x => !x.Done).ToList();
+                    var needs = new List<long>[live.Count];
+                    for (int wi = 0; wi < live.Count; wi++)
+                    {
+                        walkerIndex[live[wi]] = wi;
+                        needs[wi] = Needs(live[wi]);
+                    }
+                    CorridorPlan.Plan(needs, k => k < RouteKeyBase, routeCap, plannedKeys, plannedKinds);
+                    // 2. build every key once (parallel; a corridor reads only the cars, never a walker)
+                    var cs = new MCor[plannedKeys.Count];
+                    Parallel.For(0, plannedKeys.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => cs[i] = BuildKey(plannedKeys[i], plannedKinds[i]));
+                    for (int i = 0; i < cs.Length; i++) { built[plannedKeys[i]] = cs[i]; CountBuild(plannedKinds[i], cs[i]); }
+                    // 3. judge every walker (parallel; a judgement reads the walker's own state and the corridors)
+                    judged = new RJudge[live.Count];
+                    Parallel.For(0, live.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, wi =>
+                        judged[wi] = JudgeWalker(live[wi], needs[wi].Select(k => built[k]).Where(m => m != null)));
+                }
+                IEnumerable<MCor> Lazy(RWalker w)
+                {
+                    var list = new List<MCor>();
+                    foreach (long k in Needs(w))
+                    {
+                        if (!built.TryGetValue(k, out MCor m))
+                        {
+                            byte kind = CorridorPlan.Classify(k < RouteKeyBase, ref routeBuilds, routeCap);
+                            m = BuildKey(k, kind);
+                            built[k] = m;
+                            CountBuild(kind, m);
+                        }
+                        if (m != null) list.Add(m);
+                    }
+                    return list;
+                }
+
                 // walkers: judge (policy), move (game clamp), measure
+                int ord = 0;
                 foreach (var w in walkers)
                 {
                     if (w.Done) continue;
                     var p0 = w.Path.At(w.S);
-                    bool near = w.Path.KindAt(w.S) != 0;
-                    var route = new List<(float, float)> { p0 };
                     float remain = w.Path.Len - w.S;
-                    for (float d = AccessCorridor.RouteStep; d <= Math.Min(AccessCorridor.LookAhead, remain) + 1e-3f; d += AccessCorridor.RouteStep) route.Add(w.Path.At(w.S + d));
-                    var r = TPts.Of(route);
-                    AccessCorridor.Verdict best = AccessCorridor.Verdict.None;
-                    float bestD = float.MaxValue, limit = 0f;
-                    uint key = 0, fam = 0;
-                    bool any = false;
-                    byte zone = 0;
-                    foreach (var m in cors)
-                    {
-                        if (!m.Near(p0.x, p0.z, AccessCorridor.LookAhead + 0.5f)) continue;
-                        // route corridors are found by the proximity search from near lanes only (building paths, ped-street surface)
-                        if (m.Route && !near) continue;
-                        if (m.Route) lanesSearched.Add(w.Lane);
-                        any = true;
-                        bool enters = AccessCorridor.Entry(ref m.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _);
-                        // the car's own stop span on the walker's way
-                        bool inWayNow = InStopOn(m, p0.x, p0.z);
-                        float wayD = float.PositiveInfinity;
-                        if (!inWayNow)
-                            for (int i = 1; i < r.Count; i++) if (InStopOn(m, r.X(i), r.Z(i))) { wayD = Math.Max(0f, (i - 0.5f) * AccessCorridor.RouteStep); break; }
-                        if (!enters && !(wayD < float.PositiveInfinity)) continue;
-                        if (m.Route)
-                        {
-                            float qx = p0.x, qz = p0.z;
-                            if (!insideNow && enters && e > 0) { qx = r.X(e - 1) + (r.X(e) - r.X(e - 1)) * f; qz = r.Z(e - 1) + (r.Z(e) - r.Z(e - 1)) * f; }
-                            if (!RouteClosesFor(m, qx, qz)) continue;
-                        }
-                        var v = AccessCorridor.JudgeWay(true, enters, insideNow, inCore, coreD, entryD, m.Car.Blocker == w || inWayNow, wayD, out bool atWay);
-                        float lim = v == AccessCorridor.Verdict.HoldHere ? 0f : atWay ? Math.Max(0f, wayD - AccessCorridor.BackOff) : entryD;
-                        var before = best; float bd = bestD;
-                        bool stop = AccessCorridor.Merge(ref best, ref bestD, v, v == AccessCorridor.Verdict.Hold ? (atWay ? wayD : entryD) : 0f);
-                        if (best != before || bestD != bd) { key = m.Key; fam = m.Family; limit = lim; zone = m.Zone; }
-                        if (stop) break;
-                    }
-                    if (any) res.Judged++;
+                    RJudge jw = mode == ModePhased ? judged[walkerIndex[w]] : JudgeWalker(w, mode == ModeSerialLazy ? Lazy(w) : cors);
+                    if (jw.RouteSeen) lanesSearched.Add(w.Lane);
+                    AccessCorridor.Verdict best = jw.Best;
+                    float limit = jw.Limit;
+                    uint key = jw.Key, fam = jw.Fam;
+                    byte zone = jw.Zone;
+                    if (jw.Any) res.Judged++;
                     if (best == AccessCorridor.Verdict.None || best == AccessCorridor.Verdict.Inside) limit = float.MaxValue;
                     uint k0 = best == AccessCorridor.Verdict.None ? 0u : key;
                     AccessClear.Event ev;
@@ -958,6 +1069,7 @@ namespace JunctionRules.Tests
                     // JR-T-058p: the emulated older versions had no hard belt (AccessCorridor.Belt): never let it run for them
                     if (ver != VFixed) w.St.BeltLast = 0;
                     w.Has = true;
+                    trace?.Add($"{step}/{ord++}: {best} key {key} family {fam} limit {limit:R} hold {hold} {ev}");
                     // JR-T-058b (review F1): hold time per walker (all) and per hold episode (a new episode starts at HoldStart)
                     if (ev == AccessClear.Event.HoldStart) w.EpisodeHeld = 0f;
                     if (hold) { w.Held += RDt; w.EpisodeHeld += RDt; res.HoldMax = Math.Max(res.HoldMax, w.Held); res.EpisodeHoldMax = Math.Max(res.EpisodeHoldMax, w.EpisodeHeld); }

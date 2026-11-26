@@ -1315,7 +1315,7 @@ namespace JunctionRules.Tests
         private static void AccessClearRepoTests()
         {
             string root = RepoRoot();
-            string sys = File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs"));
+            string sys = T59Flat(File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs")));
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             string set = File.ReadAllText(Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
             string api = File.ReadAllText(Path.Combine(root, "JunctionRules", "Api", "JunctionRulesApi.cs"));
@@ -1381,7 +1381,8 @@ namespace JunctionRules.Tests
             Check(set.Contains("only when the version check passed at game start"), "F8: locale names the version gate");
             // JR-T-051b: every span widened by half its car lane width (one place, Core Widened), before any consumer reads it
             Check(sys.Contains("acc.Add(lo, hi, AccessHalfWidth(ov[j].m_Other));") && sys.Contains("acc.Spans = AccessClear.Widened(acc.Spans, acc.Half, len, 1f);")
-                && sys.Contains("math.max(0f, nl.m_Width) * 0.5f") && sys.IndexOf("m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) && curve.m_Length > 0.01f && ReadAccesses(ov, curve.m_Length, out Accesses acc)") > 0,
+                && sys.Contains("math.max(0f, nl.m_Width) * 0.5f") && sys.IndexOf("m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) && curve.m_Length > 0.01f && PaveAccesses(lane.m_Lane, ov, curve.m_Length, out Accesses acc)") > 0
+                && sys.Contains("bool any = ReadAccesses(ov, len, out acc);"),
                 "JR-T-051b: access spans widened by half the access car lane's own width (NetLaneData), read once per lane");
             // JR-T-051c: give-way on the game's span (Busy reads its car lanes), a car on the span counts only before the widened span,
             // the queue flip only on the car span; places / counters / room keep the widened span

@@ -883,7 +883,20 @@ namespace JunctionRules.Core
         public const int RouteCars = 36;
         /// <summary>JR-T-058: route cap hits (points cut before the route's end within RouteAhead, MaxRouteCars per search, MaxRouteBuildsPerFrame): those corridors open / shorter.</summary>
         public const int RouteCapHits = 37;
-        public const int Count = 38;
+        /// <summary>JR-T-059: mouth corridors whose static part (access curve, crossing span, road lane turning in, pedestrian street,
+        /// building) came from the cache (cost).</summary>
+        public const int StaticHits = 38;
+        /// <summary>JR-T-059: mouth corridor static parts read from the net (first use, or after a drop; cost).</summary>
+        public const int StaticMisses = 39;
+        /// <summary>JR-T-059: static cache drops (net change, load, sweep) and single entries refreshed because their access lane's curve changed.</summary>
+        public const int StaticInvalidations = 40;
+        /// <summary>JR-T-059: mouth corridors built this update from their dynamic part (the car search and its path; one per access lane and update).</summary>
+        public const int DynamicBuilds = 41;
+        /// <summary>JR-T-059: walking / pavement lanes whose access list (corridor) or access spans (B2) came from the cache (cost).</summary>
+        public const int LaneCacheHits = 42;
+        /// <summary>JR-T-059: walking / pavement lanes whose access list or spans were read from the overlap buffer (cost).</summary>
+        public const int LaneCacheMisses = 43;
+        public const int Count = 44;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -922,6 +935,8 @@ namespace JunctionRules.Core
                 + (d[CorridorCapHits] > 0 ? ", corridor car cap hits " + d[CorridorCapHits].ToString(ci) : "")
                 + ", route built " + d[RouteBuilt].ToString(ci) + " (points " + d[RoutePoints].ToString(ci) + ", cars " + d[RouteCars].ToString(ci)
                 + ", cap hits " + d[RouteCapHits].ToString(ci) + ")"
+                + ", static: hits " + d[StaticHits].ToString(ci) + ", misses " + d[StaticMisses].ToString(ci) + ", invalidations " + d[StaticInvalidations].ToString(ci)
+                + ", dynamic rebuilds " + d[DynamicBuilds].ToString(ci) + ", lane cache " + d[LaneCacheHits].ToString(ci) + "/" + d[LaneCacheMisses].ToString(ci)
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 

@@ -145,7 +145,7 @@ namespace JunctionRules.Tests
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             string pass = File.ReadAllText(Path.Combine(sys, "PeoplePassSystem.cs"));
             string g11 = File.ReadAllText(Path.Combine(sys, "UnmarkedCrossingSystem.cs"));
-            string b2 = File.ReadAllText(Path.Combine(sys, "AccessClearSystem.cs"));
+            string b2 = T59Flat(File.ReadAllText(Path.Combine(sys, "AccessClearSystem.cs")));
             string walkers = File.ReadAllText(Path.Combine(sys, "Walkers.cs"));
             string animals = File.ReadAllText(Path.Combine(sys, "AnimalWalkerSystems.cs"));
 

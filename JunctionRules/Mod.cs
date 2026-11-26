@@ -129,6 +129,16 @@ namespace JunctionRules
                 {
                     log.Error(e, "registering the access-clear system failed; people at building accesses behave as in 1.5.0");
                 }
+                // JR-T-059 (1.6.9, performance only): the net-change watcher lets B2 keep its static corridor caches across updates;
+                // not registered = the caches are read fresh every update (1.6.8)
+                try
+                {
+                    updateSystem.UpdateAt<AccessLaneWatchSystem>(SystemUpdatePhase.ModificationEnd);
+                }
+                catch (Exception e)
+                {
+                    log.Error(e, "registering the access lane watcher failed; the access-clear caches are rebuilt every update");
+                }
             }
             // JR-T-047 (B2) END
             // JR-T-052b BEGIN (owner 19 Nov 2026): pets and animals on pedestrian lanes are treated like people. The same three

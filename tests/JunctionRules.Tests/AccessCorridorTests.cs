@@ -506,15 +506,15 @@ namespace JunctionRules.Tests
         private static void AccessCorridorRepoTests()
         {
             string root = RepoRoot();
-            string sys = File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs"));
+            string sys = T59Flat(File.ReadAllText(Path.Combine(root, "JunctionRules", "Systems", "AccessClearSystem.cs")));
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "AccessCorridor.cs"));
             Check(!core.Contains("using Unity") && !core.Contains("unsafe") && !core.Contains("new "), "Core corridor: pure C#, no Unity, no unsafe, no allocation");
-            Check(sys.Contains("if (m_RuleOn && AccessCorridor.WalkingLane((int)ped.m_Flags))") && sys.IndexOf("cj = JudgeCorridor(") < sys.IndexOf("changed = Person("),
+            Check(sys.Contains("if (m_RuleOn && AccessCorridor.WalkingLane((int)ped.m_Flags))") && sys.IndexOf("if (m_PlanIndex.TryGetValue(entities[i], out int pi)) cj = m_Judged[pi];") > 0 && sys.IndexOf("if (m_PlanIndex.TryGetValue(entities[i], out int pi)) cj = m_Judged[pi];") < sys.IndexOf("changed = Person("),
                 "every walking lane is judged (pavement, the building's own paths, unmarked crossings), before B2");
             Check(sys.Contains("if (corridorDecides) return changed;") && sys.IndexOf("if (corridorDecides) return changed;") < sys.IndexOf("if (StandingVehicle(b))"),
                 "a closed corridor decides give-way (B2's span give-way, which held walkers inside the car's sweep, is skipped)");
-            Check(sys.Contains("m_Corridors.TryGetValue(access, out cor) && cor.Frame == m_Frame") && sys.Contains("Add(AccessClearCounts.CorridorsBuilt, 1);"),
-                "the corridor is built once per access lane and frame (cost bounded)");
+            Check(sys.Contains("if (m_KeyIndex.ContainsKey(key)) return;") && sys.Contains("Add(AccessClearCounts.CorridorsBuilt, 1);"),
+                "the corridor is built once per access lane and frame (cost bounded; JR-T-059: once per key in COLLECT's list)");
             Check(sys.Contains("SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z") && sys.Contains("nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y"),
                 "the corridor follows the car's own lanes (current lane + navigation lanes), not the pavement span");
             Check(sys.Contains("AccessCorridor.CarCloses(") && sys.Split("AccessCorridor.CarCloses(").Length - 1 == 3 && sys.Contains("WalkerBound("),
@@ -524,7 +524,7 @@ namespace JunctionRules.Tests
                 && sys.Contains("limit = forward ? math.min(limit, math.max(x, tp)) : math.max(limit, math.min(x, tp));"), "held at the edge as the game's clamp, never moved forward");
             Check(sys.Contains("Add(AccessClearCounts.CorridorEntered, 1);") && sys.Contains("Add(AccessClearCounts.CorridorClearWaits, 1);") && sys.Contains("Add(AccessClearCounts.CorridorHolds, 1);")
                 && sys.Contains("Add(AccessClearCounts.CorridorMaxWaitReleases, 1);") && sys.Contains("Add(AccessClearCounts.CorridorHeldUpdates, 1);"), "corridor counters");
-            Check(sys.Contains("m_CorrStates.Remove(ck[i])") && sys.Contains("m_Corridors.Remove(ak[i])") && sys.Contains("m_CorrStates.Clear();"), "corridor states swept and cleared with the rule off");
+            Check(sys.Contains("m_CorrStates.Remove(ck[i])") && !sys.Contains("m_Corridors") && sys.Contains("m_CorrStates.Clear();"), "corridor states swept and cleared with the rule off");
             // JR-T-053b review fixes
             Check(sys.Contains("AccessCorridor.JudgeWay(true, enters, insideNow, inCore, coreD, entryD, cor.CarBlocker == person || inWayNow, wayD, out bool atWay)") && sys.Contains("cor.CarBlocker = cb.m_Blocker;"),
                 "F1 / R1: core / margin verdict per corridor; the car's own blocker and every walker in its stop span are never held");
@@ -534,7 +534,7 @@ namespace JunctionRules.Tests
                 && sys.Contains("if (na.Searched != 0 && unchecked(m_Frame - na.Frame) < AccessCorridor.NearCacheFrames)") && sys.Contains("Add(AccessClearCounts.CorridorNearFound, 1);"),
                 "F2: building paths / side-connection lanes with no access overlap find accesses by proximity (reused 16 frames per lane, counted)");
             // JR-T-053c re-review fixes
-            int iStop = sys.IndexOf("private float CarStopSpan(");
+            int iStop = sys.IndexOf("float CarStopSpan(");
             string stop = iStop > 0 ? sys.Substring(iStop, Math.Min(2500, sys.Length - iStop)) : "";
             Check(stop.Contains("if (!cor.Lanes.Contains(other)) continue;") && stop.Contains("AccessCrossing.IsAccessLane((uint)ocl.m_Flags)")
                 && stop.Contains("AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);")
@@ -547,7 +547,7 @@ namespace JunctionRules.Tests
             int iNear = sys.IndexOf("private void NearAccessLanes(");
             string near = iNear > 0 ? sys.Substring(iNear, Math.Min(3000, sys.Length - iNear)) : "";
             Check(near.IndexOf("if (na.Gate == 1) { Add(AccessClearCounts.CorridorNearSkipped, 1); return; }") > 0
-                && near.IndexOf("if (na.Gate == 1)") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("private bool AccessNear(Entity walkLane, int pedFlags, bool pedStreet, Bounds2 box)")
+                && near.IndexOf("if (na.Gate == 1)") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("bool AccessNear(Entity walkLane, int pedFlags, bool pedStreet, Bounds2 box)")
                 && sys.Contains("edge = bd.m_RoadEdge;") && sys.Contains("if (!building && (pedFlags & AccessCorridor.PedestrianSideConnection) == 0 && !pedStreet) return true;"),
                 "L1: the pre-gate (an access lane of the lane's road within reach; unknown road = search as before) runs before the moving-object search");
             Check(sys.Contains("if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;"), "L1: a building whose road edge is its own sub-net road (owned) is always searched (its access lanes sit on the public edge / node)");
