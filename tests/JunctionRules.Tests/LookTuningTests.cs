@@ -154,19 +154,22 @@ namespace JunctionRules.Tests
             // JR-T-056 (1.6.6): + walking pace off (setting 0), the 1.6.5 one-update brake read, and 1.6.5 itself (both) per A3 choice
             // JR-T-057 (1.6.7): runs 0-6 with the proved-blocked memory; + the split "proved-blocked off (zebra F3 only)" per A3
             // choice (the sims have no credit-mode zebra room, so that split is the 1.6.6 rule here); 1.6.5 runs without it
-            foreach (int run in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
+            // JR-T-061s: runs 0-10 with the size-tier rule (s_SimTierRule); + run 11 = the 1.6.10 class flag, all vehicles block (memory on, as run 1)
+            foreach (int run in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 })
             {
-                int mode = run == 1 || run == 8 || run == 10 ? 1 : run == 2 ? 2 : 0;
+                int mode = run == 1 || run == 8 || run == 10 || run == 11 ? 1 : run == 2 ? 2 : 0;
                 string name = run == 0 ? "1.6.7, large only (default)" : run == 1 ? "1.6.7, all vehicles block" : run == 2 ? "1.6.7, no vehicle blocks (split only)"
                     : run == 3 ? "1.6.7 split: no brake lights read (moving above walking pace = carries on)" : run == 4 ? "1.6.7 split: 1.6.4 moving speed kept (under 5 m/s not braking = stands)"
                     : run == 5 ? "1.6.7 split: walking pace off (setting 0), two-update brake read" : run == 6 ? "1.6.7 split: one-update brake read (1.6.5), walking pace 5 km/h"
                     : run == 7 ? "1.6.5 (walking pace off + one-update read), large only" : run == 8 ? "1.6.5 (walking pace off + one-update read), all vehicles block"
-                    : run == 9 ? "1.6.7 split: proved-blocked off (zebra F3 only), large only" : "1.6.7 split: proved-blocked off (zebra F3 only), all vehicles block";
+                    : run == 9 ? "1.6.7 split: proved-blocked off (zebra F3 only), large only" : run == 10 ? "1.6.7 split: proved-blocked off (zebra F3 only), all vehicles block"
+                    : "1.6.10 class flag (JR-T-061s before), all vehicles block";
+                s_SimTierRule = run != 11;
                 s_SimBlockers = mode;
                 s_SimStopSplit = run == 3 ? 1 : run == 4 ? 2 : 0;
                 s_SimWalk = run == 5 || run == 7 || run == 8 ? 0f : StopPoint.DefaultWalkingPace;
                 s_SimOneUpdate = run == 6 || run == 7 || run == 8;
-                s_SimProved = run <= 6;
+                s_SimProved = run <= 6 || run == 11;   // JR-T-061s: run 11 compares with 1.6.10 run 1 (memory on)
                 s_SimProvedHeld = 0;
                 try
                 {
@@ -196,10 +199,16 @@ namespace JunctionRules.Tests
                     // and never below look-past off (the stricter reading 'held until it leaves the box' measured 30473: rejected)
                     if (run == 0) Check(through >= 31900, $"JR-T-057 numbers, {name}: throughput stays above look-past off ({through} >= 31900; 1.6.6: 32503; off: 31393)");
                     // the split without the memory is 1.6.6 exactly (the sims have no credit-mode zebra room)
+                    // JR-T-061s: Large only is unchanged by the tier rule (tier 3 = the sims' large class): = 1.6.9 exactly
+                    if (run == 0) Check(viol == 9965 && nose == 730 && resid == 3872 && pauses == 9226 && need == 821 && through == 32210 && vs.SetViolOn == 9392 && fb.Held == 1,
+                        $"JR-T-061s numbers, {name}: = 1.6.9 ({viol} / {nose} / {resid} / {pauses} / {need} / {through} / {vs.SetViolOn} / {fb.Held})");
+                    // the 1.6.10 class flag reproduces 1.6.10 run 1 (all vehicles, memory on) exactly
+                    if (run == 11) Check(viol == 71171 && nose == 5750 && pauses == 7610 && through == 32305 && vs.SetViolOn == 73313,
+                        $"JR-T-061s numbers, {name}: = 1.6.10 all vehicles ({viol} / {nose} / {pauses} / {through} / {vs.SetViolOn})");
                     if (run == 9) Check(viol == 44544 && nose == 5293 && pauses == 5441 && through == 32503 && vs.SetNoseOn == 5364 && s_SimProvedHeld == 0,
                         $"JR-T-057 numbers, {name}: = 1.6.6 ({viol} / {nose} / {pauses} / {through} / {vs.SetNoseOn})");
                 }
-                finally { s_SimBlockers = 0; s_SimStopSplit = 0; s_SimWalk = StopPoint.DefaultWalkingPace; s_SimOneUpdate = false; s_SimProved = true; s_SimProvedHeld = 0; }
+                finally { s_SimBlockers = 0; s_SimStopSplit = 0; s_SimWalk = StopPoint.DefaultWalkingPace; s_SimOneUpdate = false; s_SimProved = true; s_SimProvedHeld = 0; s_SimTierRule = true; }
             }
         }
     }

@@ -53,6 +53,9 @@ namespace JunctionRules.Stage2
         private unsafe ComponentLookup<ObjectGeometryData>* m_SightGeometries;
         private unsafe ComponentLookup<CarData>* m_SightCars;
         private unsafe ComponentLookup<Controller>* m_SightControllers;
+        /// <summary>JR-T-061s: the instance bicycle flag (Game.Vehicles.Bicycle, the navigation code's isBicycle) and each vehicle's parts (LayoutElement); null = not known.</summary>
+        private unsafe ComponentLookup<Bicycle>* m_SightBicycles;
+        private unsafe BufferLookup<LayoutElement>* m_SightLayouts;
         /// <summary>JR-T-055: the vehicles' frame rings (Game.Objects.TransformFrame: velocity + brake lights per update), read-only; null = not known.</summary>
         private unsafe BufferLookup<TransformFrame>* m_SightFrames;
         /// <summary>
@@ -70,8 +73,10 @@ namespace JunctionRules.Stage2
         public unsafe void SetSight(ref NativeQuadTree<Entity, QuadTreeBoundsXZ> staticTree, ref NativeQuadTree<Entity, QuadTreeBoundsXZ> movingTree,
             ref ComponentLookup<Transform> transforms, ref ComponentLookup<Game.Buildings.Building> buildings, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, ref ComponentLookup<Controller> controllers,
-            ref BufferLookup<TransformFrame> frames)
+            ref BufferLookup<TransformFrame> frames, ref ComponentLookup<Bicycle> bicycles, ref BufferLookup<LayoutElement> layouts)
         {
+            m_SightBicycles = (ComponentLookup<Bicycle>*)UnsafeUtility.AddressOf(ref bicycles);   // JR-T-061s: size tiers
+            m_SightLayouts = (BufferLookup<LayoutElement>*)UnsafeUtility.AddressOf(ref layouts);
             m_SightFrames = (BufferLookup<TransformFrame>*)UnsafeUtility.AddressOf(ref frames);   // JR-T-055: brake lights
             m_SightTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref staticTree);
             m_SightMovingTree = (NativeQuadTree<Entity, QuadTreeBoundsXZ>*)UnsafeUtility.AddressOf(ref movingTree);
@@ -94,6 +99,8 @@ namespace JunctionRules.Stage2
             public ComponentLookup<Transform>* Transforms;
             public BuildingSight Buildings;
             public MovingSight Moving;
+            /// <summary>JR-T-061s: each vehicle's parts (a target's tier is its whole vehicle's).</summary>
+            public BufferLookup<LayoutElement>* Layouts;
         }
 
         /// <summary>JR-T-022d: buildings on the sight line (the static search tree).</summary>
@@ -174,6 +181,8 @@ namespace JunctionRules.Stage2
             public ComponentLookup<ObjectGeometryData>* Geometries;
             public ComponentLookup<CarData>* Cars;
             public ComponentLookup<Controller>* Controllers;
+            /// <summary>JR-T-061s: the bicycle flag (null = not known: the width rule alone).</summary>
+            public ComponentLookup<Bicycle>* Bicycles;
             /// <summary>The car-update's counters (pointers to the JR struct's fields): class items tested, items visited, cut lines.</summary>
             public int* Items, Visits, BudgetHits;
 
@@ -183,7 +192,7 @@ namespace JunctionRules.Stage2
             /// <summary>JR-T-049: the car-update's budget is spent (class items or the visit ceiling).</summary>
             public bool Spent => *Items >= MovingItemBudget || *Visits >= MovingVisitCeiling;
 
-            public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, bool allBlock,
+            public bool LineHit(float ax, float az, float bx, float bz, int selfIndex, int selfVersion, int targetIndex, int targetVersion, int minTier,
                 out int occluderIndex, out int occluderVersion, out bool cut)
             {
                 occluderIndex = 0; occluderVersion = 0; cut = false;
@@ -193,8 +202,8 @@ namespace JunctionRules.Stage2
                 var it = new MovingOnLine
                 {
                     A = a, B = b, Box = new Bounds2(math.min(a, b), math.max(a, b)),
-                    SelfIndex = selfIndex, SelfVersion = selfVersion, TargetIndex = targetIndex, TargetVersion = targetVersion, AllBlock = allBlock,
-                    Transforms = Transforms, PrefabRefs = PrefabRefs, Geometries = Geometries, Cars = Cars, Controllers = Controllers, Items = Items, Visits = Visits,
+                    SelfIndex = selfIndex, SelfVersion = selfVersion, TargetIndex = targetIndex, TargetVersion = targetVersion, MinTier = minTier,
+                    Transforms = Transforms, PrefabRefs = PrefabRefs, Geometries = Geometries, Cars = Cars, Controllers = Controllers, Bicycles = Bicycles, Items = Items, Visits = Visits,
                 };
                 Tree->Iterate(ref it);
                 // JR-T-049 (review F1): the walk stopped by the budget without a hit = not known to be clear (the module decides the side)
@@ -209,13 +218,16 @@ namespace JunctionRules.Stage2
         {
             public float2 A, B;
             public Bounds2 Box;
-            public bool Hit, AllBlock;
+            public bool Hit;
+            /// <summary>JR-T-061s: the least size tier that hides this target from this viewer (Core VehicleTier.MinHider).</summary>
+            public int MinTier;
             public int SelfIndex, SelfVersion, TargetIndex, TargetVersion, OccIndex, OccVersion;
             public ComponentLookup<Transform>* Transforms;
             public ComponentLookup<PrefabRef>* PrefabRefs;
             public ComponentLookup<ObjectGeometryData>* Geometries;
             public ComponentLookup<CarData>* Cars;
             public ComponentLookup<Controller>* Controllers;
+            public ComponentLookup<Bicycle>* Bicycles;
             public int* Items, Visits;
 
             private bool Spent => *Items >= MovingItemBudget || *Visits >= MovingVisitCeiling;
@@ -227,11 +239,13 @@ namespace JunctionRules.Stage2
                 if (Hit || Spent || !SightOnLine(bounds, A, B, Box)) return;
                 (*Visits)++;
                 if (!PrefabRefs->TryGetComponent(item, out PrefabRef pr) || !Cars->TryGetComponent(pr.m_Prefab, out CarData cd)) return;   // people, trams, trains: no shadow
-                if (!AllBlock && !RoomScan.BlocksView((int)cd.m_SizeClass)) return;
-                (*Items)++;   // JR-T-049 (review F1): only a vehicle of the blocking class counts against the budget
+                if (!Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
+                // JR-T-061s: this part's own size tier (tier 0 never hides; the rule's least tier for this viewer and target)
+                if (PartTier(cd, g, Bicycles != null && Bicycles->HasComponent(item)) < MinTier) return;
+                (*Items)++;   // JR-T-049 (review F1): only a vehicle of a hiding tier counts against the budget
                 Entity who = Controllers->TryGetComponent(item, out Controller c) && c.m_Controller != Entity.Null ? c.m_Controller : item;
                 if (SightView.SameVehicle(who.Index, who.Version, SelfIndex, SelfVersion) || SightView.SameVehicle(who.Index, who.Version, TargetIndex, TargetVersion)) return;
-                if (!Transforms->TryGetComponent(item, out Transform tr) || !Geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return;
+                if (!Transforms->TryGetComponent(item, out Transform tr)) return;
                 float3 f = math.forward(tr.m_Rotation);
                 if (SightLine.SightBlocked(A.x, A.y, B.x, B.y, tr.m_Position.x, tr.m_Position.z, f.x, f.z,
                     g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z))
@@ -262,6 +276,8 @@ namespace JunctionRules.Stage2
             world.Moving.Geometries = m_SightGeometries;
             world.Moving.Cars = m_SightCars;
             world.Moving.Controllers = m_SightControllers;
+            world.Moving.Bicycles = m_SightBicycles;
+            world.Layouts = m_SightLayouts;
             world.Moving.Items = (int*)UnsafeUtility.AddressOf(ref m_SightItems);
             world.Moving.Visits = (int*)UnsafeUtility.AddressOf(ref m_SightVisits);
             world.Moving.BudgetHits = (int*)UnsafeUtility.AddressOf(ref m_SightBudgetHits);
@@ -292,6 +308,83 @@ namespace JunctionRules.Stage2
             return VehicleBox.At(tr.m_Position.x, tr.m_Position.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
         }
 
+        // ---- JR-T-061s: size tiers (Core VehicleTier), from the game's data: component reads only, no prefab scans ----
+        /// <summary>
+        /// JR-T-061s: one part's size tier from its prefab's CarData (SizeClass), ObjectGeometryData m_Size (the game's own size:
+        /// x = width, y = height above the ground, ObjectUtils.GetSize; the same numbers the tier table was read from) and the
+        /// bicycle flag (Core VehicleTier.Of).
+        /// </summary>
+        private static byte PartTier(in CarData cd, in ObjectGeometryData g, bool bicycle)
+            => VehicleTier.Of((int)cd.m_SizeClass, bicycle, g.m_Size.x, g.m_Size.y);
+
+        /// <summary>JR-T-061s: one part's size tier (<see cref="PartTier"/>); no CarData / geometry / sight lookups = Core VehicleTier.None.</summary>
+        private unsafe byte PartTierOf(Entity e)
+        {
+            if (!m_SightLookups) return VehicleTier.None;
+            return PartTierOf(e, m_SightPrefabRefs, m_SightCars, m_SightGeometries, m_SightBicycles);
+        }
+
+        private static unsafe byte PartTierOf(Entity e, ComponentLookup<PrefabRef>* prefabRefs, ComponentLookup<CarData>* cars,
+            ComponentLookup<ObjectGeometryData>* geometries, ComponentLookup<Bicycle>* bicycles)
+        {
+            if (prefabRefs == null || cars == null || geometries == null || !prefabRefs->TryGetComponent(e, out PrefabRef pr)
+                || !cars->TryGetComponent(pr.m_Prefab, out CarData cd) || !geometries->TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return VehicleTier.None;
+            return PartTier(cd, g, bicycles != null && bicycles->HasComponent(e));
+        }
+
+        /// <summary>
+        /// JR-T-061s (addendum 4): a vehicle's size tier as a TARGET: the highest tier of its parts (the controller's LayoutElement
+        /// buffer: tractor and trailers; a car towing a caravan is judged as a tier 2 vehicle). Bounded by the layout (at most 8 parts read).
+        /// </summary>
+        private unsafe byte VehicleTierOf(Entity controller)
+        {
+            if (!m_SightLookups) return VehicleTier.None;
+            return VehicleTierOf(controller, m_SightPrefabRefs, m_SightCars, m_SightGeometries, m_SightBicycles, m_SightLayouts);
+        }
+
+        private static unsafe byte VehicleTierOf(Entity controller, ComponentLookup<PrefabRef>* prefabRefs, ComponentLookup<CarData>* cars,
+            ComponentLookup<ObjectGeometryData>* geometries, ComponentLookup<Bicycle>* bicycles, BufferLookup<LayoutElement>* layouts)
+        {
+            byte t = PartTierOf(controller, prefabRefs, cars, geometries, bicycles);
+            if (layouts == null || !layouts->TryGetBuffer(controller, out DynamicBuffer<LayoutElement> layout)) return t;
+            int n = layout.Length < 8 ? layout.Length : 8;
+            for (int k = 0; k < n; k++)
+            {
+                Entity part = layout[k].m_Vehicle;
+                if (part != controller) t = VehicleTier.Max(t, PartTierOf(part, prefabRefs, cars, geometries, bicycles));
+            }
+            return t;
+        }
+
+        /// <summary>
+        /// JR-T-061s: the tiers a scan passes for one lane object <paramref name="e"/> of the vehicle <paramref name="who"/> (its
+        /// controller): its own part's (what it hides) and its whole vehicle's (what may hide it; Core VehicleTier.Pack).
+        /// Without the sight sources: the part's tier from the scan's own prefab reads (width rule only), for both.
+        /// </summary>
+        private static unsafe int SightTiers(Entity e, Entity who, Entity prefab, in ObjectGeometryData g, ref ComponentLookup<CarData> prefabCars, SightWorld* sight)
+        {
+            ComponentLookup<Bicycle>* bicycles = sight != null ? sight->Moving.Bicycles : null;
+            byte part = prefabCars.TryGetComponent(prefab, out CarData cd) ? PartTier(cd, g, bicycles != null && bicycles->HasComponent(e)) : VehicleTier.None;
+            byte whole = part;
+            if (sight != null)
+                whole = VehicleTier.Max(VehicleTierOf(who, sight->Moving.PrefabRefs, sight->Moving.Cars, sight->Moving.Geometries, bicycles, sight->Layouts), part);
+            return VehicleTier.Pack(part, whole);
+        }
+
+        /// <summary>JR-T-061s: the instance carries the game's Bicycle flag (false = not known).</summary>
+        private unsafe bool BicycleFlag(Entity e) => m_SightLookups && m_SightBicycles != null && m_SightBicycles->HasComponent(e);
+
+        /// <summary>
+        /// JR-T-061s: the deciding vehicle's size tier for its view (its own part: a car towing a caravan keeps a car's eye),
+        /// from the scan's prefab reads (box) or the sight lookups. Unknown = a car (Core SightView.SetViewerTier).
+        /// </summary>
+        private byte ViewerTier(Entity self, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars)
+        {
+            if (!prefabRefs.TryGetComponent(self, out PrefabRef pr) || !prefabCars.TryGetComponent(pr.m_Prefab, out CarData cd)
+                || !geometries.TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) return VehicleTier.None;
+            return PartTier(cd, g, BicycleFlag(self));
+        }
+
         // ---- JR-T-045: give-way reads (rulings 2 / 3): a conflicting car is read only when the deciding driver sees it ----
         /// <summary>JR-T-045: the give-way view of this car-update (made on the first question; one eye for every give-way).</summary>
         private SightView m_GwSight;
@@ -304,7 +397,7 @@ namespace JunctionRules.Stage2
 
         /// <summary>
         /// JR-T-045 (rulings 2 / 3, ruling item 8): does the deciding car <paramref name="self"/> SEE the give-way target (the lane
-        /// object <paramref name="element"/>, named by its controller <paramref name="target"/>)? Asked only for a target that
+        /// object <paramref name="element"/>, named by its controller <paramref name="target"/>, or by the lane object itself: resolved to its controller here)? Asked only for a target that
         /// counts because of where it is PROJECTED to be (never for one physically at / in the conflict). True = read it (stock).
         /// The module is signal-blind; callers ask after their existing signal skips. No eye / no sight lookups: true.
         /// JR-T-049 (main ruling F4): <paramref name="frontGap"/> = metres from the target's front to the conflict; within the
@@ -318,7 +411,7 @@ namespace JunctionRules.Stage2
                 m_GwSightMade = true;
                 m_GwSight = SightView.Begin(m_Tuning);   // JR-T-049: radius, class and building shadow inset from the tuning
                 m_GwSight.SetSelf(self.Index, self.Version);
-                m_GwSight.SetViewer(ViewerLarge(self, ref *m_SightPrefabRefs, ref *m_SightCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
+                m_GwSight.SetViewerTier(PartTierOf(self));   // JR-T-061s: the viewer's size tier (JR-T-055 addendum = tier 3)
                 if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);
             }
             if (!m_GwSight.HasEye) return true;
@@ -326,7 +419,11 @@ namespace JunctionRules.Stage2
             if (!box.Valid) return true;
             SightWorld world = default;
             LookSight(ref world);
-            return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, frontGap);
+            // JR-T-061m (review F2): callers may name the target by its lane object (feeding / exit give-way pass a trailer itself);
+            // resolve its controller here so a trailer is judged at its whole vehicle's tier and its own tractor never hides it
+            if (m_SightControllers != null && m_SightControllers->TryGetComponent(target, out Controller tc) && tc.m_Controller != Entity.Null) target = tc.m_Controller;
+            int targetTier = VehicleTier.Max(VehicleTierOf(target), PartTierOf(element));   // JR-T-061s: the target's whole vehicle
+            return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);
         }
 
         /// <summary>JR-T-049 (F4): a vehicle's front bound (ObjectGeometryData max z; 0 = not known) for the give-way front gap.</summary>

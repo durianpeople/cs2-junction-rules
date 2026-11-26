@@ -690,8 +690,8 @@ namespace JunctionRules.Core
             return !buildings.LineClear(Sight.EyeX, Sight.EyeZ, fx, fz, Sight.BuildingInset);
         }
 
-        /// <summary>JR-T-040: the vehicle blocks the view (setting A3: Large only, or every vehicle).</summary>
-        private readonly bool Blocks(bool large) => Sight.Blocks(large);
+        /// <summary>JR-T-061s: a part of this size tier can hide something from this viewer (A3 and the tier rule; Core VehicleTier).</summary>
+        private readonly bool Blocks(int tier) => Sight.Blocks(tier);
 
         /// <summary>JR-T-029 (tests / probe): vehicles / stop lines beyond the sight (<see cref="SightLeft"/>), not read.</summary>
         public int BeyondSightSkipped;
@@ -864,15 +864,23 @@ namespace JunctionRules.Core
         private static bool SameVehicle(int index, int version, int otherIndex, int otherVersion)
             => (index != 0 || version != 0) && index == otherIndex && version == otherVersion;
 
-        /// <summary>JR-T-022c: hidden behind a large vehicle that is not this vehicle itself.</summary>
-        private readonly bool HiddenFor(int index, int version) => m_Hidden && !SameVehicle(index, version, m_HiderIndex, m_HiderVersion);
+        /// <summary>JR-T-022c: hidden behind a large vehicle that is not this vehicle itself. JR-T-061s: and only by the tier rule (target of size tier <paramref name="targetTier"/>).</summary>
+        private readonly bool HiddenFor(int index, int version, int targetTier)
+            => m_Hidden && !SameVehicle(index, version, m_HiderIndex, m_HiderVersion)
+               && VehicleTier.Hides(m_HiderTier, Sight.ViewerTier, VehicleTier.AsTarget(targetTier), Sight.AllBlock);
 
-        /// <summary>JR-T-022c: from here on the view is blocked by the vehicle named (the first such vehicle is kept).</summary>
-        private void Hide(int index, int version)
+        /// <summary>
+        /// JR-T-022c: from here on the view is blocked by the vehicle named (the first such vehicle is kept). JR-T-061s: with its
+        /// part's size tier; a later part of a higher tier replaces it (it hides everything the lower one did, and more).
+        /// </summary>
+        private void Hide(int index, int version, int tier)
         {
-            if (m_Hidden) return;
-            m_Hidden = true; m_HiderIndex = index; m_HiderVersion = version;
+            if (m_Hidden && tier <= m_HiderTier) return;
+            m_Hidden = true; m_HiderIndex = index; m_HiderVersion = version; m_HiderTier = (byte)tier;
         }
+
+        /// <summary>JR-T-061s: the path-order hider's size tier (no eye: <see cref="Hide"/>).</summary>
+        private byte m_HiderTier;
 
         public static RoomScan Begin(float vehicleLength, float margin)
         {
@@ -903,7 +911,7 @@ namespace JunctionRules.Core
         {
             // JR-T-022: with the look-past on, a vehicle given without its speed (a light's stop line, an unnamed obstacle) is
             // a standing one: judged free now, as before. JR-T-045 (rulings item 4): never asked to the sight module.
-            if (LookPastOn) { FlagBuildings nb = default; NoMovingSight nm = default; AddLook(rear, length, credit, index, version, 0f, false, true, default, ref nb, ref nm); return; }
+            if (LookPastOn) { FlagBuildings nb = default; NoMovingSight nm = default; AddLook(rear, length, credit, index, version, 0f, VehicleTier.Tiers(false), true, default, ref nb, ref nm); return; }
             if (Blocked) return;
             float c = credit > 0f ? credit : 0f;
             float room = rear + (FreeNow ? 0f : c) - m_Occupied;
@@ -943,11 +951,18 @@ namespace JunctionRules.Core
         /// metres it still travels before it stands; 0 = stands; <see cref="StopPoint.CarriesOn"/> = carries on).
         /// </summary>
         public void AddSeen(float rear, float length, float credit, int index, int version, float stop, bool large, in VehicleBox box)
+            => AddSeen(rear, length, credit, index, version, stop, VehicleTier.Tiers(large), box);
+
+        /// <summary>
+        /// JR-T-061s: as above with the size tiers (<see cref="VehicleTier.Pack"/>: this part's own tier, which decides what it
+        /// hides, and its whole vehicle's, which decides what hides it).
+        /// </summary>
+        public void AddSeen(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box)
         {
             // JR-T-045: offline scans: no vehicles beyond the footprints given; box.BuildingHidden = the caller's building verdict
             FlagBuildings b = default; b.AllHidden = box.BuildingHidden;
             NoMovingSight m = default;
-            AddSeen(rear, length, credit, index, version, stop, large, box, ref b, ref m);
+            AddSeen(rear, length, credit, index, version, stop, tiers, box, ref b, ref m);
         }
 
         /// <summary>
@@ -961,9 +976,14 @@ namespace JunctionRules.Core
         /// <summary>JR-T-055: as above with the predicted stop travel (<see cref="AddSeen(float, float, float, int, int, float, bool, in VehicleBox)"/>).</summary>
         public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
             where TB : struct, ISightTest where TM : struct, IMovingSight
+            => AddSeen(rear, length, credit, index, version, stop, VehicleTier.Tiers(large), box, ref buildings, ref moving);
+
+        /// <summary>JR-T-061s: as above with the size tiers (<see cref="VehicleTier.Pack"/>).</summary>
+        public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box, ref TB buildings, ref TM moving)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             if (!LookPastOn) { Add(rear, length, credit, index, version); return; }
-            AddLook(rear, length, credit, index, version, stop, large, false, box, ref buildings, ref moving);
+            AddLook(rear, length, credit, index, version, stop, tiers, false, box, ref buildings, ref moving);
         }
 
         /// <summary>
@@ -971,12 +991,13 @@ namespace JunctionRules.Core
         /// stop line): never hidden, standing. JR-T-055: <paramref name="stop"/> = the metres it still travels before it stands
         /// (<see cref="StopPoint"/>).
         /// </summary>
-        private void AddLook<TB, TM>(float rear, float length, float credit, int index, int version, float stop, bool large, bool fixedObstacle, in VehicleBox box,
+        private void AddLook<TB, TM>(float rear, float length, float credit, int index, int version, float stop, int tiers, bool fixedObstacle, in VehicleBox box,
             ref TB buildings, ref TM moving) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             if (Blocked) return;
             float len = length > 0f ? length : 0f;
-            bool blocks = !fixedObstacle && Blocks(large);
+            int part = VehicleTier.PartOf(tiers), whole = VehicleTier.WholeOf(tiers);   // JR-T-061s: own shadow / judged as
+            bool blocks = !fixedObstacle && Blocks(part);
             // JR-T-022c: a further element of the vehicle just judged (an artic's tractor after its trailer): one object,
             // already judged by its leading element; it only stretches the object's length (no spacing inside a vehicle).
             // Coupled only (it starts within Spacing of the object's front): the joined object never occupies more than the
@@ -990,7 +1011,7 @@ namespace JunctionRules.Core
                     if (m_PackN > 0) SetPackBlock(m_PackN - 1, (m_GroupFront - m_GroupRear) + Spacing);   // JR-T-029: one packed body
                 }
                 ElementsJoined++;
-                if (blocks) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
+                if (blocks) { if (HasEye) Sight.AddBlocker(box, index, version, part); else Hide(index, version, part); }
                 return;
             }
             if (!fixedObstacle)
@@ -1001,8 +1022,8 @@ namespace JunctionRules.Core
                     if (rear > SightLeft) { BeyondSightSkipped++; m_GroupOpen = false; return; }
                     // JR-T-040 / JR-T-045: the sight module: seen when the line to its front or its rear (within the radius) is
                     // clear of the footprints kept so far, every blocking vehicle around and buildings
-                    byte why = Sight.Look(ref buildings, ref moving, box, index, version, out int oi, out int ov);
-                    if (blocks) Sight.AddBlocker(box, index, version);   // a hidden blocker still blocks (it is there)
+                    byte why = Sight.Look(ref buildings, ref moving, box, index, version, whole, out int oi, out int ov);
+                    if (blocks) Sight.AddBlocker(box, index, version, part);   // a hidden blocker still blocks (it is there)
                     if (why == SightView.HiddenByVehicle)
                     {
                         HiddenSeen++; HiddenByVehicle++;
@@ -1015,7 +1036,7 @@ namespace JunctionRules.Core
                     // JR-T-045: both ends beyond the radius (straight line from the eye)
                     if (why == SightView.Beyond) { BeyondSightSkipped++; m_GroupOpen = false; return; }
                 }
-                else if (HiddenFor(index, version))
+                else if (HiddenFor(index, version, whole))
                 {
                     // path order (no eye): behind a blocking vehicle nothing is read; JR-T-022c: never hidden by itself
                     HiddenSeen++; HiddenByVehicle++;
@@ -1094,7 +1115,7 @@ namespace JunctionRules.Core
             PushPack(len + Spacing);   // JR-T-029: packed behind a blocker further on
             Obstacles++;
             // no eye: path order, everything after a blocking vehicle is not read (stretched to its other elements)
-            if (blocks && !HasEye) Hide(index, version);
+            if (blocks && !HasEye) Hide(index, version, part);
         }
 
         /// <summary>
@@ -1123,10 +1144,15 @@ namespace JunctionRules.Core
         /// JR-T-056 (1.6.6): at or below <see cref="WalkingPace"/> it stands (stop 0), braking or not.
         /// </summary>
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, bool large, in VehicleBox box)
+            => AddQueuedSeen(length, rear, stop, index, version, VehicleTier.Tiers(large), box);
+
+        /// <summary>JR-T-061s: as above with the size tiers (<see cref="VehicleTier.Pack"/>; the part's own tier decides what it hides).</summary>
+        public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box)
         {
             if (LookPastOn && !Blocked)
             {
-                if (Blocks(large)) { if (HasEye) Sight.AddBlocker(box, index, version); else Hide(index, version); }
+                int part = VehicleTier.PartOf(tiers);
+                if (Blocks(part)) { if (HasEye) Sight.AddBlocker(box, index, version, part); else Hide(index, version, part); }
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
                 // JR-T-057: a followed vehicle standing in the box is evidence; the proved one, still in the box, stands where it is
                 // now (held until it has left the box and the room, read then past the box)
@@ -1375,27 +1401,25 @@ namespace JunctionRules.Core
         private VehicleBox m_B0, m_B1, m_B2, m_B3, m_B4, m_B5, m_B6, m_B7;
         private int m_I0, m_I1, m_I2, m_I3, m_I4, m_I5, m_I6, m_I7;
         private int m_V0, m_V1, m_V2, m_V3, m_V4, m_V5, m_V6, m_V7;
+        /// <summary>JR-T-061s: each slot's size tier (Core VehicleTier), 8 bits per slot.</summary>
+        private ulong m_Tiers;
         public int Count;
 
-        public void Add(in VehicleBox b, int index, int version)
+        public void Add(in VehicleBox b, int index, int version) => Add(b, index, version, VehicleTier.Large);
+
+        /// <summary>JR-T-061s: with the footprint's size tier.</summary>
+        public void Add(in VehicleBox b, int index, int version, int tier)
         {
-            switch (Count)
-            {
-                case 0: m_B0 = b; m_I0 = index; m_V0 = version; break;
-                case 1: m_B1 = b; m_I1 = index; m_V1 = version; break;
-                case 2: m_B2 = b; m_I2 = index; m_V2 = version; break;
-                case 3: m_B3 = b; m_I3 = index; m_V3 = version; break;
-                case 4: m_B4 = b; m_I4 = index; m_V4 = version; break;
-                case 5: m_B5 = b; m_I5 = index; m_V5 = version; break;
-                case 6: m_B6 = b; m_I6 = index; m_V6 = version; break;
-                case 7: m_B7 = b; m_I7 = index; m_V7 = version; break;
-                default: return;
-            }
+            if (Count >= 8) return;
+            Set(Count, b, index, version, tier);
             Count++;
         }
 
         /// <summary>JR-T-045: replaces slot <paramref name="k"/> (nearest-first cap, Core SightView.AddBlocker).</summary>
-        public void Set(int k, in VehicleBox b, int index, int version)
+        public void Set(int k, in VehicleBox b, int index, int version) => Set(k, b, index, version, VehicleTier.Large);
+
+        /// <summary>JR-T-061s: with the footprint's size tier.</summary>
+        public void Set(int k, in VehicleBox b, int index, int version, int tier)
         {
             switch (k)
             {
@@ -1407,11 +1431,18 @@ namespace JunctionRules.Core
                 case 5: m_B5 = b; m_I5 = index; m_V5 = version; break;
                 case 6: m_B6 = b; m_I6 = index; m_V6 = version; break;
                 case 7: m_B7 = b; m_I7 = index; m_V7 = version; break;
+                default: return;
             }
+            int sh = 8 * k;
+            m_Tiers = (m_Tiers & ~(0xFFUL << sh)) | ((ulong)(byte)tier << sh);
         }
 
-        public readonly void Get(int k, out VehicleBox b, out int index, out int version)
+        public readonly void Get(int k, out VehicleBox b, out int index, out int version) => Get(k, out b, out index, out version, out _);
+
+        /// <summary>JR-T-061s: with the footprint's size tier.</summary>
+        public readonly void Get(int k, out VehicleBox b, out int index, out int version, out int tier)
         {
+            tier = (int)((m_Tiers >> (8 * (k & 7))) & 0xFF);
             switch (k)
             {
                 case 0: b = m_B0; index = m_I0; version = m_V0; return;

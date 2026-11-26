@@ -608,11 +608,11 @@ namespace JunctionRules.Tests
             // JR-T-022b: the sight radius is cut lane by lane only when the driver's position is known (hasEye, set only with the look-past)
             // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints
             Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox) SightCut(ref scan, navCurve,")
-                && wj.Contains("credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb);")
-                && wj.Contains("lw.Index, lw.Version, BlocksView(pr.m_Prefab, ref prefabCars), in qb);")
+                && wj.Contains("credit, who.Index, who.Version, stop, tiers, in vb);")
+                && wj.Contains("lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb);")
                 && !wj.Contains("GuaranteedTravel")
-                && wj.Contains("RoomScan.BlocksView((int)d.m_SizeClass)"),
-                "job: sight radius per path lane from the driver's position; large = the prefab's game SizeClass, for vehicles past and queued in the box");
+                && wj.Contains("int tiers = SightTiers(e, who, pr.m_Prefab, g, ref prefabCars, sight);"),
+                "job: sight radius per path lane from the driver's position; JR-T-061s: each part's size tier (Core VehicleTier from the prefab's SizeClass and size), for vehicles past and queued in the box");
             int guarded = 0, at = 0;
             while ((at = wj.IndexOf("if (scan.LookPast", at, StringComparison.Ordinal)) >= 0) { guarded++; at++; }
             Check(guarded == 7 && wj.Contains("if (scan.LookPastOn) scan.NoStopOnLane(sameBands[i].x, sameBands[i].y, fromDriving, 1f, length, 0f, RoomScan.ZoneBox);")
@@ -676,6 +676,7 @@ namespace JunctionRules.Tests
             RoomScan scan = RoomScan.Begin(me.Length, SimMargin);
             scan.WalkingPace = s_SimWalk;   // JR-T-056
             s_SimViewerLarge = me.Length >= 12f;   // JR-T-055 addendum
+            SimViewer(ref scan, me);   // JR-T-061s
             scan.FreeNow = true;
             scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);
@@ -685,7 +686,7 @@ namespace JunctionRules.Tests
                 if (v == me || v.Front <= me.Front) continue;
                 foreach (SimVehicle o in SimElements(lane, v))   // JR-T-022c: an artic as trailer + tractor on a two-element lane
                 {
-                    if (o.Front - o.Length < b1) { if (o.Speed < 0.5f) scan.BlockBy(o.Id, 1); else scan.AddQueuedSeen(o.Length, o.Front - o.Length - b1, SimStop(o), o.Id, 1, SimLarge(o), default); }
+                    if (o.Front - o.Length < b1) { if (o.Speed < 0.5f) scan.BlockBy(o.Id, 1); else scan.AddQueuedSeen(o.Length, o.Front - o.Length - b1, SimStop(o), o.Id, 1, SimTiers(o), default); }
                     else past.Add(o);
                 }
             }
@@ -693,7 +694,7 @@ namespace JunctionRules.Tests
             foreach (SimVehicle o in past)
             {
                 float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
-                scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimLarge(o), default);   // JR-T-055
+                scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimTiers(o), default);   // JR-T-055
             }
             scan.FinishLookPast();
             blocker = scan.HasRoom ? 0 : scan.BlockerIndex;

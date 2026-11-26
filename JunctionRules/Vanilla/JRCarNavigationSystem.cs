@@ -1662,7 +1662,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			// JR-T-022d / JR-T-045: the sight module's sources for the box look-past and every give-way read (the job's static and
 			// moving object search trees, read-only; stock reader dependencies), every car the copy drives
 			carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,
-				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames);
+				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames, ref m_BicycleData, ref m_JRLayoutData);   // JR-T-061s: size tiers
 			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule)
 			{
 				carLaneSpeedIterator.m_JR.SetPath(navigationLanes);

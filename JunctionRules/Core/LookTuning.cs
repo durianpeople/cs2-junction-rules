@@ -107,9 +107,9 @@ namespace JunctionRules.Core
     /// <summary>JR-T-040 (setting A3 "What blocks the view"): who hides what lies behind it from a driver at a box.</summary>
     public enum BoxViewBlockers
     {
-        /// <summary>Only large vehicles (the game's SizeClass Large: lorries, buses, articulated tractors and trailers). Default.</summary>
+        /// <summary>Only large vehicles (JR-T-061s: size tier 3, Core VehicleTier: buses and big trucks, incl. the game's SizeClass Large). Default.</summary>
         LargeVehicles = 0,
-        /// <summary>Every vehicle, for an ordinary viewer; a large viewer (JR-T-055 addendum) is still blocked only by large vehicles.</summary>
+        /// <summary>JR-T-061s: tiers 1-3 hide, by the size-tier rule (a part hides only from a viewer and a target no bigger than itself; two-wheelers never).</summary>
         AllVehicles = 1,
     }
 

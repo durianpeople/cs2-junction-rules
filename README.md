@@ -27,8 +27,11 @@ approaching.
 **Drivers wait only for what they can see.** When a driver gives way (at a junction, from a feeding lane, leaving or
 entering a building) or looks past a yellow box, an approaching vehicle counts only if the driver can see it: within
 the driver's sight distance (100 m by default) of the front of its vehicle, on a straight line to the other vehicle's
-front or rear that passes no building and no vehicle that blocks the view (lorries, buses and articulated vehicles by
-default, wherever they drive; a large vehicle's driver sits high and is blocked only by other large vehicles). A vehicle on the conflict or within 10 m of it always counts, seen or not.
+front or rear that passes no building and no vehicle that blocks the view. Vehicles come in four sizes (bicycles and
+motorbikes; cars; vans and small trucks; buses and big trucks), and a vehicle hides another only if it is at least as big
+as both the driver's vehicle and the vehicle behind it: by default only buses and big trucks hide anything, wherever
+they drive; bicycles and motorbikes never hide anything; every trailer hides with its own size, and a vehicle's own
+trailer never hides anything from its driver. A vehicle on the conflict or within 10 m of it always counts, seen or not.
 A building hides only its plot made smaller by the building shadow inset (2 m by default) on every side, so front
 gardens and forecourts near the road are seen across; a plot no wider or deeper than twice the inset hides nothing.
 
@@ -96,8 +99,9 @@ A yellow box marks an area drivers must not stop in.
   The only speed threshold is the walking pace setting (a queue creeping on faster than that without braking keeps
   going). Lorries, buses and articulated vehicles are judged like cars.
 - Once the driver has seen a vehicle standing (walking pace or slower) in the box or in the room it needs past the exit, the box has proved blocked: until that vehicle has left the box and that room (or 10 s pass without the driver reading it there), the driver counts only the room that is free right now, for that vehicle and the ones packed behind it, even after it starts to move off. A vehicle that never stood is judged as before.
-- The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (large vehicles only
-  by default, or every vehicle; for the driver of a large vehicle only other large vehicles) hide what lies behind them, and a hidden vehicle is not counted at all. A red light ahead
+- The driver sees a vehicle only along a clear straight line: buildings and view-blocking vehicles (buses and big trucks
+  only by default, or every vehicle; in both cases only a vehicle at least as big as the driver's own and as the one
+  behind it; never a bicycle or motorbike) hide what lies behind them, and a hidden vehicle is not counted at all. A red light ahead
   is always seen. The room the car relies on past the box does not itself need to be in view.
 - If it can't clear the box, it stops with its front bumper at the line, not in the box.
 - Once its exit has room it drives in as at any junction: up to just before its first crossing with live traffic
@@ -132,7 +136,8 @@ Options → Junction Rules. The main groups:
 - **Car driving:** the game's own or Junction Rules; the junction gap rule; turning across oncoming traffic; crossing
   and zebra rules; building exits give way; people give way at unmarked crossings; people keep building accesses
   clear (default on); the driver's sight distance (default 100 m), the building shadow inset (default 2 m) and what
-  blocks the view (large vehicles only, or all vehicles; a large vehicle's driver is blocked only by large vehicles),
+  blocks the view (buses and big trucks only, or all vehicles; only a vehicle at least as big as the driver's own and as
+  the one behind it hides it; bicycles and motorbikes never hide anything),
   used when giving way and at boxes.
 - **Yellow boxes:** the tool shortcut; cars obey yellow boxes; the turning-across exception; no parking in boxes;
   hiding markings under boxes; the gap to road markings; look past the car in front at a box; walking pace (default

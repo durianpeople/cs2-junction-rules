@@ -963,7 +963,7 @@ namespace JunctionRules.Stage2
             // JR-T-040: the settings (defaults = the 1.5.0 constants)
             scan.Sight = SightView.Begin(m_Tuning);   // JR-T-045: the one sight module; JR-T-049: with the building shadow inset
             scan.Sight.SetSelf(self.Index, self.Version);
-            scan.Sight.SetViewer(ViewerLarge(self, ref prefabRefs, ref prefabCars));   // JR-T-055 addendum: a large viewer sees past ordinary cars
+            scan.Sight.SetViewerTier(ViewerTier(self, ref prefabRefs, ref geometries, ref prefabCars));   // JR-T-061s: the viewer's size tier (JR-T-055 addendum = tier 3)
             scan.WalkingPace = LookTuning.WalkingPace(m_Tuning);   // JR-T-056: a seen vehicle this slow or slower stands (0 = off)
             // JR-T-057 (review F3 of JR-T-056): a zebra room in credit mode gives a vehicle at or below the walking pace no credit.
             // JR-T-058m (review F3 of JR-T-057, main 26 Nov: uniform): the exit join rooms (JRExitGiveWay) in credit mode too.
@@ -1607,7 +1607,7 @@ namespace JunctionRules.Stage2
                         VehicleBox qb = sight != null && scan.HasEye ? Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight) : default;
                         float qv = ForwardSpeed(e, o.m_CurvePosition.x, inverse, hasCurve, curve, ref moving);
                         scan.AddQueuedSeen(MathUtils.Size(g.m_Bounds.z), baseDistance + d + g.m_Bounds.min.z, StopTravel(lw, qv, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames),
-                            lw.Index, lw.Version, BlocksView(pr.m_Prefab, ref prefabCars), in qb);
+                            lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb);   // JR-T-061s: size tiers
                         continue;
                     }
                     scan.AddQueued(MathUtils.Size(g.m_Bounds.z));
@@ -1638,9 +1638,10 @@ namespace JunctionRules.Stage2
                     // JR-T-055: where it will stop (stands / brakes to a stop / carries on), from its speed and brake lights
                     float stop = noCredit ? 0f : StopTravel(who, fwd, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames);
                     // JR-T-045: the sight module decides (kept footprints, every blocking vehicle around, buildings; either end)
-                    if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb,
+                    int tiers = SightTiers(e, who, pr.m_Prefab, g, ref prefabCars, sight);   // JR-T-061s: its own part's tier and its whole vehicle's
+                    if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb,
                         ref sight->Buildings, ref sight->Moving);
-                    else scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, BlocksView(pr.m_Prefab, ref prefabCars), in vb);
+                    else scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb);
                     continue;
                 }
                 scan.Add(baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version);
@@ -1669,22 +1670,6 @@ namespace JunctionRules.Stage2
             else return default;
             return VehicleBox.At(p.x, p.z, f.x, f.z, g.m_Bounds.min.x, g.m_Bounds.max.x, g.m_Bounds.min.z, g.m_Bounds.max.z);
         }
-
-        /// <summary>
-        /// JR-T-022b: the vehicle (or trailer) blocks the driver's view: its prefab's game SizeClass is Large (lorries, buses,
-        /// articulated tractors and trailers; RoomScan.BlocksView). Cars (Small) and vans (Medium) do not (JR-T-040: unless the
-        /// setting "What blocks the view" is All vehicles, RoomScan.AllVehiclesBlock).
-        /// </summary>
-        private static bool BlocksView(Entity prefab, ref ComponentLookup<CarData> prefabCars)
-            => prefabCars.TryGetComponent(prefab, out CarData d) && RoomScan.BlocksView((int)d.m_SizeClass);
-
-        /// <summary>
-        /// JR-T-055 addendum (owner ruling 25 Nov 2026): the deciding vehicle (its controller) is of the class that blocks the
-        /// view (<see cref="BlocksView"/>: lorries, buses, articulated, other big vehicles): only large vehicles block its view,
-        /// whatever A3 says (SightView.LargeViewer). Box look-past and give-way alike.
-        /// </summary>
-        private static bool ViewerLarge(Entity self, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<CarData> prefabCars)
-            => prefabRefs.TryGetComponent(self, out PrefabRef pr) && BlocksView(pr.m_Prefab, ref prefabCars);
 
         /// <summary>
         /// JR-T-022b: the driver's position (x / z) for the sight radius: the car's own point on its current lane (its LaneObject

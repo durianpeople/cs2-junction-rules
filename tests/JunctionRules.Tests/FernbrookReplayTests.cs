@@ -92,6 +92,13 @@ namespace JunctionRules.Tests
         /// JR-T-055 addendum: a large deciding vehicle (<see cref="s_SimViewerLarge"/>) is view-blocked by large vehicles only.
         private static bool FbBlocks(in FbVehicle v) => (s_SimBlockers == 1 && !s_SimViewerLarge) || (s_SimBlockers != 2 && v.Large);
 
+        /// <summary>JR-T-061s: a logged vehicle's size tier (bus / lorry 3, van over 5 m 2, car 1).</summary>
+        private static byte FbTier(in FbVehicle v) => v.Large ? VehicleTier.Large : v.Length > 5f ? VehicleTier.Van : VehicleTier.Car;
+
+        /// <summary>JR-T-061s: the tiers the replay passes (<see cref="s_SimTierRule"/> false = the 1.6.9 flag).</summary>
+        private static int FbTiers(in FbVehicle v)
+            => !s_SimTierRule ? VehicleTier.Tiers(FbBlocks(v)) : VehicleTier.Pack(s_SimBlockers == 2 ? VehicleTier.TwoWheeler : FbTier(v), FbTier(v));
+
         /// <summary>The job's box room test for car <paramref name="x"/> in this poll (look-past on / off).</summary>
         private static bool FbRoom(FbFrame f, in FbVehicle x, bool lookPast, out RoomScan scan) => FbRoom(f, x, lookPast, out scan, null);
 
@@ -104,6 +111,7 @@ namespace JunctionRules.Tests
             scan = RoomScan.Begin(x.Length, RoomScan.DefaultMargin);
             scan.WalkingPace = s_SimWalk;   // JR-T-056
             s_SimViewerLarge = x.Large;   // JR-T-055 addendum
+            if (s_SimTierRule) { scan.AllVehiclesBlock = s_SimBlockers == 1; scan.Sight.SetViewerTier(FbTier(x)); }   // JR-T-061s
             scan.FreeNow = true;
             scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = x.S + RoomScan.LookPastSightMetres - FbExit;   // straight road: the radius from the driver's point
@@ -126,14 +134,14 @@ namespace JunctionRules.Tests
                 {
                     // AheadFirst / in the box: a standing one blocks (named); a moving one takes exit room first
                     if (v.Speed < 0.5f) scan.BlockByQueued(v.Id, 1, v.S - 0.5f * v.Length - FbExit, v.Length);   // JR-T-057: in the box = evidence
-                    else scan.AddQueuedSeen(v.Length, v.S - 0.5f * v.Length - FbExit, FbStopTravel(v), v.Id, 1, FbBlocks(v), default);   // JR-T-055
+                    else scan.AddQueuedSeen(v.Length, v.S - 0.5f * v.Length - FbExit, FbStopTravel(v), v.Id, 1, FbTiers(v), default);   // JR-T-055
                 }
                 else past.Add(v);
             }
             foreach (FbVehicle v in past)
             {
                 float credit = FbBrakingDistance(v.Speed);
-                scan.AddSeen(v.S - 0.5f * v.Length - FbExit, v.Length, credit, v.Id, 1, FbStopTravel(v), FbBlocks(v), default);   // JR-T-055
+                scan.AddSeen(v.S - 0.5f * v.Length - FbExit, v.Length, credit, v.Id, 1, FbStopTravel(v), FbTiers(v), default);   // JR-T-055
             }
             scan.FinishLookPast();
             if (useMem)

@@ -74,7 +74,7 @@ namespace JunctionRules.Tests
                 "F1: vehicles the class filter drops (cars, default A3) do not spend the budget");
             string root = RepoRoot();
             string js = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRSight.cs"));
-            int cls = js.IndexOf("if (!AllBlock && !RoomScan.BlocksView((int)cd.m_SizeClass)) return;", StringComparison.Ordinal);
+            int cls = js.IndexOf("if (PartTier(cd, g, Bicycles != null && Bicycles->HasComponent(item)) < MinTier) return;", StringComparison.Ordinal);   // JR-T-061s: the tier filter
             int cnt = js.IndexOf("(*Items)++;", StringComparison.Ordinal);
             Check(cls > 0 && cnt > cls && js.Contains("(*Visits)++;") && js.Contains("public const int MovingVisitCeiling = 8 * MovingItemBudget;")
                 && js.Contains("if (!it.Hit && Spent) { (*BudgetHits)++; cut = true; }") && js.Contains("if (Spent) { (*BudgetHits)++; cut = true; return false; }"),
@@ -125,7 +125,7 @@ namespace JunctionRules.Tests
                 "F4: exit / entry, a target within 10 m is read without asking (the exit's own floor moved onto the module)");
             string eg = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
             Check(js.Contains("if (!m_SightLookups || GiveWaySight.Near(frontGap)) return true;")
-                && js.Contains("return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, frontGap);")
+                && js.Contains("return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);")
                 && !eg.Contains("GiveWaySight.ExitAsks(front > cStart && rear < cEnd, gap, ExitGiveWay.PresentMetres)"),
                 "F4: GiveWaySees applies the module's band for every site; no caller keeps its own floor");
             // radius and lot box unchanged
