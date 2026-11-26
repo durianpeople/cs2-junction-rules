@@ -888,7 +888,7 @@ namespace JunctionRules.Core
         public const int StaticHits = 38;
         /// <summary>JR-T-059: mouth corridor static parts read from the net (first use, or after a drop; cost).</summary>
         public const int StaticMisses = 39;
-        /// <summary>JR-T-059: static cache drops (net change, load, sweep) and single entries refreshed because their access lane's curve changed.</summary>
+        /// <summary>JR-T-059: whole static cache drops (net change, load, sweep); single entries refreshed because their access lane's curve changed count as StaticMisses.</summary>
         public const int StaticInvalidations = 40;
         /// <summary>JR-T-059: mouth corridors built this update from their dynamic part (the car search and its path; one per access lane and update).</summary>
         public const int DynamicBuilds = 41;
