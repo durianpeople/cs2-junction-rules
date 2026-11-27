@@ -156,7 +156,8 @@ namespace JunctionRules.Stage2
                 // JR-T-063 (owner 27 Nov 2026, rule 2): the comfortable-stop cap at the line; the room test runs once either limit bites
                 float ease = BoxEaseCap(wait, margin, safeTimeStep, speedRange);
                 bool holdOn = hold < currentMax;
-                if (!holdOn && !(ease < currentMax)) return float.MaxValue;
+                // JR-T-063f (review 2): an ease-only test the car cannot act on (too close / too fast to ease) is not run
+                if (!BoxEase.RunsTest(holdOn, ease < currentMax, BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))) return float.MaxValue;
                 // 0.4.10 (G19): room free NOW past the box (no credit for a moving queue). 1.5.0 (JR-T-038): no turner exception for
                 // vehicles standing ahead on its path in the box (the 0.4.10 Highway Code 174 chain went with the turn spot).
                 // JR-T-063: an ease-only test (the 1.7.0 hold not yet biting) never touches the JR-T-057 memory (proved: holdOn).
@@ -211,7 +212,9 @@ namespace JunctionRules.Stage2
                     return eased;
                 }
                 if (eased < hold) hold = eased;   // no room: the gentler, earlier of the two (the same stop line)
-                NoteLightPetition(hold);   // review R1
+                // review R1; JR-T-063f (review 4, kept): the petition gets the binding limit, so an easing car held by the light past
+                // the box asks for green from further back (it is held by that light from there; R1: ask when the box hold binds)
+                NoteLightPetition(hold);
                 WhyNoteRoom(WhyRule.JrBoxRoom, wait);   // JR-T-025
                 if (Counting)
                 {
@@ -272,7 +275,7 @@ namespace JunctionRules.Stage2
                 float easeB = BoxEaseCap(wait, margin, safeTimeStep, speedRange);
                 float limitB = currentMax < result ? currentMax : result;
                 bool holdOnB = hold < limitB;
-                if (!holdOnB && !(easeB < limitB)) continue;
+                if (!BoxEase.RunsTest(holdOnB, easeB < limitB, BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))) continue;   // JR-T-063f (review 2)
                 // 0.4.4: a band reaching the lane end where the path enters a boxed junction is one box with it (the paint
                 // bridges that gap): room is then needed past the junction box (its lanes count as inside the box).
                 Entity joined = (1f - b1) * laneLength <= ExitBands.JunctionJoinMetres ? NextBoxedJunction(lane) : Entity.Null;
@@ -481,7 +484,7 @@ namespace JunctionRules.Stage2
             // JR-T-063 (rule 2, every box room test incl. this re-check): the comfortable-stop cap at the spot
             float ease = BoxEaseCap(spotWait, m_Stretch.Margin, safeTimeStep, speedRange);
             bool holdOn = hold < currentMax;
-            if (!holdOn && !(ease < currentMax)) return float.MaxValue;
+            if (!BoxEase.RunsTest(holdOn, ease < currentMax, BoxEase.CanEase(m_Speed, spotWait, m_Stretch.Margin, safeTimeStep))) return float.MaxValue;   // JR-T-063f (review 2)
             if (!m_OwnerData.TryGetComponent(lane, out Owner owner)) return float.MaxValue;
             // 0.4.10 (G19): room free NOW past the box, as at the line.
             Entity keepS = m_LastBlocker;
@@ -552,9 +555,10 @@ namespace JunctionRules.Stage2
         {
             if (roomToday && !m_BoxEaseShort) return float.MaxValue;
             if (!(ease < currentMax)) return float.MaxValue;
-            if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep, m_BoxEaseRemembered))
+            if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))
             {
-                if (Counting && roomToday) m_HasBoxEaseCarryOn = true;   // could-stop short, too close / too fast: carries on (never a hard stop)
+                // could-stop short, too close / too fast: carries on (never a hard stop); JR-T-063f: counted once per approach
+                if (Counting && roomToday && CarryOnNote(self)) m_HasBoxEaseCarryOn = true;
                 return float.MaxValue;
             }
             if (roomToday)
@@ -565,11 +569,29 @@ namespace JunctionRules.Stage2
             else WhyNoteRoom(roomRule, distance);
             if (m_BoxEaseKey != 0L && m_HasProvedTable)
             {
+                // JR-T-063f (review 3): the hysteresis record lives MemoryFrames for every reader (never crowds JR-T-057 records);
+                // a full probe range only loses the lift margin (CanEase needs no memory), counted
                 TableWords ew = ProvedWords();
-                ProvedBlocked.Put(ref ew, self.Index, self.Version, m_BoxEaseKey, m_BoxEaseLeader.Index, m_BoxEaseLeader.Version, m_EventFrame, ProvedBlocked.ExpiryFrames);
+                if (!ProvedBlocked.PutFor(ref ew, self.Index, self.Version, m_BoxEaseKey, m_BoxEaseLeader.Index, m_BoxEaseLeader.Version, m_EventFrame, BoxEase.MemoryFrames)
+                    && Counting) m_HasBoxEaseMemoryFull = true;
             }
-            if (Counting) m_HasBoxEase = true;
+            if (Counting && !m_BoxEaseRemembered) m_HasBoxEase = true;   // JR-T-063f: one count per ease (its first update)
             return ease;
+        }
+
+        /// <summary>
+        /// JR-T-063f: a carry-on (could-stop short, cannot ease) is counted once per approach to a box: true the first time,
+        /// then false while the note lives (<see cref="BoxEase.CarryOnFrames"/>, refreshed by each carry-on update). No table:
+        /// every update counts.
+        /// </summary>
+        private bool CarryOnNote(Entity self)
+        {
+            if (m_BoxEaseKey == 0L || !m_HasProvedTable) return true;
+            long key = BoxEase.CarryOnKey(m_BoxEaseKey);
+            TableWords ew = ProvedWords();
+            bool seen = ProvedBlocked.Find(ref ew, self.Index, self.Version, key, m_EventFrame, ProvedBlocked.ExpiryFrames, out _, out _);
+            if (!ProvedBlocked.PutFor(ref ew, self.Index, self.Version, key, 0, 0, m_EventFrame, BoxEase.CarryOnFrames)) m_HasBoxEaseMemoryFull = true;
+            return !seen;
         }
 
         /// <summary>
@@ -603,6 +625,12 @@ namespace JunctionRules.Stage2
             bool keepFirst = m_FirstLane;
             m_FirstLane = false;   // every lane read here lies ahead of the car's own lane
             m_EaseProbing = true;
+            // JR-T-063f (review 4): the probes are not the iteration's hooks: the why state they write is put back afterwards
+            Entity keepBlocker = m_LastBlocker;
+            byte keepNote = m_WhyNote, keepRefusal = m_WhyRefusal;
+            float keepDist = m_WhyNoteDist, keepExtra = m_WhyNoteExtra, keepShort = m_WhyRoomShort;
+            int keepHidV = m_WhyHidV, keepHidB = m_WhyHidB;
+            long keepOcc = m_WhyOcc;
             float result = float.MaxValue;
             for (int i = start, cap = 0; i < m_Path.Length && cap < MaxEaseLanes && dist - margin < reach; i++, cap++)
             {
@@ -623,7 +651,9 @@ namespace JunctionRules.Stage2
             }
             m_EaseProbing = false;
             m_FirstLane = keepFirst;
-            if (result < float.MaxValue) m_LastBlocker = EaseAheadBlocker;
+            m_WhyNote = keepNote; m_WhyRefusal = keepRefusal; m_WhyNoteDist = keepDist; m_WhyNoteExtra = keepExtra; m_WhyRoomShort = keepShort;
+            m_WhyHidV = keepHidV; m_WhyHidB = keepHidB; m_WhyOcc = keepOcc;
+            m_LastBlocker = result < float.MaxValue ? EaseAheadBlocker : keepBlocker;
             return result;
         }
     }

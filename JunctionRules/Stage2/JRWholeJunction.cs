@@ -265,9 +265,11 @@ namespace JunctionRules.Stage2
         private Entity m_BoxEaseLeader;
         private float m_BoxEaseCredit;
         private long m_BoxEaseKey;
-        // JR-T-063 (probe): counted this update: eases / could-stop short but too close or too fast to ease (carries on)
+        // JR-T-063 (probe): counted this update: an ease starts / could-stop short but too close or too fast to ease (carries on; once per approach)
         private bool m_HasBoxEase;
         private bool m_HasBoxEaseCarryOn;
+        // JR-T-063f (review 3, probe): an ease hysteresis record / carry-on note found no free slot this update
+        private bool m_HasBoxEaseMemoryFull;
         private float m_BoxSpotRoomSpeed;
         private bool m_HasEntranceMain;
         private float m_EntranceMainSpeed;
@@ -980,7 +982,8 @@ namespace JunctionRules.Stage2
                 // JR-T-063 (rule 3): hysteresis: easing for this box last update -> the could-stop room must clear the need by the lift margin
                 easeKey = BoxEase.MemoryKey(ProvedBlocked.BoxKey(lane.Index, boxNode.Index));
                 TableWords ew = ProvedWords();
-                m_BoxEaseRemembered = ProvedBlocked.Find(ref ew, self.Index, self.Version, easeKey, m_EventFrame, BoxEase.MemoryFrames, out _, out _);
+                // JR-T-063f: written with ProvedBlocked.PutFor (fresh BoxEase.MemoryFrames for every reader with the table's expiry)
+                m_BoxEaseRemembered = ProvedBlocked.Find(ref ew, self.Index, self.Version, easeKey, m_EventFrame, ProvedBlocked.ExpiryFrames, out _, out _);
                 if (m_BoxEaseRemembered) scan.EaseExtra = BoxEase.LiftMargin;
             }
             else m_BoxEaseRemembered = false;
@@ -2460,10 +2463,11 @@ namespace JunctionRules.Stage2
                     TraceWrite(m_TraceRing, entity, m_LastBlocker, ExitTrace.Pack(ExitTrace.Event.BoxNose, ExitPaths.Path.Drive, ExitPaths.LaneKind.DriveLane, ExitGiveWay.Decision.Go,
                         0, true), frame, m_NoseOwner, math.float2(m_NoseFront, 0f));
             }
-            if (m_BoxNoseLight && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxNoseAtLight, 1);
-            // JR-T-063: box anticipation (one per car-step: eased off before a box / could-stop short but carried on)
+            if (m_BoxNoseLight && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxNoseAtLight, 1);   // 0.4.12 (G29): game's amber rule, apart
+            // JR-T-063 / JR-T-063f: box anticipation, one count per episode (an ease's first update; a carry-on once per approach)
             if (m_HasBoxEase) Add(counters, Stage2Counters.BoxEases, 1);
-            else if (m_HasBoxEaseCarryOn) Add(counters, Stage2Counters.BoxEaseCarryOns, 1);   // 0.4.12 (G29): game's amber rule, apart
+            if (m_HasBoxEaseCarryOn) Add(counters, Stage2Counters.BoxEaseCarryOns, 1);
+            if (m_HasBoxEaseMemoryFull) Add(counters, Stage2Counters.BoxEaseMemoryFull, 1);   // JR-T-063f (review 3): table probe range full
             if (m_BoxStoodInside && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxStoodInside, 1);
             // 0.4.7: the cap hits by kind (lane cap: go; vehicle cap: wait).
             if (m_ExitLaneCap) Add(counters, Stage2Counters.ExitCapLanes, 1);

@@ -24,8 +24,10 @@ namespace JunctionRules.Core
     /// (<see cref="ShowsBrakeLights"/>), so the car behind reads it as visibly braking (StopPoint) and slows before the box too.
     ///
     /// Rule 3: hysteresis (<see cref="LiftMargin"/>, <see cref="MemoryFrames"/>): once easing, the car keeps easing until the
-    /// could-stop room exceeds the need by <see cref="LiftMargin"/> m, and keeps its "can ease" verdict; the walking pace
-    /// (JR-T-056) already turns a crawling vehicle into a standing one (a reason), so it never flips between the two.
+    /// could-stop room exceeds the need by <see cref="LiftMargin"/> m (JR-T-063f: the record lives <see cref="MemoryFrames"/>
+    /// in the shared table, ProvedBlocked.PutFor, so it never crowds JR-T-057 records); "can ease" needs no memory
+    /// (<see cref="CanEase"/>). The walking pace (JR-T-056) already turns a crawling vehicle into a standing one (a reason), so
+    /// it never flips between the two.
     ///
     /// Pure arithmetic: Burst-safe.
     /// </summary>
@@ -54,6 +56,22 @@ namespace JunctionRules.Core
         /// <summary>The key of a box in the shared per-car table for the ease memory (the proved-blocked table, top bit set so it never equals a proved key).</summary>
         public static long MemoryKey(long provedBoxKey) => provedBoxKey | long.MinValue;
 
+        /// <summary>JR-T-063f: the key of the carry-on note for a box from its ease key (<see cref="MemoryKey"/> with bit 62 flipped: never an ease or a proved key), one count per approach.</summary>
+        public static long CarryOnKey(long memoryKey) => memoryKey ^ (1L << 62);
+
+        /// <summary>
+        /// JR-T-063f (review 3): how long a carry-on note lives (frames, refreshed by every carry-on update of the same approach):
+        /// 2 s, longer than the 1.7.0 hold window a carry-on is judged in (the car reaches the line within it), short enough not to
+        /// crowd the table (the slot is free for anyone after it, ProvedBlocked.PutFor).
+        /// </summary>
+        public const uint CarryOnFrames = 120u;
+
+        /// <summary>
+        /// JR-T-063f (review 1): a car is updated every 16 simulation frames (60 per game second): 4/15 s (the game's car
+        /// timeStep, StopPoint.GameStep). The distance to the line shrinks by about speed x this between two box tests.
+        /// </summary>
+        public const float UpdateSeconds = 4f / 15f;
+
         /// <summary>
         /// The game's stop curve (VehicleUtils.GetMaxBrakingSpeed) with the comfortable rate: the highest speed from which the car
         /// stops within <paramref name="distance"/> m at <see cref="ComfortDecel"/>, reacting after <paramref name="timeStep"/> s.
@@ -72,13 +90,33 @@ namespace JunctionRules.Core
             => speed > 0f ? 0.5f * speed * speed / ComfortDecel + speed * timeStep : 0f;
 
         /// <summary>
-        /// The car can still ease to a stop at the box line: its comfortable stop distance from its speed fits in the front
-        /// bumper's distance to the line (wait + margin, as Classify). <paramref name="easing"/> = it eased for this box last
-        /// update (memory): it keeps easing (it is on its cap; a step of overshoot is no reason to let it carry on).
+        /// The car can still ease to a stop at the box line: stepping down to the cap (<see cref="Cap"/> of the front bumper's
+        /// distance to the line, the limit the job applies) takes at most <see cref="ComfortDecel"/> over one update
+        /// (<see cref="UpdateSeconds"/>), and the front bumper is not past the line (wait + margin, as Classify).
+        /// JR-T-063f (review 1, HIGH): the 1.8.0 rule asked "comfortable stop distance within wait + margin"; the box test runs
+        /// once the cap bites (wait below the comfortable stop distance) and the car moves speed x 4/15 s between two tests
+        /// (3.7 m at 50 km/h), so the first test lands anywhere in that last update's travel and only the margin (0.9 m) caught
+        /// it (15-40 % of cruising cars eased). This form states the comfort bound itself: the cap falls by less than
+        /// ComfortDecel x 4/15 s over one update's travel at any road speed (its slope is ComfortDecel / (cap + ComfortDecel x
+        /// timeStep)), so every arrival phase eases at its first test, and no eased car ever brakes harder than ComfortDecel
+        /// (JrT063fCoverageTests: first arrival 2.9 / 3.1 / 3.1 / 3.2 m/s2 at 30 / 50 / 60 / 80 km/h; a room that turns short
+        /// later eases only if the step fits, else carries on as 1.7.0). Never a hard stop.
+        /// No memory: a car on its cap stays within the bound every update up to the line (its speed is the cap of the last
+        /// update's distance), so a lost hysteresis record (ProvedBlocked full) never turns an ease into a carry-on (review 3).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool CanEase(float speed, float wait, float margin, float timeStep, bool easing)
-            => easing ? wait + margin > 0f : StopDistance(speed, timeStep) <= wait + margin;
+        public static bool CanEase(float speed, float wait, float margin, float timeStep)
+            => wait + margin > 0f && Cap(wait, timeStep) >= speed - ComfortDecel * UpdateSeconds;
+
+        /// <summary>
+        /// JR-T-063f: the job's gate for one box test (JRYellowBox BoxHold junction / band line, BoxSpotRoomHold, and through them
+        /// S2-60): the room scan runs when the 1.7.0 hold bites (<paramref name="holdOn"/>), or when the ease cap bites
+        /// (<paramref name="easeBites"/>: Cap(wait) below the current limit) and the car can still ease (<see cref="CanEase"/>).
+        /// Review 2: an ease-only test the car cannot act on (too close / too fast to ease, the 1.7.0 hold not biting yet) returns
+        /// no limit whatever the scan says, so it is not run (the per-approach scan count stays near 1.7.0's: digest).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool RunsTest(bool holdOn, bool easeBites, bool canEase) => holdOn || (easeBites && canEase);
 
         /// <summary>
         /// The look-ahead the box test needs so that easing works from road speed (m, front bumper to the box line): the

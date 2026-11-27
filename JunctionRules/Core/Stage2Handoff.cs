@@ -294,11 +294,13 @@ namespace JunctionRules.Core
         public const int StopFramesMatched = FeedingScans + 82;
         /// <summary>JR-T-055b (review F1): moving seen vehicles whose frame ring could not be matched (read as not braking: carries on). Should be near 0.</summary>
         public const int StopFramesUnmatched = FeedingScans + 83;
-        /// <summary>JR-T-063 (1.8.0, owner 27 Nov 2026): car-steps a car eased off before a yellow box (comfortable-stop cap: not enough room, the vehicle ahead could stop with no visible reason to keep going, or no room).</summary>
+        /// <summary>JR-T-063 (1.8.0, owner 27 Nov 2026): eases (JR-T-063f: episodes, counted at an ease's first update) before a yellow box (comfortable-stop cap: not enough room, the vehicle ahead could stop with no visible reason to keep going, or no room).</summary>
         public const int BoxEases = FeedingScans + 84;
-        /// <summary>JR-T-063: car-steps the could-stop room past a box was short but the car was too close / too fast to ease at the comfortable rate: it carried on as 1.7.0 (never a hard stop).</summary>
+        /// <summary>JR-T-063: approaches (JR-T-063f: once per approach) where the could-stop room past a box was short but the car was too close / too fast to ease at the comfortable rate: it carried on as 1.7.0 (never a hard stop).</summary>
         public const int BoxEaseCarryOns = FeedingScans + 85;
-        public const int Count = FeedingScans + 86;
+        /// <summary>JR-T-063f (review 3): car-steps an ease hysteresis record or a carry-on note found the shared table's probe range full (the ease itself goes on: CanEase needs no memory). Should be 0.</summary>
+        public const int BoxEaseMemoryFull = FeedingScans + 86;
+        public const int Count = FeedingScans + 87;
 
         /// <summary>Speed (m/s) under which a car counts as standing.</summary>
         public const float StandingSpeed = 0.5f;
@@ -497,7 +499,7 @@ namespace JunctionRules.Core
                        + " (not matched, read as carrying on " + deltas[StopFramesUnmatched].ToString(ci) + ")" : "") +
                    // JR-T-063: box anticipation (look-past setting on in this window)
                    (lookPastMask >= 2 || deltas[BoxEases] > 0 || deltas[BoxEaseCarryOns] > 0 ? "; eased off before a box (the vehicle ahead could stop, no visible reason to keep going) " + deltas[BoxEases].ToString(ci)
-                       + " (too close / too fast to ease, carried on " + deltas[BoxEaseCarryOns].ToString(ci) + ")" : "") +
+                       + " (too close / too fast to ease, carried on " + deltas[BoxEaseCarryOns].ToString(ci) + (deltas[BoxEaseMemoryFull] > 0 ? "; ease memory full " + deltas[BoxEaseMemoryFull].ToString(ci) : "") + ")" : "") +
                    "; " + points;
         }
     }

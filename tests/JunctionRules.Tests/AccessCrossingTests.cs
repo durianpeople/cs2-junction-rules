@@ -57,7 +57,7 @@ namespace JunctionRules.Tests
 
             Check(WhyRules.Id(WhyRule.JrAccessPersonInWay) == "jr_access_person_in_way" && (int)WhyRule.JrAccessPersonInWay == 57 && WhyRules.IsJr(WhyRule.JrAccessPersonInWay),
                 "why: jr_access_person_in_way = 57");
-            Check(Stage2Counters.AccessPeopleStanding == Stage2Counters.Count - 7 && Stage2Counters.AccessCarsHeld == Stage2Counters.Count - 6, "access counters appended at the end");
+            Check(Stage2Counters.AccessPeopleStanding == Stage2Counters.Count - 8 && Stage2Counters.AccessCarsHeld == Stage2Counters.Count - 7, "access counters appended at the end");
             long[] d = new long[Stage2Counters.Count];
             d[Stage2Counters.AccessPeopleStanding] = 7; d[Stage2Counters.AccessCarsHeld] = 2;
             string f = Stage2Counters.Format(2, d, 0, 0, 2, 2, 2);

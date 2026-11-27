@@ -549,6 +549,14 @@ namespace JunctionRules.Core
         private float m_C0Rear, m_C1Rear, m_C2Rear, m_C3Rear, m_C0Pred, m_C1Pred, m_C2Pred, m_C3Pred, m_C0Credit, m_C1Credit, m_C2Credit, m_C3Credit;
         private int m_C0Index, m_C1Index, m_C2Index, m_C3Index, m_C0Version, m_C1Version, m_C2Version, m_C3Version;
         private int m_CandN;
+        /// <summary>
+        /// JR-T-063f (review 5): the scan reads on past where 1.7.0 stopped (<see cref="Done"/>: the packed reach) only because a
+        /// short could-stop candidate waits for a visible reason. From then on a read only looks for reasons (a stop point seen
+        /// beyond the candidate) and keeps the sight blockers; the 1.7.0 verdict state (room, Blocked, the predicted room, the
+        /// no-stop zones, the room need, the JR-T-057 evidence) is frozen as 1.7.0 left it, so nothing read past 1.7.0's reach
+        /// can block (identity fuzz in JrT063fTests). Set by <see cref="Done"/>.
+        /// </summary>
+        public bool ReasonOnly;
         /// <summary>JR-T-063: the furthest rear (scan coordinates) of a visible reason read so far; candidates behind it have a reason.</summary>
         private float m_ReasonFar;
         private bool m_HasReason;
@@ -804,7 +812,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void NoStopZone(float start, float end, byte kind)
         {
-            if (!LookPastOn || !(end > start) || !(end > 0f) || m_ZoneS.Count >= MaxZones) return;
+            if (ReasonOnly || !LookPastOn || !(end > start) || !(end > 0f) || m_ZoneS.Count >= MaxZones) return;
             WaitingSpots s = m_ZoneS, e = m_ZoneE, k = m_ZoneK;
             int i = s.Count;
             s.Add(start); e.Add(end); k.Add(kind);
@@ -1027,6 +1035,7 @@ namespace JunctionRules.Core
             float len = length > 0f ? length : 0f;
             int part = VehicleTier.PartOf(tiers), whole = VehicleTier.WholeOf(tiers);   // JR-T-061s: own shadow / judged as
             bool blocks = !fixedObstacle && Blocks(part);
+            if (ReasonOnly) { ReasonRead(rear, index, version, stop, part, whole, blocks, fixedObstacle, box, ref buildings, ref moving); return; }
             // JR-T-022c: a further element of the vehicle just judged (an artic's tractor after its trailer): one object,
             // already judged by its leading element; it only stretches the object's length (no spacing inside a vehicle).
             // Coupled only (it starts within Spacing of the object's front): the joined object never occupies more than the
@@ -1193,6 +1202,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box, float credit)
         {
+            if (ReasonOnly) return;   // JR-T-063f: never past 1.7.0's reach (queued vehicles are fed first); frozen if so
             if (LookPastOn && !Blocked && CouldStop)
             {
                 float qr = float.IsNaN(rear) ? 0f : rear;
@@ -1332,6 +1342,31 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
+        /// JR-T-063f (review 5): a read past 1.7.0's reach (<see cref="ReasonOnly"/>): a vehicle the driver sees (the same sight
+        /// tests as a full read: beyond the sight edge, hidden by a vehicle or a building = not read) that stands / stops, or a
+        /// red stop line, is a visible reason for the candidates behind it; a blocking vehicle keeps blocking the view. Nothing
+        /// else is touched (no room, no packing, no evidence, no counters).
+        /// </summary>
+        private void ReasonRead<TB, TM>(float rear, int index, int version, float stop, int part, int whole, bool blocks, bool fixedObstacle, in VehicleBox box,
+            ref TB buildings, ref TM moving) where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
+            m_GroupOpen = false;
+            if (rear > SightLeft) return;
+            if (!fixedObstacle)
+            {
+                if (HasEye)
+                {
+                    byte why = Sight.Look(ref buildings, ref moving, box, index, version, whole, out _, out _);
+                    if (blocks) Sight.AddBlocker(box, index, version, part);
+                    if (why != SightView.Seen) return;
+                }
+                else if (HiddenFor(index, version, whole)) return;
+                else if (blocks) Hide(index, version, part);
+            }
+            if (fixedObstacle || stop < StopPoint.CarriesOn) NoteReason(rear);
+        }
+
+        /// <summary>
         /// JR-T-063: a candidate with no reason read beyond it yet is short of the room: the scan must read on to the sight edge
         /// (a reason further on would clear it), not stop at the packed reach.
         /// </summary>
@@ -1369,7 +1404,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void AddQueued(float length)
         {
-            if (Blocked) return;
+            if (Blocked || ReasonOnly) return;
             m_Occupied += (length > 0f ? length : 0f) + Spacing;
             m_Queued += (length > 0f ? length : 0f) + Spacing;
             if (LookPastOn) PushPack((length > 0f ? length : 0f) + Spacing);   // JR-T-029: it packs behind a blocker too
@@ -1384,6 +1419,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void ExtendPast(float zebraEnd)
         {
+            if (ReasonOnly) return;   // JR-T-063f: past 1.7.0's reach the room need is frozen
             float n = zebraEnd + m_Base;
             if (!(n > Needed)) return;
             Needed = n;
@@ -1423,7 +1459,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void BlockByQueued(int index, int version, float rear, float length)
         {
-            if (Blocked) return;
+            if (Blocked || ReasonOnly) return;
             if (LookPastOn && QueuedInBox(rear, length)) NoteEvidence(index, version);
             BlockBy(index, version);
         }
@@ -1435,7 +1471,7 @@ namespace JunctionRules.Core
         /// </summary>
         public bool FurtherZebra(float start, float end, bool people)
         {
-            if (Blocked || !(start < Needed)) return false;
+            if (Blocked || ReasonOnly || !(start < Needed)) return false;
             if (people) Block();
             else ExtendPast(end);
             return true;
@@ -1457,14 +1493,17 @@ namespace JunctionRules.Core
         /// past the box are judged by their position (Add) and never widen the reach.</summary>
         private float m_Queued;
 
-        public readonly bool Done(float pathRead)
+        public bool Done(float pathRead)
         {
             if (Blocked) return true;
             if (!LookPastOn) return pathRead >= Needed + m_Occupied;
             // JR-T-029: nothing beyond the sight is read; a blocker past the packed reach (no-stop zones skipped) leaves the room
-            // JR-T-063: while a short could-stop candidate waits for a visible reason, read on to the sight edge
-            if (CandidatePending()) return pathRead >= SightLeft;
-            return pathRead >= SightLeft || pathRead >= PackedReach();
+            if (pathRead >= SightLeft) return true;
+            if (!ReasonOnly && pathRead < PackedReach()) return false;
+            // JR-T-063: while a short could-stop candidate waits for a visible reason, read on to the sight edge; JR-T-063f (review
+            // 5): reasons only from here (ReasonOnly: what 1.7.0 never read cannot change its verdict)
+            if (CandidatePending()) { ReasonOnly = true; return false; }
+            return true;
         }
 
         /// <summary>

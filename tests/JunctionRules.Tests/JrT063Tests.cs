@@ -49,9 +49,10 @@ namespace JunctionRules.Tests
             float stock50 = 0.5f * (50f / 3.6f) * (50f / 3.6f) / 15f + 50f / 3.6f * tau + 20f;
             Check(stock50 < la50, $"the game's look-ahead at 50 km/h ({stock50:0.0} m) is shorter than the ease needs ({la50:0.0} m): S2-60 reads on");
             // can ease / carries on
-            Check(BoxEase.CanEase(50f / 3.6f, 45f, 0.9f, tau, false) && !BoxEase.CanEase(50f / 3.6f, 20f, 0.9f, tau, false) && BoxEase.CanEase(50f / 3.6f, 20f, 0.9f, tau, true)
-                  && !BoxEase.CanEase(5f, -1f, 0.9f, tau, true),
-                "CanEase: 50 km/h 45 m out eases; 20 m out too close (carries on); once easing it keeps easing up to the line");
+            float v50 = 50f / 3.6f, s50 = BoxEase.StopDistance(v50, tau), edge50 = BoxEase.StopDistance(v50 - BoxEase.ComfortDecel * BoxEase.UpdateSeconds, tau);
+            Check(BoxEase.CanEase(v50, 45f, 0.9f, tau) && !BoxEase.CanEase(v50, 20f, 0.9f, tau) && !BoxEase.CanEase(5f, -1f, 0.9f, tau)
+                  && BoxEase.CanEase(v50, edge50 + 0.02f, 0.9f, tau) && !BoxEase.CanEase(v50, edge50 - 0.02f, 0.9f, tau) && s50 - edge50 > v50 * BoxEase.UpdateSeconds,
+                $"CanEase (JR-T-063f): 50 km/h 45 m out eases; 20 m out too close (carries on); past the line never; eases down to {edge50:0.0} m (the step to the cap = 3.4 m/s2 over one update), more than one update's travel inside the comfortable stop distance {s50:0.0} m");
             Check(BoxEase.Decide(true, true, true) == BoxEase.Verdict.Eases && BoxEase.Decide(true, true, false) == BoxEase.Verdict.CarriesOn
                   && BoxEase.Decide(true, false, true) == BoxEase.Verdict.None && BoxEase.Decide(false, true, true) == BoxEase.Verdict.None,
                 "Decide: short + can ease = eases; short + cannot = carries on; room = none");
@@ -252,9 +253,9 @@ namespace JunctionRules.Tests
                 {
                     if (brakeAt >= 0 && step == brakeAt) { SimVehicle p = vs.Find(v => v.Id == 3); sc.HardStop = true; sc.Sink = p.Front; for (int i = step; i < steps; i++) open[i] = false; }
                     float before = x.Speed, fBefore = f.Speed;
-                    long eases0 = s_SimEases;
+                    long eases0 = s_SimEaseSteps;
                     LpStep(sc, vs, open, step, true);
-                    bool eased = s_SimEases > eases0 && x.EaseStep == step && x.EaseLine == 40f && x.Front <= 40f;
+                    bool eased = s_SimEaseSteps > eases0 && x.EaseStep == step && x.EaseLine == 40f && x.Front <= 40f;
                     if (x.Front <= 40.01f && vs.Contains(x))
                     {
                         if (eased != wasEased) tr.Transitions++;
@@ -315,17 +316,23 @@ namespace JunctionRules.Tests
         /// <summary>
         /// JR-T-063 harness (the JR-T-057 / JR-T-061s method, default settings: large vehicles block, walking pace 5 km/h,
         /// two-update brake read, proved-blocked memory): the box set (Alderwood / Alderbrook / Chained, seeds 1-20, 2400 + 2400
-        /// steps) and the look-past scenes (LpScenes, seeds 1-20) with the rule off (= 1.7.0) and on. Delay = vehicle-seconds
-        /// in the sim per vehicle served.
+        /// steps) and the look-past scenes (LpScenes, seeds 1-20). Delay = vehicle-seconds in the sim per vehicle served.
+        /// JR-T-063f: four runs: the rule off (= 1.7.0), the f075c3f sim as committed (ungated: overstated), f075c3f's real job
+        /// rule (gated, no tolerance) and 1.8.0 as fixed (the job's gate + CanEase: the step to the cap within 3.4 m/s2). Eases / carry-ons = episodes
+        /// (steps in brackets).
         /// </summary>
         private static void JrT063HarnessTests()
         {
             var rows = new List<string>();
-            int[] noseBy = new int[2], violBy = new int[2], throughBy = new int[2], servedBy = new int[2], noRoomBy = new int[2];
-            for (int on = 0; on <= 1; on++)
+            string[] names = { "1.7.0 (rule off)", "f075c3f sim as committed (ungated)", "f075c3f job rule (gated, no tolerance)", "1.8.0 fixed (JR-T-063f)" };
+            const int runs = 4;
+            int[] noseBy = new int[runs], violBy = new int[runs], throughBy = new int[runs], servedBy = new int[runs], noRoomBy = new int[runs], stoodBy = new int[runs];
+            long[] easeBy = new long[runs], carryBy = new long[runs];
+            for (int run = 0; run < runs; run++)
             {
-                s_SimEase = on == 1;
-                s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimVehSteps = 0;
+                s_SimEase = run > 0;
+                s_SimEaseMode = run == 1 ? 1 : run == 2 ? 2 : 0;
+                s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimEaseSteps = 0; s_SimCarryOnSteps = 0; s_SimVehSteps = 0;
                 try
                 {
                     int viol = 0, nose = 0, resid = 0, served = 0, noRoom = 0, noseLight = 0; bool drained = true;
@@ -336,8 +343,8 @@ namespace JunctionRules.Tests
                             var r = SimRun(Make(), seed, true, 2400, 2400, true, false, out _, true);
                             viol += r.violations; nose += r.nose; resid += r.residual; drained &= r.drained; served += r.served; noRoom += r.enteredNoRoom; noseLight += r.noseLight;
                         }
-                    long setEases = s_SimEases, setCarry = s_SimEaseCarryOns, setSteps = s_SimVehSteps;
-                    s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimVehSteps = 0;
+                    long setEases = s_SimEases, setCarry = s_SimEaseCarryOns, setEaseSteps = s_SimEaseSteps, setCarrySteps = s_SimCarryOnSteps, setSteps = s_SimVehSteps;
+                    s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimEaseSteps = 0; s_SimCarryOnSteps = 0; s_SimVehSteps = 0;
                     int pauses = 0, need = 0, stood = 0, look = 0, dead = 0, through = 0;
                     foreach (LpScene sc in LpScenes())
                         for (int seed = 1; seed <= 20; seed++)
@@ -346,27 +353,34 @@ namespace JunctionRules.Tests
                             pauses += r.Pauses; need += r.Needless; stood += r.StoodSteps; through += r.Through; drained &= r.Drained;
                             if (sc.HardStop) dead += r.StoodLook; else look += r.StoodLook;
                         }
-                    string name = on == 1 ? "1.8.0 (could-stop + ease)" : "1.7.0 (rule off)";
-                    rows.Add($"  JR-T-063 harness, {name}: box set standing {viol}, nose {nose}, entered without room {noRoom}, light-change residual {resid}, served {served}, delay {setSteps * SimDt / Math.Max(1, served):0.00} s/veh, eases {setEases}, carry-ons {setCarry};"
-                        + $" scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through}, delay {s_SimVehSteps * SimDt / Math.Max(1, through):0.00} s/veh, eases {s_SimEases}, carry-ons {s_SimEaseCarryOns}");
+                    string name = names[run];
+                    string ratio(long e, long c) => c > 0 ? $"{(double)e / c:0.0}:1" : e > 0 ? "all eased" : "-";
+                    rows.Add($"  JR-T-063 harness, {name}: box set standing {viol}, nose {nose}, entered without room {noRoom}, light-change residual {resid}, served {served}, delay {setSteps * SimDt / Math.Max(1, served):0.00} s/veh, eases {setEases} ({setEaseSteps} steps), carry-ons {setCarry} ({setCarrySteps} steps), eases:carry-ons {ratio(setEases, setCarry)};"
+                        + $" scenes pauses {pauses}, needless {need}, stood {stood}, let in {look} + {dead} dead, through {through}, delay {s_SimVehSteps * SimDt / Math.Max(1, through):0.00} s/veh, eases {s_SimEases} ({s_SimEaseSteps} steps), carry-ons {s_SimEaseCarryOns} ({s_SimCarryOnSteps} steps), eases:carry-ons {ratio(s_SimEases, s_SimEaseCarryOns)}");
                     Check(drained, $"JR-T-063 harness, {name}: everything drains (no deadlock)");
-                    if (on == 0) Check(viol == 9965 && nose == 730 && resid == 3872 && pauses == 9226 && need == 821 && through == 32210,
+                    if (run == 0) Check(viol == 9965 && nose == 730 && resid == 3872 && pauses == 9226 && need == 821 && through == 32210,
                         $"JR-T-063 harness, rule off = 1.7.0 exactly ({viol} / {nose} / {resid} / {pauses} / {need} / {through})");
-                    noseBy[on] = nose; violBy[on] = viol; throughBy[on] = through; servedBy[on] = served; noRoomBy[on] = noRoom;
+                    if (run == 1) Check(nose == 6 && viol == 792 && through == 30516 && served == 12775,
+                        $"JR-T-063 harness, f075c3f sim mode reproduces the committed numbers ({nose} / {viol} / {through} / {served})");
+                    noseBy[run] = nose; violBy[run] = viol; throughBy[run] = through; servedBy[run] = served; noRoomBy[run] = noRoom; stoodBy[run] = stood;
+                    easeBy[run] = setEases + s_SimEases; carryBy[run] = setCarry + s_SimEaseCarryOns;
                 }
-                finally { s_SimEase = false; s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimVehSteps = 0; }
+                finally { s_SimEase = false; s_SimEaseMode = 0; s_SimEases = 0; s_SimEaseCarryOns = 0; s_SimEaseSteps = 0; s_SimCarryOnSteps = 0; s_SimVehSteps = 0; }
             }
             foreach (string r in rows) Console.WriteLine(r);
-            Check(noseBy[1] < noseBy[0], $"JR-T-063 harness: box nose-past falls ({noseBy[0]} -> {noseBy[1]})");
-            Check(violBy[1] <= violBy[0], $"JR-T-063 harness: standing in the box does not rise ({violBy[0]} -> {violBy[1]})");
-            // throughput: a real cost, reported in the digest (owner: report any cost honestly). Measured 27 Nov 2026: scenes
-            // 32210 -> 30516 (-5.3 %), box set served 13902 -> 12775 (-8.1 %); easing only when 1.7.0 found room measured
-            // 30772 / 13117 with 8x the nose-past (63 vs 6), rejected. Pinned so a change shows; guarded against a collapse (10 %).
-            Console.WriteLine($"  JR-T-063 harness: nose-past {noseBy[0]} -> {noseBy[1]}, standing {violBy[0]} -> {violBy[1]}, entered without room {noRoomBy[0]} -> {noRoomBy[1]}, scenes through {throughBy[0]} -> {throughBy[1]} ({100.0 * (throughBy[1] - throughBy[0]) / throughBy[0]:0.0} %), box set served {servedBy[0]} -> {servedBy[1]} ({100.0 * (servedBy[1] - servedBy[0]) / servedBy[0]:0.0} %)");
-            Check(throughBy[1] >= throughBy[0] * 0.90 && servedBy[1] >= servedBy[0] * 0.90,
-                $"JR-T-063 harness: throughput cost under 10 % (scenes {throughBy[0]} -> {throughBy[1]}, box set served {servedBy[0]} -> {servedBy[1]})");
-            Check(noseBy[1] == 6 && violBy[1] == 792 && throughBy[1] == 30516 && servedBy[1] == 12775, $"JR-T-063 harness: 1.8.0 pinned ({noseBy[1]} / {violBy[1]} / {throughBy[1]} / {servedBy[1]})");
+            const int F = 3;   // 1.8.0 fixed
+            Check(noseBy[F] < noseBy[0], $"JR-T-063 harness: box nose-past falls ({noseBy[0]} -> {noseBy[F]})");
+            Check(violBy[F] <= violBy[0], $"JR-T-063 harness: standing in the box does not rise ({violBy[0]} -> {violBy[F]})");
+            Check(easeBy[F] >= 20 * carryBy[F], $"JR-T-063f harness: eases dominate carry-ons (episodes {easeBy[F]} : {carryBy[F]}; f075c3f job rule {easeBy[2]} : {carryBy[2]})");
+            Console.WriteLine($"  JR-T-063f harness: nose-past {noseBy[0]} -> {noseBy[F]} (f075c3f job rule {noseBy[2]}), standing {violBy[0]} -> {violBy[F]} ({violBy[2]}), entered without room {noRoomBy[0]} -> {noRoomBy[F]} ({noRoomBy[2]}), scenes stood {stoodBy[0]} -> {stoodBy[F]} ({stoodBy[2]}), scenes through {throughBy[0]} -> {throughBy[F]} ({100.0 * (throughBy[F] - throughBy[0]) / throughBy[0]:0.0} %; {throughBy[2]}), box set served {servedBy[0]} -> {servedBy[F]} ({100.0 * (servedBy[F] - servedBy[0]) / servedBy[0]:0.0} %; {servedBy[2]})");
+            // throughput: a real cost, reported in the digest (owner: report any cost honestly). Guarded against a collapse (10 %).
+            Check(throughBy[F] >= throughBy[0] * 0.90 && servedBy[F] >= servedBy[0] * 0.90,
+                $"JR-T-063 harness: throughput cost under 10 % (scenes {throughBy[0]} -> {throughBy[F]}, box set served {servedBy[0]} -> {servedBy[F]})");
+            Check(noseBy[F] == PinNose && violBy[F] == PinViol && throughBy[F] == PinThrough && servedBy[F] == PinServed, $"JR-T-063f harness: 1.8.0 pinned ({noseBy[F]} / {violBy[F]} / {throughBy[F]} / {servedBy[F]})");
         }
+
+        // JR-T-063f harness pins (measured 27 Nov 2026), so a change shows
+        private const int PinNose = 6, PinViol = 672, PinThrough = 30490, PinServed = 12583;
 
         private static void JrT063RepoTests()
         {
@@ -384,11 +398,11 @@ namespace JunctionRules.Tests
             foreach (string f in new[] { "JRExitGiveWay.cs", "JRExitZebraWait.cs", "JRZebraDriveUp.cs" })
                 Check(!File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", f)).Contains("couldStop"), $"{f}: exits / zebras unchanged (no could-stop rule)");
             Check(wj.Contains("scan.CouldStop = couldStop && scan.LookPast;") && wj.Contains("bool couldStop = false)"), "HasRoomPast: the rule only with the look-past (box tests)");
-            Check(wj.Contains("BoxEase.MemoryKey(ProvedBlocked.BoxKey(lane.Index, boxNode.Index))") && wj.Contains("BoxEase.MemoryFrames"),
-                "hysteresis memory: the proved-blocked table under the ease key, 48 frames");
+            Check(wj.Contains("BoxEase.MemoryKey(ProvedBlocked.BoxKey(lane.Index, boxNode.Index))") && yb.Contains("m_EventFrame, BoxEase.MemoryFrames)"),
+                "hysteresis memory: the proved-blocked table under the ease key, 48 frames (JR-T-063f: PutFor)");
             Check(wj.Contains("AddQueuedSeen(") && wj.Contains("qCredit = VehicleUtils.GetBrakingDistance(lcd, qv, safeTimeStep)"),
                 "a followed vehicle's credit: its own stock braking distance (CarData, GetBrakingDistance)");
-            Check(yb.Contains("BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep, m_BoxEaseRemembered)") && yb.Contains("WhyNote(WhyRule.JrBoxEased, distance, m_BoxEaseCredit)"),
+            Check(yb.Contains("if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))") && yb.Contains("WhyNote(WhyRule.JrBoxEased, distance, m_BoxEaseCredit)"),
                 "BoxEaseApply: can ease else carries on; why = eased with the leader's credit");
             // S2-60
             Check(nav.Contains("// JR-STAGE2 BEGIN S2-60:") && nav.Contains("laneIterator.m_JR.BoxEaseAhead(") && nav.IndexOf("S2-60:", StringComparison.Ordinal) < nav.IndexOf("BEGIN S2-30:", StringComparison.Ordinal)
@@ -400,13 +414,14 @@ namespace JunctionRules.Tests
             Check((byte)WhyRule.JrBoxEased == 59 && WhyRules.Id(WhyRule.JrBoxEased) == "jr_box_eased" && WhyRules.IsJr(WhyRule.JrBoxEased)
                   && WhyBook.ExtraText(WhyRule.JrBoxEased, 1.5f).Contains("leader braking credit 1.5 m"),
                 "why slowed: jr_box_eased (59), extra = the leader's braking credit");
-            Check(Stage2Counters.BoxEases == Stage2Counters.Count - 2 && Stage2Counters.BoxEaseCarryOns == Stage2Counters.Count - 1 && Stage2Counters.BoxEases == Stage2Counters.StopFramesUnmatched + 1,
-                "counters: box eases and box ease carry-ons appended at the end (nose = BoxNosePast)");
+            Check(Stage2Counters.BoxEases == Stage2Counters.Count - 3 && Stage2Counters.BoxEaseCarryOns == Stage2Counters.Count - 2 && Stage2Counters.BoxEases == Stage2Counters.StopFramesUnmatched + 1
+                  && Stage2Counters.BoxEaseMemoryFull == Stage2Counters.Count - 1,
+                "counters: box eases and box ease carry-ons appended at the end (nose = BoxNosePast); JR-T-063f ease memory full last");
             var d = new long[Stage2Counters.Count];
             d[Stage2Counters.BoxEases] = 11; d[Stage2Counters.BoxEaseCarryOns] = 3;
             string line = Stage2Counters.Format(2, d, 0, 0, 2, 2, 2);
             Check(line.Contains("eased off before a box (the vehicle ahead could stop, no visible reason to keep going) 11") && line.Contains("carried on 3"), "timing line: eases and carry-ons");
-            Check(zs.Contains("public bool CouldStop;") && zs.Contains("if (CandidatePending()) return pathRead >= SightLeft;"), "RoomScan: the could-stop rule and the read-on while a candidate waits for a reason");
+            Check(zs.Contains("public bool CouldStop;") && zs.Contains("if (CandidatePending()) { ReasonOnly = true; return false; }"), "RoomScan: the could-stop rule and the read-on (reasons only, JR-T-063f) while a candidate waits for a reason");
         }
     }
 }

@@ -59,6 +59,8 @@ namespace JunctionRules.Tests
             /// <summary>JR-T-063 sim: the box line it last eased for (NaN = none) and the step (the job's ease memory, BoxEase.MemoryFrames).</summary>
             public float EaseLine = float.NaN;
             public int EaseStep;
+            /// <summary>JR-T-063f sim: the box line of its last counted carry-on (one count per approach, as the job's carry-on note).</summary>
+            public float CarryOnLine = float.NaN;
 
             public SimVehicle Clone() => (SimVehicle)MemberwiseClone();
         }
@@ -404,36 +406,81 @@ namespace JunctionRules.Tests
         private static bool s_SimEaseShort;
         /// <summary>JR-T-063 sim: the last SimRoom was a box test with the rule on (the job: BoxEaseCap needs the look-past setting).</summary>
         private static bool s_SimEaseOn;
-        /// <summary>JR-T-063 sim counters: car-steps eased (cap binding), could-stop short but carried on, vehicle-steps in the model (delay).</summary>
-        private static long s_SimEases, s_SimEaseCarryOns, s_SimVehSteps;
+        /// <summary>
+        /// JR-T-063 sim counters. JR-T-063f: <see cref="s_SimEases"/> / <see cref="s_SimEaseCarryOns"/> = episodes (an ease's first
+        /// step, as the job's BoxEases; a carry-on once per vehicle and box line, as the job's carry-on note); the *Steps = car-steps
+        /// (eased with the cap binding / could-stop short but carried on); vehicle-steps in the model (delay).
+        /// </summary>
+        private static long s_SimEases, s_SimEaseCarryOns, s_SimEaseSteps, s_SimCarryOnSteps, s_SimVehSteps;
         /// <summary>JR-T-063 sim: count (off inside a counterfactual replay).</summary>
         private static bool s_SimEaseCount = true;
+        /// <summary>
+        /// JR-T-063f sim: which ease rule (measurement only; the default 0 is the rule): 0 = 1.8.0 as fixed (the job's gate
+        /// BoxEase.RunsTest: the test runs when the 1.7.0 hold bites or the cap bites and the car can ease, CanEase with one
+        /// step to the cap within the comfortable rate, Classify CannotStop = no test); 1 = the JR-T-063 sim as committed at f075c3f (ungated,
+        /// every step: overstated the ease); 2 = f075c3f's job rule (gated as the job, no tolerance, "can ease" kept by memory).
+        /// </summary>
+        private static int s_SimEaseMode;
 
         /// <summary>JR-T-063 sim: the comfortable rate. The sims' vehicles brake at 3-5 m/s2 (realistic, softer than the game's 12-15), so 3.4 is scaled: 60 % of the vehicle's own deceleration, never above 3.4.</summary>
         private static float SimEaseDecel(SimVehicle v) => Math.Min(BoxEase.ComfortDecel, 0.6f * v.Decel);
 
         private static bool SimEaseRemembered(SimVehicle v, float line, int step) => v.EaseLine == line && (step - v.EaseStep) * SimDt <= BoxEase.MemoryFrames / 60f + SimDt * 0.5f;
 
+        /// <summary>JR-T-063 sim: the comfortable stop curve to <paramref name="d"/> (the sim's step as the reaction time, as SimSafeSpeed).</summary>
+        private static float SimEaseCap(float a, float d) => d > 0f ? a * (-SimDt + (float)Math.Sqrt(SimDt * SimDt + 2f * d / a)) : 0f;
+
         /// <summary>
-        /// JR-T-063 sim (the job's BoxEaseApply): after the room test at <paramref name="line"/> (<paramref name="room"/> by 1.7.0,
-        /// <see cref="s_SimEaseShort"/> by the could-stop rule): too little room -> the ease cap (stops 0.5 m before the line at
-        /// <see cref="SimEaseDecel"/>) when it can still ease, else +inf (carries on / the 1.7.0 hold decides).
+        /// JR-T-063 sim (the job's BoxEaseApply with its gate): after the room test at <paramref name="line"/> (<paramref name="room"/>
+        /// by 1.7.0, <see cref="s_SimEaseShort"/> by the could-stop rule): too little room -> the ease cap (stops 0.5 m before the line
+        /// at <see cref="SimEaseDecel"/>) when it can still ease, else +inf (carries on / the 1.7.0 hold decides).
+        /// <paramref name="canStop"/> = the job's Classify (Check vs CannotStop). JR-T-063f (review 1): the job runs a box test only
+        /// when the 1.7.0 hold bites (SimSafeSpeed below the speed it could reach this step) or the ease cap bites and the car can
+        /// ease (Core BoxEase.RunsTest, CanEase: the step to the cap within the comfortable rate); the sim did it every step.
         /// </summary>
-        private static float SimEase(SimVehicle v, bool room, float line, int step)
+        private static float SimEase(SimVehicle v, bool room, float line, int step, bool canStop)
         {
             if (!s_SimEase || !s_SimEaseOn) return float.PositiveInfinity;
             bool remembered = SimEaseRemembered(v, line, step);
-            if (room && !s_SimEaseShort) { if (remembered) v.EaseLine = float.NaN; return float.PositiveInfinity; }
             float a = SimEaseDecel(v), d = line - 0.5f - v.Front;
-            bool canEase = remembered ? d > 0f : 0.5f * v.Speed * v.Speed / a + v.Speed * SimDt <= d;
+            float stop = 0.5f * v.Speed * v.Speed / a + v.Speed * SimDt;
+            float vReach = Math.Min(v.Speed + v.Accel * SimDt, v.VMax);   // the job's currentMax
+            float cap = SimEaseCap(a, d);
+            bool canEase;
+            if (s_SimEaseMode == 1) canEase = remembered ? d > 0f : stop <= d;
+            else
+            {
+                if (!canStop) return float.PositiveInfinity;   // Classify CannotStop: no box test at all
+                bool holdOn = SimSafeSpeed(v, d) < vReach, easeBites = cap < vReach;
+                if (s_SimEaseMode == 2)
+                {
+                    if (!holdOn && !easeBites) return float.PositiveInfinity;
+                    canEase = remembered ? d > 0f : stop <= d;
+                }
+                else
+                {
+                    // BoxEase.CanEase: the step down to the cap within the comfortable rate over one step, the front bumper not past the
+                    // line (the job's wait + margin; the cap stops 0.5 m short of it), no memory
+                    canEase = line - v.Front > 0f && cap >= v.Speed - a * SimDt;
+                    if (!BoxEase.RunsTest(holdOn, easeBites, canEase)) return float.PositiveInfinity;
+                }
+            }
+            if (room && !s_SimEaseShort) { if (remembered) v.EaseLine = float.NaN; return float.PositiveInfinity; }
             if (!canEase)
             {
-                if (room && s_SimEaseCount) s_SimEaseCarryOns++;
+                if (room && s_SimEaseCount)
+                {
+                    s_SimCarryOnSteps++;
+                    if (v.CarryOnLine != line) { s_SimEaseCarryOns++; v.CarryOnLine = line; }
+                }
                 return float.PositiveInfinity;
             }
-            float cap = d > 0f ? a * (-SimDt + (float)Math.Sqrt(SimDt * SimDt + 2f * d / a)) : 0f;
             v.EaseLine = line; v.EaseStep = step;
-            if (s_SimEaseCount && cap < Math.Min(v.Speed + v.Accel * SimDt, v.VMax)) s_SimEases++;
+            if (s_SimEaseCount && cap < vReach)
+            {
+                s_SimEaseSteps++;
+                if (!remembered) s_SimEases++;
+            }
             return cap;
         }
 
@@ -494,7 +541,7 @@ namespace JunctionRules.Tests
                         bool lightBlocked = false;
                         bool room = entering ? v.Reserved || lane.Yard + Reserved(vs) < lane.YardCap : SimRoom(lane, vs, v, band.b0, band.b1, step, robust, out lightBlocked, lookPast, legacy);
                         Mix(room ? 1 : 2);
-                        if (!entering && !legacy) easeCap = SimEase(v, room, band.b0, step);   // JR-T-063 (the entering hold is unchanged)
+                        if (!entering && !legacy) easeCap = SimEase(v, room, band.b0, step, canStop);   // JR-T-063 (the entering hold is unchanged)
                         if (entering && room && !v.Reserved && canStop) v.Reserved = true;
                         if (!room && canStop)
                         {

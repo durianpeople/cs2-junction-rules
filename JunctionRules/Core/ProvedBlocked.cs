@@ -100,11 +100,29 @@ namespace JunctionRules.Core
         /// <paramref name="box"/>. False = no free slot in the probe range (nothing stored: the viewer keeps 1.6.6).
         /// </summary>
         public static bool Put<T>(ref T t, int self, int selfVersion, long box, int index, int version, uint now, uint expiry) where T : struct, IAtomicWords
+            => Put(ref t, self, selfVersion, box, index, version, now, expiry, now);
+
+        /// <summary>
+        /// JR-T-063f (review 3 of JR-T-063): as <see cref="Put"/> for a record that lives only <paramref name="life"/> frames
+        /// (&lt;= <see cref="ExpiryFrames"/>), for every reader: its frame is stamped <see cref="ExpiryFrames"/> - life frames
+        /// in the past, so a reader with the table's expiry (every JR-T-057 lookup and slot claim, and the short record's own
+        /// <see cref="Find"/> with <see cref="ExpiryFrames"/>) sees it fresh for <paramref name="life"/> frames and free after.
+        /// The box anticipation's hysteresis and carry-on notes use it, so they never hold a slot a proved-blocked record could
+        /// use for longer than their own life. False = no free slot in the probe range (nothing stored).
+        /// </summary>
+        public static bool PutFor<T>(ref T t, int self, int selfVersion, long box, int index, int version, uint now, uint life) where T : struct, IAtomicWords
+        {
+            uint back = life < ExpiryFrames ? ExpiryFrames - life : 0u;
+            return Put(ref t, self, selfVersion, box, index, version, now - back, ExpiryFrames, now);
+        }
+
+        /// <summary><see cref="Put"/> with the record stamped <paramref name="stamp"/>; fresh / stale judged at <paramref name="now"/>.</summary>
+        private static bool Put<T>(ref T t, int self, int selfVersion, long box, int index, int version, uint stamp, uint expiry, uint now) where T : struct, IAtomicWords
         {
             int records = t.Length / Words;
             if (records <= 0) return false;
             int key = self + 1;
-            long mine = ((long)key << 32) | now;
+            long mine = ((long)key << 32) | stamp;
             int slot = FindSlot(ref t, self, selfVersion, box, now, expiry, out long old);
             // refresh: the record is fresh, so nobody else may take it; the compare-exchange keeps that honest
             if (slot >= 0 && t.CompareExchange(slot * Words, mine, old))
