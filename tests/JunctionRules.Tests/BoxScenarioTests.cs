@@ -56,6 +56,9 @@ namespace JunctionRules.Tests
             public int ProvedId;
             public float ProvedLine = float.NaN;
             public int ProvedStep;
+            /// <summary>JR-T-063 sim: the box line it last eased for (NaN = none) and the step (the job's ease memory, BoxEase.MemoryFrames).</summary>
+            public float EaseLine = float.NaN;
+            public int EaseStep;
 
             public SimVehicle Clone() => (SimVehicle)MemberwiseClone();
         }
@@ -312,6 +315,9 @@ namespace JunctionRules.Tests
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
             if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
+            // JR-T-063 sim: the could-stop rule (s_SimEase) with the job's hysteresis memory
+            scan.CouldStop = s_SimEase && robust && scan.LookPast;
+            if (scan.CouldStop && SimEaseRemembered(me, b0, step)) scan.EaseExtra = BoxEase.LiftMargin;
             if (!legacy) SimProvedBegin(ref scan, me, b0, b0 - b1, step, id => vs.Exists(x => x.Id == id));   // JR-T-057
             // JR-T-022: the next junction (the lane end: a light or a junction; a stop point further on) ended the look-past.
             // JR-T-022d (owner ruling 2): buildings are tested on the straight line instead (the job's FinishSight, which knows
@@ -331,7 +337,7 @@ namespace JunctionRules.Tests
                         // 0.4.10 (chains): a STANDING vehicle ahead in the box / before its line blocks (free now); a moving one goes first
                         if (robust && o.Speed < 0.5f) scan.BlockByQueued(o.Id, 1, rear - b1, o.Length);   // JR-T-057: in the box = evidence
                         else if (legacy) scan.AddQueued(o.Length);
-                        else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimTiers(o), default);   // JR-T-055: at its stop point
+                        else scan.AddQueuedSeen(o.Length, rear - b1, SimStop(o), o.Id, 1, SimTiers(o), default, SimCredit(o));   // JR-T-055: at its stop point; JR-T-063: its credit
                     }
                     else if (rear >= b1) past.Add(o);
                 }
@@ -375,15 +381,60 @@ namespace JunctionRules.Tests
             foreach (SimVehicle o in past)
             {
                 if (scan.Blocked) break;
-                float credit = o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
+                float credit = SimCredit(o);
                 if (legacy || o.Id < 0) scan.Add(o.Front - o.Length - b1, o.Length, credit, o.Id, 1);   // a light's stop line: the old call
                 else scan.AddSeen(o.Front - o.Length - b1, o.Length, credit, o.Id, 1, SimStop(o), SimTiers(o), default);   // JR-T-055
                 Extensions();
             }
             if (!legacy) scan.FinishLookPast();
             if (!legacy) SimProvedEnd(scan, me, b0, step);   // JR-T-057
+            s_SimEaseShort = scan.CouldStop && scan.HasRoom && scan.EaseShort;   // JR-T-063
+            s_SimEaseOn = scan.CouldStop;
             lightBlocked = !scan.HasRoom && scan.BlockerIndex == -1;
             return scan.HasRoom;
+        }
+
+        /// <summary>The sims' credit of a moving vehicle past the box (its braking distance at 4 m/s2 with a 0.5 s step; JR-T-063: also a followed one's).</summary>
+        private static float SimCredit(SimVehicle o) => o.Speed > 0.01f ? o.Speed * o.Speed / (2f * 4f) + o.Speed * 0.5f : 0f;
+
+        // ---- JR-T-063 sim (1.8.0 box anticipation): off = 1.7.0 exactly ----
+        /// <summary>JR-T-063 sim: the could-stop rule and the ease-off (Core BoxEase) on; off = 1.7.0.</summary>
+        private static bool s_SimEase;
+        /// <summary>JR-T-063 sim: the last SimRoom's could-stop verdict (room by 1.7.0, too little by the could-stop rule).</summary>
+        private static bool s_SimEaseShort;
+        /// <summary>JR-T-063 sim: the last SimRoom was a box test with the rule on (the job: BoxEaseCap needs the look-past setting).</summary>
+        private static bool s_SimEaseOn;
+        /// <summary>JR-T-063 sim counters: car-steps eased (cap binding), could-stop short but carried on, vehicle-steps in the model (delay).</summary>
+        private static long s_SimEases, s_SimEaseCarryOns, s_SimVehSteps;
+        /// <summary>JR-T-063 sim: count (off inside a counterfactual replay).</summary>
+        private static bool s_SimEaseCount = true;
+
+        /// <summary>JR-T-063 sim: the comfortable rate. The sims' vehicles brake at 3-5 m/s2 (realistic, softer than the game's 12-15), so 3.4 is scaled: 60 % of the vehicle's own deceleration, never above 3.4.</summary>
+        private static float SimEaseDecel(SimVehicle v) => Math.Min(BoxEase.ComfortDecel, 0.6f * v.Decel);
+
+        private static bool SimEaseRemembered(SimVehicle v, float line, int step) => v.EaseLine == line && (step - v.EaseStep) * SimDt <= BoxEase.MemoryFrames / 60f + SimDt * 0.5f;
+
+        /// <summary>
+        /// JR-T-063 sim (the job's BoxEaseApply): after the room test at <paramref name="line"/> (<paramref name="room"/> by 1.7.0,
+        /// <see cref="s_SimEaseShort"/> by the could-stop rule): too little room -> the ease cap (stops 0.5 m before the line at
+        /// <see cref="SimEaseDecel"/>) when it can still ease, else +inf (carries on / the 1.7.0 hold decides).
+        /// </summary>
+        private static float SimEase(SimVehicle v, bool room, float line, int step)
+        {
+            if (!s_SimEase || !s_SimEaseOn) return float.PositiveInfinity;
+            bool remembered = SimEaseRemembered(v, line, step);
+            if (room && !s_SimEaseShort) { if (remembered) v.EaseLine = float.NaN; return float.PositiveInfinity; }
+            float a = SimEaseDecel(v), d = line - 0.5f - v.Front;
+            bool canEase = remembered ? d > 0f : 0.5f * v.Speed * v.Speed / a + v.Speed * SimDt <= d;
+            if (!canEase)
+            {
+                if (room && s_SimEaseCount) s_SimEaseCarryOns++;
+                return float.PositiveInfinity;
+            }
+            float cap = d > 0f ? a * (-SimDt + (float)Math.Sqrt(SimDt * SimDt + 2f * d / a)) : 0f;
+            v.EaseLine = line; v.EaseStep = step;
+            if (s_SimEaseCount && cap < Math.Min(v.Speed + v.Accel * SimDt, v.VMax)) s_SimEases++;
+            return cap;
         }
 
         private static (int violations, int residual, bool drained, int served, int entered, int exited, int nose, int enteredNoRoom, int residualCommitted, int noseLight) SimRun(SimLane lane, int seed, bool robust, int steps, int drainSteps,
@@ -432,6 +483,7 @@ namespace JunctionRules.Tests
                     v.WaitingToEnter = false;
                     v.HeldByBox = false;
                     v.HeldForLight = false;
+                    float easeCap = float.PositiveInfinity;   // JR-T-063
                     foreach (var band in SimBands(lane, v.Length))
                     {
                         if (v.Front > band.b0 + 1e-3f) continue;          // inside or past: carry on (Classify Inside)
@@ -442,6 +494,7 @@ namespace JunctionRules.Tests
                         bool lightBlocked = false;
                         bool room = entering ? v.Reserved || lane.Yard + Reserved(vs) < lane.YardCap : SimRoom(lane, vs, v, band.b0, band.b1, step, robust, out lightBlocked, lookPast, legacy);
                         Mix(room ? 1 : 2);
+                        if (!entering && !legacy) easeCap = SimEase(v, room, band.b0, step);   // JR-T-063 (the entering hold is unchanged)
                         if (entering && room && !v.Reserved && canStop) v.Reserved = true;
                         if (!room && canStop)
                         {
@@ -459,6 +512,7 @@ namespace JunctionRules.Tests
                         break;                                                // the next box ahead only
                     }
                     float vNext = Math.Min(v.Speed + v.Accel * SimDt, SimVmax);
+                    vNext = Math.Min(vNext, easeCap);   // JR-T-063: eases off (never harder than its deceleration, below)
                     vNext = Math.Min(vNext, SimSafeSpeed(v, soft - v.Front));
                     vNext = Math.Max(vNext, Math.Max(0f, v.Speed - v.Decel * SimDt));   // cannot brake harder than its deceleration
                     float move = vNext * SimDt;
@@ -478,6 +532,7 @@ namespace JunctionRules.Tests
                     Mix(BitConverter.SingleToInt32Bits(v.Front));
                     ahead = v;
                 }
+                if (s_SimEaseCount) s_SimVehSteps += vs.Count;   // JR-T-063: delay
                 // turn in / leave the model
                 for (int i = vs.Count - 1; i >= 0; i--)
                 {

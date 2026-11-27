@@ -400,7 +400,7 @@ namespace JunctionRules.Tests
                 && job.IndexOf("if (!m_BoxLookPast) return float.MaxValue;", hold, StringComparison.Ordinal) < job.IndexOf("ExitZebraOf(lane", hold, StringComparison.Ordinal),
                 "ExitZebraHold tests the setting first");
             Check(job.Contains("if (!m_BoxLookPast || !ExitZebraOf(lane"), "the in-box counting test tests the setting first");
-            Check(yb.Contains("if (!BoxDriving.Holds(a, room)) return m_BoxLookPast ? ExitZebraHold(") && yb.Contains(": float.MaxValue;"),
+            Check(yb.Contains("if (roomToday && !m_BoxEaseShort)") && yb.Contains("if (!holdOn) return float.MaxValue;\n                    return m_BoxLookPast ? ExitZebraHold(") && yb.Contains(": float.MaxValue;"),   /* JR-T-063 */
                 "BoxHold: with the setting off the room-ok return is float.MaxValue as before");
             Check(yb.Contains("bool zebraWait = inBox && m_BoxLookPast && StandingAtExitZebra("), "counting: off = zebraWait false (the 1.0.1 counters)");
             Check(System.Text.RegularExpressions.Regex.Matches(job + yb + wj, @"m_ZebraGoLane = (?!Entity\.Null)").Count == 1 && job.Contains("m_ZebraGoLane = lane;"),

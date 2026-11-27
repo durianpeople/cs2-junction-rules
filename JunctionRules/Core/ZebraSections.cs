@@ -525,6 +525,34 @@ namespace JunctionRules.Core
         /// <summary>JR-T-022: the free-now rule alone would have held the car; the look-past found the room (probe).</summary>
         public bool LookPastUsed;
 
+        /// <summary>
+        /// JR-T-063 (1.8.0, owner 27 Nov 2026, yellow boxes only; Core <see cref="BoxEase"/>): the box anticipation rule is on for
+        /// this scan (a box room test with the look-past, set by the job). A seen vehicle that carries on (StopPoint) with no
+        /// visible reason to stop further ahead of it (no stop point read beyond its rear: <see cref="NoteReason"/>) could stop
+        /// at any moment: it is a CANDIDATE whose room counts its own braking distance (the credit the scan is given) instead of
+        /// the carry-on credit. Candidates never set <see cref="Blocked"/> (the 1.7.0 verdict is unchanged): after
+        /// <see cref="FinishLookPast"/>, <see cref="EaseShort"/> says the could-stop room is short and the job eases the car off.
+        /// Off (default) = 1.7.0 exactly.
+        /// </summary>
+        public bool CouldStop;
+        /// <summary>JR-T-063 hysteresis (<see cref="BoxEase.LiftMargin"/>): added to <see cref="Needed"/> for the could-stop verdict while the car is easing for this box.</summary>
+        public float EaseExtra;
+        /// <summary>JR-T-063 (after <see cref="FinishLookPast"/>): the could-stop room is short: a candidate with no visible reason ahead of it stops too soon.</summary>
+        public bool EaseShort;
+        /// <summary>JR-T-063: the binding candidate (the leader the car eases for), its braking credit (m) and its could-stop room (m).</summary>
+        public int EaseIndex, EaseVersion;
+        public float EaseCredit, EaseRoom;
+        /// <summary>JR-T-063 (probe / tests): candidates read, and how many a visible reason further ahead cleared.</summary>
+        public int EaseCandidates, EaseReasoned;
+        /// <summary>JR-T-063: most candidates kept (the least binding one gives way to a more binding newcomer).</summary>
+        public const int MaxCandidates = 4;
+        private float m_C0Rear, m_C1Rear, m_C2Rear, m_C3Rear, m_C0Pred, m_C1Pred, m_C2Pred, m_C3Pred, m_C0Credit, m_C1Credit, m_C2Credit, m_C3Credit;
+        private int m_C0Index, m_C1Index, m_C2Index, m_C3Index, m_C0Version, m_C1Version, m_C2Version, m_C3Version;
+        private int m_CandN;
+        /// <summary>JR-T-063: the furthest rear (scan coordinates) of a visible reason read so far; candidates behind it have a reason.</summary>
+        private float m_ReasonFar;
+        private bool m_HasReason;
+
         private float m_MinPred;
         private int m_MinPredIndex, m_MinPredVersion;
         /// <summary>JR-T-055: the least predicted room comes from a vehicle the car follows through the box (its refusal on a re-judge).</summary>
@@ -893,6 +921,7 @@ namespace JunctionRules.Core
             r.Sight = SightView.Begin(LookPastSightMetres, false);   // JR-T-045: the sight module (radius A1, A3 set by the caller)
             r.WalkingPace = StopPoint.DefaultWalkingPace;          // JR-T-056: the default; the job sets the setting's value
             r.BoxStart = float.NegativeInfinity;                   // JR-T-057: queued vehicles are in the box unless the caller says where it starts
+            r.EaseRoom = float.MaxValue;                           // JR-T-063
             return r;
         }
 
@@ -1060,6 +1089,13 @@ namespace JunctionRules.Core
             bool stands = fixedObstacle || !(stop > 0f);
             float at = stands ? rear : rear + stop;   // its rear where it stands
             float atFree = at - m_Occupied;
+            // JR-T-063 (owner 27 Nov 2026): a stop point read here is a visible reason for every vehicle behind it; a vehicle that
+            // carries on is a could-stop candidate (its own braking distance) unless a reason is read beyond it
+            if (CouldStop)
+            {
+                if (!carriesOn) NoteReason(rear);
+                else AddCandidate(rear, c, index, version);
+            }
             // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / stopping, a red stop line): the vehicles
             // before it pack nose to tail behind its stop point, never in a no-stop zone (zebra, other box, junction)
             byte push = 0;
@@ -1148,7 +1184,21 @@ namespace JunctionRules.Core
 
         /// <summary>JR-T-061s: as above with the size tiers (<see cref="VehicleTier.Pack"/>; the part's own tier decides what it hides).</summary>
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box)
+            => AddQueuedSeen(length, rear, stop, index, version, tiers, box, float.NaN);
+
+        /// <summary>
+        /// JR-T-063: as above with its braking credit (m, its own braking distance at its speed: CarData.m_Braking,
+        /// GetBrakingDistance; NaN = not known: never a could-stop candidate). With <see cref="CouldStop"/>, a followed vehicle that
+        /// carries on with no visible reason further ahead could stop at its rear + credit (<see cref="EaseShort"/>).
+        /// </summary>
+        public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box, float credit)
         {
+            if (LookPastOn && !Blocked && CouldStop)
+            {
+                float qr = float.IsNaN(rear) ? 0f : rear;
+                if (stop < StopPoint.CarriesOn) NoteReason(qr);
+                else if (!float.IsNaN(credit)) AddCandidate(qr, credit, index, version);
+            }
             if (LookPastOn && !Blocked)
             {
                 int part = VehicleTier.PartOf(tiers);
@@ -1213,6 +1263,88 @@ namespace JunctionRules.Core
         /// </summary>
         public void FinishLookPast()
         {
+            // JR-T-063: the could-stop verdict over the candidates no visible reason cleared (a reason read beyond their rear)
+            EaseShort = false;
+            if (!CouldStop || !LookPastOn || Blocked) return;
+            float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
+            for (int k = 0; k < m_CandN; k++)
+            {
+                GetCandidate(k, out float r, out float p, out float cr, out int ci, out int cv);
+                if (m_HasReason && r < m_ReasonFar) { EaseReasoned++; continue; }
+                if (p < EaseRoom) { EaseRoom = p; EaseIndex = ci; EaseVersion = cv; EaseCredit = cr; }
+            }
+            EaseShort = EaseRoom < need;
+        }
+
+        /// <summary>JR-T-063: a stop point (standing / braking vehicle or queue, red stop line) read at <paramref name="rear"/>: a visible reason for every vehicle behind it.</summary>
+        private void NoteReason(float rear)
+        {
+            if (!m_HasReason || rear > m_ReasonFar) m_ReasonFar = rear;
+            m_HasReason = true;
+        }
+
+        /// <summary>
+        /// JR-T-063: a vehicle that carries on, read at <paramref name="rear"/> with braking credit <paramref name="credit"/>: if no
+        /// reason is read beyond it, it could stop at rear + credit; the vehicles read before it pack behind that point.
+        /// </summary>
+        private void AddCandidate(float rear, float credit, int index, int version)
+        {
+            EaseCandidates++;
+            float at = rear + (credit > 0f ? credit : 0f);
+            float pred = at - m_Occupied;
+            if (m_ZoneS.Count > 0)
+            {
+                float packed = PackedRoom(at, out _);
+                if (packed < pred) pred = packed;
+            }
+            int slot = m_CandN;
+            if (slot >= MaxCandidates)
+            {
+                // full: the least binding candidate gives way
+                slot = -1;
+                float worst = pred;
+                for (int k = 0; k < MaxCandidates; k++)
+                {
+                    GetCandidate(k, out _, out float p, out _, out _, out _);
+                    if (p > worst) { worst = p; slot = k; }
+                }
+                if (slot < 0) return;
+            }
+            else m_CandN++;
+            switch (slot)
+            {
+                case 0: m_C0Rear = rear; m_C0Pred = pred; m_C0Credit = credit; m_C0Index = index; m_C0Version = version; break;
+                case 1: m_C1Rear = rear; m_C1Pred = pred; m_C1Credit = credit; m_C1Index = index; m_C1Version = version; break;
+                case 2: m_C2Rear = rear; m_C2Pred = pred; m_C2Credit = credit; m_C2Index = index; m_C2Version = version; break;
+                default: m_C3Rear = rear; m_C3Pred = pred; m_C3Credit = credit; m_C3Index = index; m_C3Version = version; break;
+            }
+        }
+
+        private readonly void GetCandidate(int k, out float rear, out float pred, out float credit, out int index, out int version)
+        {
+            switch (k)
+            {
+                case 0: rear = m_C0Rear; pred = m_C0Pred; credit = m_C0Credit; index = m_C0Index; version = m_C0Version; return;
+                case 1: rear = m_C1Rear; pred = m_C1Pred; credit = m_C1Credit; index = m_C1Index; version = m_C1Version; return;
+                case 2: rear = m_C2Rear; pred = m_C2Pred; credit = m_C2Credit; index = m_C2Index; version = m_C2Version; return;
+                default: rear = m_C3Rear; pred = m_C3Pred; credit = m_C3Credit; index = m_C3Index; version = m_C3Version; return;
+            }
+        }
+
+        /// <summary>
+        /// JR-T-063: a candidate with no reason read beyond it yet is short of the room: the scan must read on to the sight edge
+        /// (a reason further on would clear it), not stop at the packed reach.
+        /// </summary>
+        private readonly bool CandidatePending()
+        {
+            if (!CouldStop) return false;
+            float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
+            for (int k = 0; k < m_CandN; k++)
+            {
+                GetCandidate(k, out float r, out float p, out _, out _, out _);
+                if (p < need && !(m_HasReason && r < m_ReasonFar)) return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -1330,6 +1462,8 @@ namespace JunctionRules.Core
             if (Blocked) return true;
             if (!LookPastOn) return pathRead >= Needed + m_Occupied;
             // JR-T-029: nothing beyond the sight is read; a blocker past the packed reach (no-stop zones skipped) leaves the room
+            // JR-T-063: while a short could-stop candidate waits for a visible reason, read on to the sight edge
+            if (CandidatePending()) return pathRead >= SightLeft;
             return pathRead >= SightLeft || pathRead >= PackedReach();
         }
 

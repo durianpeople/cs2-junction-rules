@@ -6,7 +6,7 @@
 // tools/vanilla_rules.json (and DEVIATIONS.md) and run `python3 tools/vanilla_copy.py generate`.
 // Changes applied: R-01, R-02, R-03, D-01 (see DEVIATIONS.md). Logic is otherwise the game's, unchanged.
 // Exception: hand-written code only inside '// JR-STAGE2 BEGIN <id>' ... '// JR-STAGE2 END' blocks
-// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59; see DEVIATIONS.md). `check` proves everything outside them is the above.
+// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59, S2-60; see DEVIATIONS.md). `check` proves everything outside them is the above.
 // ==== end of header; the code below is the game's, changed only as listed in DEVIATIONS.md ====
 
 using System.Runtime.CompilerServices;
@@ -1835,6 +1835,19 @@ public class JRCarNavigationSystem : GameSystemBase
 			}
 			goto IL_0a0a;
 			IL_09cd:
+			// JR-STAGE2 BEGIN S2-60: JR-T-063 (1.8.0) yellow-box anticipation: the game's look-ahead ends ~20 m past the car's own braking distance, too short to ease at a comfortable rate; read on along the navigation lanes up to the comfortable stop distance and ease off before a box whose room is short (the vehicle ahead could stop, no visible reason to keep going)
+			if (laneIterator.m_JR.m_BoxRule && !JunctionRules.Core.ExitGiveWay.IsEmergency(laneIterator.m_Priority))
+			{
+				float jrEaseAhead = laneIterator.m_JR.BoxEaseAhead(laneIterator.m_PrefabCar, num2, num, laneIterator.m_SafeTimeStep, laneIterator.m_SpeedRange, laneIterator.m_MaxSpeed, math.select(0.9f, 0.4f, isBicycle), entity, ref laneIterator.m_CarLaneData, ref laneIterator.m_LaneObjectData, ref laneIterator.m_CurveData, ref laneIterator.m_MovingData, ref laneIterator.m_ControllerData, ref laneIterator.m_PrefabRefData, ref laneIterator.m_PrefabObjectGeometryData, ref laneIterator.m_PrefabCarData, ref laneIterator.m_LaneOverlapData, ref laneIterator.m_PedestrianLaneData);
+				if (jrEaseAhead < laneIterator.m_MaxSpeed)
+				{
+					laneIterator.m_MaxSpeed = jrEaseAhead;
+					laneIterator.m_Blocker = laneIterator.m_JR.EaseAheadBlocker;
+					laneIterator.m_BlockerType = BlockerType.Continuing;
+					if (jrWhyOn) laneIterator.m_Why.Bind(laneIterator.m_JR.EaseAheadRule, jrEaseAhead, JunctionRules.Stage2.JRWhy.Key(laneIterator.m_Blocker), JunctionRules.Stage2.JRWhy.Key(currentLane.m_Lane), laneIterator.m_JR.EaseAheadDistance, laneIterator.m_JR.EaseAheadExtra);
+				}
+			}
+			// JR-STAGE2 END
 			// JR-STAGE2 BEGIN S2-30: 0.4.4 vehicles leaving buildings give way: a vehicle on a building's Connection lane (spawn location / car park gate) whose next lane is a public road lane waits until the lanes it crosses / merges into are clear and, at a boxed exit, there is room past the band
 			if (jrWhyOn) JunctionRules.Stage2.JRWhy.Settle(ref laneIterator.m_Why, laneIterator.m_MaxSpeed, laneIterator.m_Blocker, laneIterator.m_BlockerType, currentLane.m_Lane);   // JR-T-025: the lanes iterated so far
 			if (laneIterator.m_JR.m_ExitRule && (currentLane.m_LaneFlags & Game.Vehicles.CarLaneFlags.Connection) != 0 && navigationLanes.Length > 0)

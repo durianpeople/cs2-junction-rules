@@ -294,7 +294,11 @@ namespace JunctionRules.Core
         public const int StopFramesMatched = FeedingScans + 82;
         /// <summary>JR-T-055b (review F1): moving seen vehicles whose frame ring could not be matched (read as not braking: carries on). Should be near 0.</summary>
         public const int StopFramesUnmatched = FeedingScans + 83;
-        public const int Count = FeedingScans + 84;
+        /// <summary>JR-T-063 (1.8.0, owner 27 Nov 2026): car-steps a car eased off before a yellow box (comfortable-stop cap: not enough room, the vehicle ahead could stop with no visible reason to keep going, or no room).</summary>
+        public const int BoxEases = FeedingScans + 84;
+        /// <summary>JR-T-063: car-steps the could-stop room past a box was short but the car was too close / too fast to ease at the comfortable rate: it carried on as 1.7.0 (never a hard stop).</summary>
+        public const int BoxEaseCarryOns = FeedingScans + 85;
+        public const int Count = FeedingScans + 86;
 
         /// <summary>Speed (m/s) under which a car counts as standing.</summary>
         public const float StandingSpeed = 0.5f;
@@ -491,6 +495,9 @@ namespace JunctionRules.Core
                    // JR-T-055b (review F1): brake-light reads of moving seen vehicles (frame ring matched / not matched: unmatched read as carrying on)
                    (lookPastMask >= 2 || deltas[StopFramesUnmatched] > 0 ? "; brake lights read from the frame ring " + deltas[StopFramesMatched].ToString(ci)
                        + " (not matched, read as carrying on " + deltas[StopFramesUnmatched].ToString(ci) + ")" : "") +
+                   // JR-T-063: box anticipation (look-past setting on in this window)
+                   (lookPastMask >= 2 || deltas[BoxEases] > 0 || deltas[BoxEaseCarryOns] > 0 ? "; eased off before a box (the vehicle ahead could stop, no visible reason to keep going) " + deltas[BoxEases].ToString(ci)
+                       + " (too close / too fast to ease, carried on " + deltas[BoxEaseCarryOns].ToString(ci) + ")" : "") +
                    "; " + points;
         }
     }

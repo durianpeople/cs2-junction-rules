@@ -211,9 +211,9 @@ namespace JunctionRules.Tests
                 "timing line: exit waits, go decisions, emergency passthroughs");
             Check(!Stage2Counters.Format(1, d, 0, 0, 0, 1).Contains("building exits:") && Stage2Counters.Format(1, d, 0, 0, 0, 1).Contains("give way off"), "setting off: no exit counters, says off");
             Check(!Stage2Counters.Format(1, d).Contains("leaving buildings"), "0.4.3 callers (no exit mask): unchanged text");
-            Check(Stage2Counters.ExitCapHits == Stage2Counters.Count - 54 && Stage2Counters.ExitJoinArea == Stage2Counters.ExitCapHits + 1 && Stage2Counters.ExitJoinOther == Stage2Counters.Count - 51 && Stage2Counters.ExitHeld == Stage2Counters.EntranceHeldLeaving + 1, "exit counters appended after the 0.4.3 ones");
-            Check(Stage2Counters.ExitJoinSpawnPoint == Stage2Counters.ExitJoinOther + 1 && Stage2Counters.ExitCapVehicles == Stage2Counters.Count - 43, "0.4.7 G1 counters appended after 0.4.6 (the G3 counter after them)"); 
-            Check(Stage2Counters.ExitRoadStart == Stage2Counters.BoxSpotRoomWaits + 1 && Stage2Counters.ExitRoadStart == Stage2Counters.Count - 41 && Stage2Counters.ExitHeldBeforeSidewalk == Stage2Counters.ExitRoadStart + 1 && Stage2Counters.ExitStuckOnRoad == Stage2Counters.Count - 36 && Stage2Counters.EntranceHeldEntering == Stage2Counters.Count - 35 && Stage2Counters.ExitDriveLate == Stage2Counters.Count - 34, "review F1 counter after G3; 0.4.8 sidewalk counters, then the two 0.4.9 counters, then the 0.4.10 G19 / nose / standing-inside counters, then the 0.4.11 G21 entry counters at the end");
+            Check(Stage2Counters.ExitCapHits == Stage2Counters.Count - 56 && Stage2Counters.ExitJoinArea == Stage2Counters.ExitCapHits + 1 && Stage2Counters.ExitJoinOther == Stage2Counters.Count - 53 && Stage2Counters.ExitHeld == Stage2Counters.EntranceHeldLeaving + 1, "exit counters appended after the 0.4.3 ones");
+            Check(Stage2Counters.ExitJoinSpawnPoint == Stage2Counters.ExitJoinOther + 1 && Stage2Counters.ExitCapVehicles == Stage2Counters.Count - 45, "0.4.7 G1 counters appended after 0.4.6 (the G3 counter after them)"); 
+            Check(Stage2Counters.ExitRoadStart == Stage2Counters.BoxSpotRoomWaits + 1 && Stage2Counters.ExitRoadStart == Stage2Counters.Count - 43 && Stage2Counters.ExitHeldBeforeSidewalk == Stage2Counters.ExitRoadStart + 1 && Stage2Counters.ExitStuckOnRoad == Stage2Counters.Count - 38 && Stage2Counters.EntranceHeldEntering == Stage2Counters.Count - 37 && Stage2Counters.ExitDriveLate == Stage2Counters.Count - 36, "review F1 counter after G3; 0.4.8 sidewalk counters, then the two 0.4.9 counters, then the 0.4.10 G19 / nose / standing-inside counters, then the 0.4.11 G21 entry counters at the end");
             long[] rs = new long[Stage2Counters.Count];
             rs[Stage2Counters.ExitRoadStart] = 3;
             string rsOn = Stage2Counters.Format(2, rs, 2, 2, 2, 2);
@@ -239,8 +239,9 @@ namespace JunctionRules.Tests
             string b29 = s29 < 0 ? "" : it.Substring(s29, it.IndexOf("// JR-STAGE2 END", s29, StringComparison.Ordinal) - s29);
             Check(b29.Contains("if (m_JR.m_ExitRule)") && !b29.Contains("m_BoxRule"), "S2-29 gap check gated on the exit setting only, never on a box");
             int s30 = nav.IndexOf("// JR-STAGE2 BEGIN S2-30", StringComparison.Ordinal);
-            Check(s30 > 0 && nav.LastIndexOf("IL_09cd:", s30, StringComparison.Ordinal) > s30 - 40 && nav.IndexOf("navigation.m_MaxSpeed = laneIterator.m_MaxSpeed;", s30, StringComparison.Ordinal) > s30,
-                "S2-30 right after IL_09cd, before the max speed is taken");
+            int s60 = nav.IndexOf("// JR-STAGE2 BEGIN S2-60", StringComparison.Ordinal);   // JR-T-063: the box look-ahead first, then S2-30
+            Check(s30 > 0 && s60 > 0 && s60 < s30 && nav.LastIndexOf("IL_09cd:", s60, StringComparison.Ordinal) > s60 - 40 && nav.LastIndexOf("// JR-STAGE2 END", s30, StringComparison.Ordinal) > s60 && nav.LastIndexOf("// JR-STAGE2 END", s30, StringComparison.Ordinal) > s30 - 40 && nav.IndexOf("navigation.m_MaxSpeed = laneIterator.m_MaxSpeed;", s30, StringComparison.Ordinal) > s30,
+                "S2-30 right after IL_09cd (after JR-T-063 S2-60), before the max speed is taken");
             string b30 = s30 < 0 ? "" : nav.Substring(s30, nav.IndexOf("// JR-STAGE2 END", s30, StringComparison.Ordinal) - s30);
             Check(b30.Contains("m_JR.m_ExitRule") && !b30.Contains("m_BoxRule"), "S2-30 gated on the exit setting only");
             int s31 = nav.IndexOf("// JR-STAGE2 BEGIN S2-31", StringComparison.Ordinal);

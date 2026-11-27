@@ -336,6 +336,12 @@
           "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 1
         },
         "reason": "1.1.1 (JR-T-025, why slowed): Execute, right after UpdateNavigationTarget: the tracked car only (m_JRWhyOn and its entity) resolves its record against its final limit and writes the one shared slot (Stage2/JRWhy.Write, seqlock). No other car writes; nothing changes the car's driving."
+      },
+      "S2-60": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 1
+        },
+        "reason": "1.8.0 (JR-T-063, owner 27 Nov 2026, yellow-box anticipation): UpdateNavigationTarget at IL_09cd, right before S2-30: the game's look-ahead ends 20 m past the car's stock braking distance, too short to ease off at a comfortable rate; with the box rule (not on-duty emergency vehicles) BoxEaseAhead reads on along the navigation lanes up to the comfortable stop distance (BoxEase.LookAhead, at most MaxLookLanes lanes) and runs the box test on each; a lower limit (the ease cap, or the 1.7.0 hold) sets m_MaxSpeed, the blocker (Continuing) and the why. Look-past off = one bool test, nothing changes."
       }
     }
   }

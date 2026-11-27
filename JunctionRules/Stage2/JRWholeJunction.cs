@@ -259,6 +259,15 @@ namespace JunctionRules.Stage2
         private float m_BoxSpotWaitSpeed;
         /// <summary>JR-T-013b (G3; 1.5.0 every boxed lane): this car-step a car was held at its spot in the box because its exit had no room (S2-37).</summary>
         private bool m_HasBoxSpotRoom;
+        // JR-T-063: the last box room test's could-stop verdict (HasRoomPast with couldStop), for the ease in JRYellowBox
+        private bool m_BoxEaseShort;
+        private bool m_BoxEaseRemembered;
+        private Entity m_BoxEaseLeader;
+        private float m_BoxEaseCredit;
+        private long m_BoxEaseKey;
+        // JR-T-063 (probe): counted this update: eases / could-stop short but too close or too fast to ease (carries on)
+        private bool m_HasBoxEase;
+        private bool m_HasBoxEaseCarryOn;
         private float m_BoxSpotRoomSpeed;
         private bool m_HasEntranceMain;
         private float m_EntranceMainSpeed;
@@ -951,15 +960,30 @@ namespace JunctionRules.Stage2
             ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars,
             ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, bool sideObstacles = false, bool freeNow = false,
-            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false, bool joinRoom = false)
+            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false, bool joinRoom = false, bool couldStop = false)
         {
             RoomScan scan = RoomScan.Begin(m_VehicleLength, m_RoomMargin);
+            m_BoxEaseShort = false;
             // 0.4.10 (G19): yellow boxes count only room that is free now (no credit for a moving queue); zebras keep the credit.
             scan.FreeNow = freeNow;
             // JR-T-022: box room tests look past the car in front (setting); off = exactly the 1.0.1 scan. JR-T-022e: lookPast
             // false = a pure free-now verdict with the setting on (the exit zebra wait's re-ask): no credit, no sight test, no
             // building query, no hidden-vehicle hold.
             scan.LookPast = freeNow && m_BoxLookPast && lookPast;
+            // JR-T-063 (owner 27 Nov 2026, yellow boxes only): the box room tests (junction / entrance boxes, the spot re-check)
+            // ask of each leader read with no visible reason ahead of it whether it could stop (RoomScan.CouldStop)
+            scan.CouldStop = couldStop && scan.LookPast;
+            long easeKey = 0L;
+            bool easeMemory = scan.CouldStop && m_HasProvedTable;
+            if (easeMemory)
+            {
+                // JR-T-063 (rule 3): hysteresis: easing for this box last update -> the could-stop room must clear the need by the lift margin
+                easeKey = BoxEase.MemoryKey(ProvedBlocked.BoxKey(lane.Index, boxNode.Index));
+                TableWords ew = ProvedWords();
+                m_BoxEaseRemembered = ProvedBlocked.Find(ref ew, self.Index, self.Version, easeKey, m_EventFrame, BoxEase.MemoryFrames, out _, out _);
+                if (m_BoxEaseRemembered) scan.EaseExtra = BoxEase.LiftMargin;
+            }
+            else m_BoxEaseRemembered = false;
             // JR-T-040: the settings (defaults = the 1.5.0 constants)
             scan.Sight = SightView.Begin(m_Tuning);   // JR-T-045: the one sight module; JR-T-049: with the building shadow inset
             scan.Sight.SetSelf(self.Index, self.Version);
@@ -1108,6 +1132,20 @@ namespace JunctionRules.Stage2
                     ProvedBlocked.Put(ref words, self.Index, self.Version, provedBox, scan.EvidenceIndex, scan.EvidenceVersion, m_EventFrame, ProvedBlocked.ExpiryFrames);
                 else if (scan.ProvedOutcome == ProvedBlocked.Clear)
                     ProvedBlocked.Remove(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames);
+            }
+            if (scan.CouldStop)
+            {
+                // JR-T-063: the could-stop verdict (only where the 1.7.0 rule found room; the caller decides ease / carry on)
+                m_BoxEaseShort = scan.HasRoom && scan.EaseShort;
+                m_BoxEaseLeader = default;
+                m_BoxEaseLeader.Index = scan.EaseIndex; m_BoxEaseLeader.Version = scan.EaseVersion;
+                m_BoxEaseCredit = scan.EaseCredit;
+                m_BoxEaseKey = easeKey;
+                if (easeMemory && !m_BoxEaseShort && m_BoxEaseRemembered)
+                {
+                    TableWords ew = ProvedWords();
+                    ProvedBlocked.Remove(ref ew, self.Index, self.Version, easeKey, m_EventFrame, ProvedBlocked.ExpiryFrames);   // lifted: room opened
+                }
             }
             NoteRoomBlocker(scan);
             m_FreeNowHeld = scan.HeldForMovingQueue;
@@ -1606,8 +1644,12 @@ namespace JunctionRules.Stage2
                         // JR-T-040 (owner rule B, replaces JR-T-022f): a blocking vehicle queued ahead blocks the view with its footprint
                         VehicleBox qb = sight != null && scan.HasEye ? Footprint(e, o.m_CurvePosition.x, inverse, hasCurve, curve, g, sight) : default;
                         float qv = ForwardSpeed(e, o.m_CurvePosition.x, inverse, hasCurve, curve, ref moving);
+                        // JR-T-063: its own braking distance at its speed (stock braking, CarData) = its credit if no visible reason is read beyond it
+                        float qCredit = float.NaN;
+                        if (scan.CouldStop && qv > 0.001f && prefabRefs.TryGetComponent(lw, out PrefabRef lpr) && prefabCars.TryGetComponent(lpr.m_Prefab, out CarData lcd))
+                            qCredit = VehicleUtils.GetBrakingDistance(lcd, qv, safeTimeStep);
                         scan.AddQueuedSeen(MathUtils.Size(g.m_Bounds.z), baseDistance + d + g.m_Bounds.min.z, StopTravel(lw, qv, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames),
-                            lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb);   // JR-T-061s: size tiers
+                            lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit);   // JR-T-061s: size tiers
                         continue;
                     }
                     scan.AddQueued(MathUtils.Size(g.m_Bounds.z));
@@ -2418,7 +2460,10 @@ namespace JunctionRules.Stage2
                     TraceWrite(m_TraceRing, entity, m_LastBlocker, ExitTrace.Pack(ExitTrace.Event.BoxNose, ExitPaths.Path.Drive, ExitPaths.LaneKind.DriveLane, ExitGiveWay.Decision.Go,
                         0, true), frame, m_NoseOwner, math.float2(m_NoseFront, 0f));
             }
-            if (m_BoxNoseLight && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxNoseAtLight, 1);   // 0.4.12 (G29): game's amber rule, apart
+            if (m_BoxNoseLight && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxNoseAtLight, 1);
+            // JR-T-063: box anticipation (one per car-step: eased off before a box / could-stop short but carried on)
+            if (m_HasBoxEase) Add(counters, Stage2Counters.BoxEases, 1);
+            else if (m_HasBoxEaseCarryOn) Add(counters, Stage2Counters.BoxEaseCarryOns, 1);   // 0.4.12 (G29): game's amber rule, apart
             if (m_BoxStoodInside && !turnSpot && currentSpeed < Stage2Counters.StandingSpeed) Add(counters, Stage2Counters.BoxStoodInside, 1);
             // 0.4.7: the cap hits by kind (lane cap: go; vehicle cap: wait).
             if (m_ExitLaneCap) Add(counters, Stage2Counters.ExitCapLanes, 1);

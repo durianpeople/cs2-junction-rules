@@ -242,7 +242,7 @@ namespace JunctionRules.Tests
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             int Count(string s, string x) { int n = 0, i = 0; while ((i = s.IndexOf(x, i, StringComparison.Ordinal)) >= 0) { n++; i += x.Length; } return n; }
             // the memory acts only at the three box ENTRY room tests; never at the in-box spot test (cars in the box drive on)
-            Check(Count(yb, "proved: true") == 2 && Count(eg, "proved: true") == 1 && Count(wj, "proved: true") == 0 && !zd.Contains("proved:") && !zw.Contains("proved:"),
+            Check(Count(yb, "proved: holdOn, couldStop: true") == 1 && Count(yb, "proved: holdOnB, couldStop: true") == 1 && Count(yb, "proved: true") == 0 &&   /* JR-T-063: entry tests while the 1.7.0 hold bites (an ease-only test never touches the memory) */ Count(eg, "proved: true") == 1 && Count(wj, "proved: true") == 0 && !zd.Contains("proved:") && !zw.Contains("proved:"),
                 "proved-blocked: junction box line + band line (JRYellowBox) and a vehicle leaving into a band (JRExitGiveWay) only");
             int spot = yb.IndexOf("bool room = HasRoomPast(lane, 1f, inverse, length, math.max(0f, m_Stretch.CurveX)", StringComparison.Ordinal);
             Check(spot > 0 && !yb.Substring(spot, yb.IndexOf(';', spot) - spot).Contains("proved"),

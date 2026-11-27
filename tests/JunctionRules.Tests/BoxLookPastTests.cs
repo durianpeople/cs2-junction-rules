@@ -62,12 +62,14 @@ namespace JunctionRules.Tests
                 if (ahead != null) soft = Math.Min(soft, ahead.Front - ahead.Length - 1f + SimMinStop(ahead));
                 if (!isOpen && !sc.HardStop && v.Front <= sc.Sink + 1e-3f && SimCanStop(v, sc.Sink - v.Front)) soft = sc.Sink;
                 v.HeldByBox = false;
+                float easeCap = float.PositiveInfinity;   // JR-T-063
                 foreach (var band in SimBands(lane, v.Length))
                 {
                     if (v.Front > band.b0 + 1e-3f) continue;
                     if (v.IgnoreLine == band.b0) break;   // counterfactual: this one hold ignored
                     bool canStop = SimCanStop(v, band.b0 - v.Front);
                     bool room = SimRoom(lane, vs, v, band.b0, band.b1, step, true, out _, lookPast);
+                    easeCap = SimEase(v, room, band.b0, step);   // JR-T-063 (before the second, look-past-off read below)
                     v.LastLookAdmit = lookPast && room && !SimRoom(lane, vs, v, band.b0, band.b1, step, true, out _, false);
                     if (!room && canStop)
                     {
@@ -78,6 +80,7 @@ namespace JunctionRules.Tests
                     break;
                 }
                 float vNext = Math.Min(v.Speed + v.Accel * SimDt, v.VMax);
+                vNext = Math.Min(vNext, easeCap);   // JR-T-063
                 vNext = Math.Min(vNext, SimSafeSpeed(v, soft - v.Front));
                 vNext = Math.Max(vNext, Math.Max(0f, v.Speed - v.Decel * SimDt));
                 float move = vNext * SimDt;
@@ -123,13 +126,19 @@ namespace JunctionRules.Tests
             SimVehicle me = vs.Find(x => x.Id == id);
             me.IgnoreLine = line;
             float end = LpBandEnd(sc.Lane, me.Length, line);
-            for (int k = 0; k < 600; k++)
+            bool count = s_SimEaseCount;
+            s_SimEaseCount = false;   // JR-T-063: a replay is not counted
+            try
             {
-                LpStep(sc, vs, open, from + k, lookPast);
-                if (!vs.Contains(me) || me.Front - me.Length > end + 0.01f) return true;
-                if (me.Speed < 0.01f) return false;
+                for (int k = 0; k < 600; k++)
+                {
+                    LpStep(sc, vs, open, from + k, lookPast);
+                    if (!vs.Contains(me) || me.Front - me.Length > end + 0.01f) return true;
+                    if (me.Speed < 0.01f) return false;
+                }
+                return false;
             }
-            return false;
+            finally { s_SimEaseCount = count; }
         }
 
         private struct LpResult
@@ -166,6 +175,7 @@ namespace JunctionRules.Tests
             {
                 history.Add(LpClone(w.Vs));
                 LpStep(sc, w.Vs, open, step, lookPast);
+                if (s_SimEaseCount) s_SimVehSteps += w.Vs.Count;   // JR-T-063: delay
                 foreach (SimVehicle v in w.Vs)
                 {
                     if (v.HeldByBox)
@@ -609,7 +619,7 @@ namespace JunctionRules.Tests
             // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints
             Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox) SightCut(ref scan, navCurve,")
                 && wj.Contains("credit, who.Index, who.Version, stop, tiers, in vb);")
-                && wj.Contains("lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb);")
+                && wj.Contains("lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit);")   /* JR-T-063: + its credit */
                 && !wj.Contains("GuaranteedTravel")
                 && wj.Contains("int tiers = SightTiers(e, who, pr.m_Prefab, g, ref prefabCars, sight);"),
                 "job: sight radius per path lane from the driver's position; JR-T-061s: each part's size tier (Core VehicleTier from the prefab's SizeClass and size), for vehicles past and queued in the box");
@@ -636,7 +646,7 @@ namespace JunctionRules.Tests
             string flip = gs.Step(JunctionGapRule.Stock, false, out int m2, boxObey: true, boxLookPast: false);
             Check(flip != null && flip.Contains("switched") && (m1 & Stage2Mode.BoxLookPast) != 0 && (m2 & Stage2Mode.BoxLookPast) == 0 && Stage2Mode.RuleName(m1).Contains("looking past the car in front"),
                 "turning the setting on / off is logged as a rule switch");
-            Check(Stage2Counters.BoxLookPastAdmitted == Stage2Counters.Count - 8 && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 2).Contains("let into a box by looking past the car in front")
+            Check(Stage2Counters.BoxLookPastAdmitted == Stage2Counters.Count - 10 && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 2).Contains("let into a box by looking past the car in front")
                 && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 3).Contains("let into a box by looking past the car in front"),
                 "probe counter at the end, on the timing line (setting on / switched in the window)");
             // JR-T-022c (review finding 2): with the setting off the timing line is the 1.0.1 text

@@ -99,9 +99,15 @@ namespace JunctionRules.Stage2
             m_HasBoxCurves = true;
             m_BoxPedestrians = pedestrianLanes;   // 0.4.12 (G29): for SkipStockRoomHold's G22 test (S2-54)
             m_HasBoxPedestrians = true;
-            if (!m_BoxLookups || !carLanes.HasComponent(lane)) return float.MaxValue;
             float start = StretchGeometry.ToDriving(curveOffset.x, inverse);
             float end = StretchGeometry.ToDriving(curveOffset.y, inverse);
+            if (!m_EaseProbing)
+            {
+                // JR-T-063: the last lane the iteration reached and the game distance to the end of its span (S2-60 reads on from there)
+                m_EaseSeenLane = lane;
+                m_EaseSeenEnd = distance + laneLength * (end - start);
+            }
+            if (!m_BoxLookups || !carLanes.HasComponent(lane)) return float.MaxValue;
             // The game's num5 formula: stop distance to driving coordinate u = (distance - margin) + length * (u - start).
             float wait0 = distance - margin;
             if (m_NodeLaneData.HasComponent(lane))
@@ -147,24 +153,64 @@ namespace JunctionRules.Stage2
                 BoxDriving.Approach a = BoxDriving.Classify(inBox, wait, margin, VehicleUtils.GetBrakingDistance(car, currentSpeed, timeStep));
                 if (a != BoxDriving.Approach.Check) return float.MaxValue;
                 float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, wait, safeTimeStep), speedRange);
-                if (!(hold < currentMax)) return float.MaxValue;
+                // JR-T-063 (owner 27 Nov 2026, rule 2): the comfortable-stop cap at the line; the room test runs once either limit bites
+                float ease = BoxEaseCap(wait, margin, safeTimeStep, speedRange);
+                bool holdOn = hold < currentMax;
+                if (!holdOn && !(ease < currentMax)) return float.MaxValue;
                 // 0.4.10 (G19): room free NOW past the box (no credit for a moving queue). 1.5.0 (JR-T-038): no turner exception for
                 // vehicles standing ahead on its path in the box (the 0.4.10 Highway Code 174 chain went with the turn spot).
+                // JR-T-063: an ease-only test (the 1.7.0 hold not yet biting) never touches the JR-T-057 memory (proved: holdOn).
+                Entity keepJ = m_LastBlocker;
                 bool room = HasRoomPast(lane, 1f, inverse, laneLength, 0f, owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                    frontToStart: wait0 + margin + laneLength * (1f - start), proved: true);   // JR-T-022 sight: front bumper to the box's far end; JR-T-057 box entry
-                // JR-T-024 (look-past setting only): the box lets the car in; people on its exit zebra may still hold it at the line
-                if (!BoxDriving.Holds(a, room)) return m_BoxLookPast ? ExitZebraHold(lane, laneLength, inverse, hold, margin, owner.m_Owner, wait0 + margin + laneLength * (1f - start),
-                    self, safeTimeStep, ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars,
-                    ref overlapData, ref pedestrianLanes) : float.MaxValue;
+                    frontToStart: wait0 + margin + laneLength * (1f - start), proved: holdOn, couldStop: true);   // JR-T-022 sight: front bumper to the box's far end; JR-T-057 box entry
+                bool roomToday = !BoxDriving.Holds(a, room);
+                if (roomToday && !m_BoxEaseShort)
+                {
+                    // JR-T-024 (look-past setting only): the box lets the car in; people on its exit zebra may still hold it at the line
+                    if (!holdOn) return float.MaxValue;
+                    return m_BoxLookPast ? ExitZebraHold(lane, laneLength, inverse, hold, margin, owner.m_Owner, wait0 + margin + laneLength * (1f - start),
+                        self, safeTimeStep, ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars,
+                        ref overlapData, ref pedestrianLanes) : float.MaxValue;
+                }
                 // 0.4.11 (G22, owner): a car from the lowest-priority approach may enter although its exit lane is full when the
                 // spot where it would wait (whole body) crosses only paths into that same exit lane (Core/SameExitException.cs).
+                // JR-T-063: it admits an easing car too (kept: the same test; counted only where 1.7.0 found no room)
                 if (SameExitAdmits(lane, owner.m_Owner, laneLength, inverse, start, self, ref carLanes, ref laneObjects, ref curves, ref controllers, ref prefabRefs, ref geometries, ref overlapData, ref pedestrianLanes, ref moving))
                 {
+                    if (roomToday) { m_LastBlocker = keepJ; return float.MaxValue; }
                     m_BoxSameExitEntry = true;
                     if (m_LastAdmitZebra) m_SameExitZebraTail = true;   // 0.4.12 owner decision revised (counter)
                     return float.MaxValue;
                 }
+                // JR-T-063 (rule 2): not enough room (could-stop short, or no room) -> ease off when it still can, else carry on
+                float eased = BoxEaseApply(roomToday, ease, currentMax, currentSpeed, wait, margin, safeTimeStep, self, WhyRule.JrBoxRoom, wait);
+                if (roomToday)
+                {
+                    if (!(eased < float.MaxValue)) { m_LastBlocker = keepJ; return holdOn && m_BoxLookPast ? ExitZebraHold(lane, laneLength, inverse, hold, margin, owner.m_Owner,
+                        wait0 + margin + laneLength * (1f - start), self, safeTimeStep, ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs,
+                        ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes) : float.MaxValue; }
+                    if (holdOn && m_BoxLookPast)
+                    {
+                        // people on its exit zebra hold it at the line (the lower limit binds, its own why)
+                        Entity easeLeader = m_LastBlocker;
+                        float zh = ExitZebraHold(lane, laneLength, inverse, hold, margin, owner.m_Owner, wait0 + margin + laneLength * (1f - start),
+                            self, safeTimeStep, ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars,
+                            ref overlapData, ref pedestrianLanes);
+                        if (zh < eased) return zh;
+                        m_LastBlocker = easeLeader;
+                        WhyNote(WhyRule.JrBoxEased, wait, m_BoxEaseCredit);
+                    }
+                    return eased;
+                }
+                if (!holdOn)
+                {
+                    // no room by today's prediction (a visible reason) before the 1.7.0 hold bites: ease off now (it would stop at the line anyway)
+                    if (!(eased < float.MaxValue)) { m_LastBlocker = keepJ; return float.MaxValue; }
+                    if (Counting) Min(ref m_HasBoxRoom, ref m_BoxRoomSpeed, eased);
+                    return eased;
+                }
+                if (eased < hold) hold = eased;   // no room: the gentler, earlier of the two (the same stop line)
                 NoteLightPetition(hold);   // review R1
                 WhyNoteRoom(WhyRule.JrBoxRoom, wait);   // JR-T-025
                 if (Counting)
@@ -222,7 +268,11 @@ namespace JunctionRules.Stage2
                 BoxDriving.Approach a = BoxDriving.Classify(inBand, wait, margin, braking);
                 if (a != BoxDriving.Approach.Check) continue;
                 float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, wait, safeTimeStep), speedRange);
-                if (!(hold < currentMax) || !(hold < result)) continue;
+                // JR-T-063 (rule 2): the comfortable-stop cap at the band line; the room test runs once either limit bites
+                float easeB = BoxEaseCap(wait, margin, safeTimeStep, speedRange);
+                float limitB = currentMax < result ? currentMax : result;
+                bool holdOnB = hold < limitB;
+                if (!holdOnB && !(easeB < limitB)) continue;
                 // 0.4.4: a band reaching the lane end where the path enters a boxed junction is one box with it (the paint
                 // bridges that gap): room is then needed past the junction box (its lanes count as inside the box).
                 Entity joined = (1f - b1) * laneLength <= ExitBands.JunctionJoinMetres ? NextBoxedJunction(lane) : Entity.Null;
@@ -233,8 +283,9 @@ namespace JunctionRules.Stage2
                 // 0.4.10 (G19): room free NOW past the band, for through traffic and for a vehicle leaving into it alike.
                 bool room = HasRoomPast(lane, b1, inverse, laneLength, entry, joined, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, role == BoxDriving.EntranceRole.Main,
-                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start), proved: true);   // JR-T-022 sight: front bumper to the band end; JR-T-057 box entry
-                if (!BoxDriving.Holds(a, room)) { m_LastBlocker = keepBand; continue; }
+                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start), proved: holdOnB, couldStop: true);   // JR-T-022 sight: front bumper to the band end; JR-T-057 box entry
+                bool roomTodayB = !BoxDriving.Holds(a, room);
+                if (roomTodayB && !m_BoxEaseShort) { m_LastBlocker = keepBand; continue; }
                 // 0.4.12 (G28): a vehicle leaving a drive into this band under the same-exit-lane exception (S2-29 G28Check this
                 // update: near-side merge, footprint over only this lane's own traffic) waits in the box at the back of the queue.
                 if (role == BoxDriving.EntranceRole.Leaving && lane != Entity.Null && (m_G28JoinLane == lane || m_G28Latched == lane))
@@ -243,9 +294,19 @@ namespace JunctionRules.Stage2
                     m_LastBlocker = keepBand;
                     continue;
                 }
+                // JR-T-063 (rule 2): not enough room (could-stop short, or no room) -> ease off when it still can, else carry on
+                WhyRule roomRule = role == BoxDriving.EntranceRole.Leaving ? WhyRule.JrExitBoxRoom : WhyRule.JrBoxRoom;
+                float easedB = BoxEaseApply(roomTodayB, easeB, limitB, currentSpeed, wait, margin, safeTimeStep, self, roomRule, wait);
+                if (roomTodayB || !holdOnB)
+                {
+                    if (!(easedB < float.MaxValue)) { m_LastBlocker = keepBand; continue; }
+                    result = easedB;
+                    continue;
+                }
+                if (easedB < hold) hold = easedB;   // no room: the gentler, earlier of the two (the same band line)
                 result = hold;
                 NoteLightPetition(hold);   // review R1
-                WhyNoteRoom(role == BoxDriving.EntranceRole.Leaving ? WhyRule.JrExitBoxRoom : WhyRule.JrBoxRoom, wait);   // JR-T-025
+                WhyNoteRoom(roomRule, wait);   // JR-T-025
                 if (Counting && m_FreeNowHeld) Min(ref m_HasBoxFreeNow, ref m_BoxFreeNowSpeed, hold);
                 // 0.4.9 (G15b, final review): held only because a vehicle turning into (or out of) a driveway stands across the
                 // lane: it waits for that building like an entrant, so an exit within 10 m does not wait for it (no
@@ -415,30 +476,155 @@ namespace JunctionRules.Stage2
             // the line test ran this step (BoxHold): the car is before the line and can stop there
             bool lineChecked = !m_Stretch.FrontPast(0f) && m_Stretch.CanStopBefore(0f);
             if (!BoxDriving.SpotRoomCheck(true, spot, ahead, lineChecked, ahead && m_Stretch.CanStopBefore(spot))) return float.MaxValue;
-            float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, m_Stretch.Wait(spot), safeTimeStep), speedRange);
-            if (!(hold < currentMax)) return float.MaxValue;
+            float spotWait = m_Stretch.Wait(spot);
+            float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, spotWait, safeTimeStep), speedRange);
+            // JR-T-063 (rule 2, every box room test incl. this re-check): the comfortable-stop cap at the spot
+            float ease = BoxEaseCap(spotWait, m_Stretch.Margin, safeTimeStep, speedRange);
+            bool holdOn = hold < currentMax;
+            if (!holdOn && !(ease < currentMax)) return float.MaxValue;
             if (!m_OwnerData.TryGetComponent(lane, out Owner owner)) return float.MaxValue;
             // 0.4.10 (G19): room free NOW past the box, as at the line.
+            Entity keepS = m_LastBlocker;
             bool room = HasRoomPast(lane, 1f, inverse, length, math.max(0f, m_Stretch.CurveX), owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                frontToStart: m_Stretch.Wait(1f) + m_Stretch.Margin);   // JR-T-022 sight: front bumper to the box lane's end
-            if (room) return float.MaxValue;
+                frontToStart: m_Stretch.Wait(1f) + m_Stretch.Margin, couldStop: true);   // JR-T-022 sight: front bumper to the box lane's end
+            if (room && !m_BoxEaseShort) return float.MaxValue;
             // 0.4.11 (G22): the same-exit-lane exception also at the spot in the box (a car that entered under it is not stopped
             // there, on a footprint the exception did not check; it still gives way by the gap rule).
             if (SameExitAdmits(lane, owner.m_Owner, length, inverse, math.max(0f, m_Stretch.CurveX), self, ref carLanes, ref laneObjects, ref curves, ref controllers, ref prefabRefs, ref geometries, ref overlapData, ref pedestrianLanes, ref moving))
             {
+                if (room) { m_LastBlocker = keepS; return float.MaxValue; }   // JR-T-063: an easing car admitted, counted only without 1.7.0 room
                 m_BoxSameExitEntry = true;
                 if (m_LastAdmitZebra) m_SameExitZebraTail = true;   // 0.4.12 owner decision revised (counter)
                 return float.MaxValue;
             }
+            // JR-T-063 (rule 2): not enough room -> ease off when it still can, else carry on
+            float eased = BoxEaseApply(room, ease, currentMax, m_Speed, spotWait, m_Stretch.Margin, safeTimeStep, self, WhyRule.JrBoxSpotRoom, spotWait);
+            if (room || !holdOn)
+            {
+                if (!(eased < float.MaxValue)) { m_LastBlocker = keepS; return float.MaxValue; }
+                return eased;
+            }
+            if (eased < hold) hold = eased;   // no room: the gentler, earlier of the two (the same spot)
             NoteLightPetition(hold);   // review R1
-            WhyNoteRoom(WhyRule.JrBoxSpotRoom, m_Stretch.Wait(spot));   // JR-T-025; 1.5.0 JR-T-038
+            WhyNoteRoom(WhyRule.JrBoxSpotRoom, spotWait);   // JR-T-025; 1.5.0 JR-T-038
             if (Counting)
             {
                 Min(ref m_HasBoxSpotRoom, ref m_BoxSpotRoomSpeed, hold);
                 if (m_FreeNowHeld) Min(ref m_HasBoxFreeNow, ref m_BoxFreeNowSpeed, hold);
             }
             return hold;
+        }
+            // ---- JR-T-063 (1.8.0, owner 27 Nov 2026, yellow boxes only): box anticipation, ease off ----
+
+        /// <summary>JR-T-063: S2-60 is reading on past the iterated lanes (BoxHold then keeps the iteration's last lane).</summary>
+        private bool m_EaseProbing;
+        /// <summary>JR-T-063: the iteration's last lane through BoxHold and the game distance (front, before the stop margin) to the end of its span.</summary>
+        private Entity m_EaseSeenLane;
+        private float m_EaseSeenEnd;
+        /// <summary>JR-T-063 (S2-60): the binding look-ahead ease's blocker and why (BoxHold resets them per lane).</summary>
+        public Entity EaseAheadBlocker;
+        public WhyRule EaseAheadRule;
+        public float EaseAheadDistance, EaseAheadExtra;
+        /// <summary>JR-T-063: most path lanes S2-60 reads on past the iteration (as the look-past's MaxLookLanes; the look-ahead is ~98 m at 80 km/h).</summary>
+        public const int MaxEaseLanes = MaxLookLanes;
+
+        /// <summary>
+        /// JR-T-063 (rule 2): the comfortable-stop cap (Core BoxEase.Cap, clamped) for a stop <paramref name="wait"/> m ahead;
+        /// float.MaxValue when the rule is off (it rides on the look-past setting: its reasons are the look-past's StopPoint reads)
+        /// or the line is already behind the front.
+        /// </summary>
+        private float BoxEaseCap(float wait, float margin, float safeTimeStep, Bounds1 speedRange)
+        {
+            if (!m_BoxLookPast || !(wait + margin > 0f)) return float.MaxValue;
+            return MathUtils.Clamp(BoxEase.Cap(wait, safeTimeStep), speedRange);
+        }
+
+        /// <summary>
+        /// JR-T-063 (rules 2 + 3), after a box room test with couldStop (no G22 admission): the room is short (no room by today's
+        /// prediction, or the could-stop room: <see cref="m_BoxEaseShort"/>) -> the car eases off (returns the cap
+        /// <paramref name="ease"/>, remembers it for the hysteresis, names the leader and the why) when it can still stop at the line
+        /// at the comfortable rate (Core BoxEase.CanEase), else it carries on as 1.7.0 (float.MaxValue, counted). Room by both
+        /// rules, or the cap not below <paramref name="currentMax"/>: float.MaxValue.
+        /// </summary>
+        private float BoxEaseApply(bool roomToday, float ease, float currentMax, float currentSpeed, float wait, float margin, float safeTimeStep, Entity self,
+            WhyRule roomRule, float distance)
+        {
+            if (roomToday && !m_BoxEaseShort) return float.MaxValue;
+            if (!(ease < currentMax)) return float.MaxValue;
+            if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep, m_BoxEaseRemembered))
+            {
+                if (Counting && roomToday) m_HasBoxEaseCarryOn = true;   // could-stop short, too close / too fast: carries on (never a hard stop)
+                return float.MaxValue;
+            }
+            if (roomToday)
+            {
+                m_LastBlocker = m_BoxEaseLeader;
+                WhyNote(WhyRule.JrBoxEased, distance, m_BoxEaseCredit);
+            }
+            else WhyNoteRoom(roomRule, distance);
+            if (m_BoxEaseKey != 0L && m_HasProvedTable)
+            {
+                TableWords ew = ProvedWords();
+                ProvedBlocked.Put(ref ew, self.Index, self.Version, m_BoxEaseKey, m_BoxEaseLeader.Index, m_BoxEaseLeader.Version, m_EventFrame, ProvedBlocked.ExpiryFrames);
+            }
+            if (Counting) m_HasBoxEase = true;
+            return ease;
+        }
+
+        /// <summary>
+        /// JR-T-063 (block S2-60, after the lane iteration): the game's look-ahead ends about 20 m past the car's own braking
+        /// distance (stock braking 15 m/s^2: ~34 m at 50 km/h), too short to ease at the comfortable rate from road speed. This
+        /// reads on along the navigation lanes past the last lane the iteration reached, up to <see cref="BoxEase.LookAhead"/>
+        /// (typical safe time step 0.567 s: 50 km/h 44 m, 60 km/h 60 m, 80 km/h 98 m) and at most <see cref="MaxEaseLanes"/> lanes, and runs the same box test
+        /// (BoxHold) on each: the ease, or the 1.7.0 hold if it already bites. Box lanes only cost a room test (one scan per box
+        /// lane, bounded like every box test); other lanes cost a lookup. Returns the lowest limit (float.MaxValue = none) with
+        /// its blocker and why in EaseAhead*.
+        /// </summary>
+        public float BoxEaseAhead(CarData car, float currentSpeed, float timeStep, float safeTimeStep, Bounds1 speedRange, float currentMax, float margin, Entity self,
+            ref ComponentLookup<Game.Net.CarLane> carLanes, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
+            ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
+            ref ComponentLookup<CarData> prefabCars, ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes)
+        {
+            EaseAheadBlocker = Entity.Null;
+            EaseAheadRule = WhyRule.JrBoxEased;
+            EaseAheadDistance = float.NaN; EaseAheadExtra = float.NaN;
+            if (!m_BoxLookPast || !m_BoxLookups || !m_HasPath || m_EaseSeenLane == Entity.Null) return float.MaxValue;
+            float reach = BoxEase.LookAhead(currentSpeed, safeTimeStep);
+            float dist = m_EaseSeenEnd;
+            if (!(dist - margin < reach)) return float.MaxValue;
+            int start = -1;
+            for (int i = 0; i < m_Path.Length; i++)
+            {
+                if (m_Path[i].m_Lane == m_EaseSeenLane) { start = i + 1; break; }
+            }
+            if (start < 0 && (m_EaseSeenLane == m_CurrentLane || m_EaseSeenLane == m_CurrentLane2)) start = 0;
+            if (start < 0 || start >= m_Path.Length) return float.MaxValue;
+            bool keepFirst = m_FirstLane;
+            m_FirstLane = false;   // every lane read here lies ahead of the car's own lane
+            m_EaseProbing = true;
+            float result = float.MaxValue;
+            for (int i = start, cap = 0; i < m_Path.Length && cap < MaxEaseLanes && dist - margin < reach; i++, cap++)
+            {
+                CarNavigationLane nav = m_Path[i];
+                if (!carLanes.HasComponent(nav.m_Lane) || !curves.TryGetComponent(nav.m_Lane, out Curve c)) break;
+                bool inv = nav.m_CurvePosition.y < nav.m_CurvePosition.x;
+                float lim = currentMax < result ? currentMax : result;
+                float h = BoxHold(nav.m_Lane, c.m_Length, nav.m_CurvePosition, dist, margin, inv, car, currentSpeed, timeStep, safeTimeStep, speedRange, lim, self,
+                    ref carLanes, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes);
+                if (h < result)
+                {
+                    result = h;
+                    EaseAheadBlocker = m_LastBlocker;
+                    EaseAheadRule = WhyRuleOr(WhyRule.JrBoxEased);
+                    EaseAheadDistance = WhyDistance; EaseAheadExtra = WhyExtra;
+                }
+                dist += math.abs(nav.m_CurvePosition.y - nav.m_CurvePosition.x) * c.m_Length;
+            }
+            m_EaseProbing = false;
+            m_FirstLane = keepFirst;
+            if (result < float.MaxValue) m_LastBlocker = EaseAheadBlocker;
+            return result;
         }
     }
 }

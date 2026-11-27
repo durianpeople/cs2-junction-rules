@@ -93,6 +93,8 @@ namespace JunctionRules.Core
         JrAccessPersonInWay = 57,
         /// <summary>Junction Rules 1.5.0 (JR-T-038) yellow box: in the box at its whole-junction spot (before its first live conflict); its exit has filled, it stays there until there is room.</summary>
         JrBoxSpotRoom = 58,
+        /// <summary>Junction Rules 1.8.0 (JR-T-063, owner 27 Nov 2026) yellow box: eases off before the box: no visible reason for the vehicle ahead (blocker) to keep going, so it could stop within its own braking distance; limit = the comfortable-stop cap, extra = that vehicle's braking credit (m).</summary>
+        JrBoxEased = 59,
     }
 
     /// <summary>JR-T-025: what the blocker is (main thread, from the entity's components). JR-T-052b: Animal = an animal (pet,
@@ -192,6 +194,7 @@ namespace JunctionRules.Core
                 case WhyRule.JrPeopleWaitZebra: return "jr_people_wait_zebra";
                 case WhyRule.JrAccessPersonInWay: return "jr_access_person_in_way";
                 case WhyRule.JrBoxSpotRoom: return "jr_box_spot_room";
+                case WhyRule.JrBoxEased: return "jr_box_eased";
                 default: return "rule_" + ((int)r).ToString(CultureInfo.InvariantCulture);
             }
         }
@@ -238,6 +241,7 @@ namespace JunctionRules.Core
                 case WhyRule.JrPeopleWaitZebra: return "Junction Rules: people on a zebra, waits right before it";
                 case WhyRule.JrAccessPersonInWay: return "Junction Rules: person in the way at a building access (full stop)";
                 case WhyRule.JrBoxSpotRoom: return "Junction Rules: yellow box, waits at its spot in the box, no room on its exit";
+                case WhyRule.JrBoxEased: return "Junction Rules: yellow box, eases off: no visible reason for the vehicle ahead to keep going (it could stop)";
                 default: return Id(r);
             }
         }
@@ -759,6 +763,7 @@ namespace JunctionRules.Core
                     // JR-T-057: the proved-blocked hold says what it waits for
                     if ((int)extra == (int)LookPastRefusal.ProvedBlocked) return "look-past refused: " + WhyRules.RefusalId(LookPastRefusal.ProvedBlocked) + " (" + WhyRules.ProvedBlockedText + ")";
                     return "look-past refused: " + WhyRules.RefusalId((LookPastRefusal)(int)extra);
+                case WhyRule.JrBoxEased: return "eased: no visible reason, leader braking credit " + extra.ToString("0.0", CultureInfo.InvariantCulture) + " m";   // JR-T-063
                 case WhyRule.JrPeopleWaitSpot: return "reason " + ZebraDriveUp.ReasonId((ZebraDriveUp.Reason)(int)extra);   // JR-T-033
                 case WhyRule.JrBoxRoom:
                 case WhyRule.JrBoxSpotRoom:

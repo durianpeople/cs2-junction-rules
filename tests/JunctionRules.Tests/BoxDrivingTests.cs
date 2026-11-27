@@ -328,7 +328,7 @@ namespace JunctionRules.Tests
                 && yb.Contains("LaneWindow.OnLane(") && !yb.Contains("m_EdgeDelta.x"),
                 "BoxHold: one binary search to the edge's first exit band, then every painted window on that edge projected onto the lane (0.4.10: no EdgeDelta mapping)");
             string ybCode = System.Text.RegularExpressions.Regex.Replace(yb, @"//.*|///.*", "");
-            Check(!ybCode.Contains("m_ConnectedBuildings.TryGetBuffer") && !ybCode.Contains("m_RoadEdge") && !ybCode.Contains("m_CurvePosition") && !ybCode.Contains("m_BoxEntranceData.HasComponent"),
+            Check(!ybCode.Contains("m_ConnectedBuildings.TryGetBuffer") && !ybCode.Contains("m_RoadEdge") && !System.Text.RegularExpressions.Regex.IsMatch(ybCode, @"(?<!nav\.)m_CurvePosition")   /* JR-T-063: nav.m_CurvePosition = the S2-60 path walk */ && !ybCode.Contains("m_BoxEntranceData.HasComponent"),
                 "BoxHold no longer reads Building.m_RoadEdge / m_CurvePosition or the building's box component (0.4.0-0.4.2 format)");
             string whole = File.ReadAllText(Path.Combine(src, "Stage2", "JRWholeJunction.cs"));
             Check(whole.Contains("private unsafe JRBoxEdges* m_BoxEdges;") && !System.Text.RegularExpressions.Regex.IsMatch(whole, @"\bJRBoxEdges\s+m_BoxEdges\b")

@@ -301,7 +301,7 @@ namespace JunctionRules.Tests
                 "F1 (job): matched / unmatched frame reads are counted per car-update and added to the shared counters");
             long[] d = new long[Stage2Counters.Count];
             d[Stage2Counters.StopFramesMatched] = 40; d[Stage2Counters.StopFramesUnmatched] = 2;
-            Check(Stage2Counters.StopFramesMatched == Stage2Counters.Count - 2 && Stage2Counters.StopFramesUnmatched == Stage2Counters.Count - 1
+            Check(Stage2Counters.StopFramesMatched == Stage2Counters.Count - 4 && Stage2Counters.StopFramesUnmatched == Stage2Counters.Count - 3
                 && Stage2Counters.Format(2, d, 0, 0, 2, 2, 2).Contains("brake lights read from the frame ring 40 (not matched, read as carrying on 2)")
                 && Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 2).Contains("brake lights read from the frame ring 0 (not matched, read as carrying on 0)")
                 && !Stage2Counters.Format(2, new long[Stage2Counters.Count], 0, 0, 2, 2, 0).Contains("frame ring")

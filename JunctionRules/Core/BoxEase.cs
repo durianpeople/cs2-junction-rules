@@ -1,0 +1,118 @@
+using System;
+using System.Runtime.CompilerServices;
+
+namespace JunctionRules.Core
+{
+    /// <summary>
+    /// JR-T-063 (1.8.0, owner 27 Nov 2026, yellow boxes only; approved "proceed, yellow boxes only"): box anticipation.
+    ///
+    /// Rule 1 (Core <see cref="RoomScan"/>, <see cref="RoomScan.CouldStop"/>): in a box room test with the look-past on, each
+    /// vehicle the scan reads that is moving and not visibly braking (StopPoint: carries on) is asked "do I SEE a reason for it
+    /// to stop?". A reason = any stop point the scan reads further ahead of it: a standing / walking-pace / braking vehicle or
+    /// queue (StopPoint, JR-T-055 / JR-T-056), a red / amber stop line, a further box or zebra the queue is packed past. With a
+    /// reason it is judged exactly as before (it carries on to that stop point; the nearer braking point is NOT also taken:
+    /// owner, parked). Without one (the road beyond it clear, or hidden per the sight module and size tiers, or beyond the
+    /// sight radius) it could stop at any moment: its credit is its own braking distance at its current speed with the game's
+    /// stock braking (CarData.m_Braking, VehicleUtils.GetBrakingDistance with the safe time step, the credit the scan already
+    /// computes), not the carry-on credit.
+    ///
+    /// Rule 2 (this class, job: Stage2/JRYellowBox.cs): not enough room by that credit -> the car EASES OFF: a speed cap from
+    /// which it stops at the box line with the comfortable deceleration <see cref="ComfortDecel"/> (the game's own stop curve,
+    /// GetMaxBrakingSpeed, with that rate instead of the prefab's), recomputed every update, lifted when the room opens. Too
+    /// close or too fast to stop at that rate (<see cref="CanEase"/> false) -> it carries on as 1.7.0 (never a hard stop).
+    /// The easing car decelerates at about <see cref="ComfortDecel"/>, which shows the game's brake lights
+    /// (<see cref="ShowsBrakeLights"/>), so the car behind reads it as visibly braking (StopPoint) and slows before the box too.
+    ///
+    /// Rule 3: hysteresis (<see cref="LiftMargin"/>, <see cref="MemoryFrames"/>): once easing, the car keeps easing until the
+    /// could-stop room exceeds the need by <see cref="LiftMargin"/> m, and keeps its "can ease" verdict; the walking pace
+    /// (JR-T-056) already turns a crawling vehicle into a standing one (a reason), so it never flips between the two.
+    ///
+    /// Pure arithmetic: Burst-safe.
+    /// </summary>
+    public static class BoxEase
+    {
+        /// <summary>
+        /// Comfortable deceleration (m/s^2): 3.4 = the deceleration threshold of AASHTO "A Policy on Geometric Design of Highways
+        /// and Streets" (Green Book, section 3.2.2 Stopping sight distance, 3.4 m/s^2 = 11.2 ft/s^2): about 90 % of drivers
+        /// brake harder than this when they must stop for an unexpected object, and at this rate a driver keeps lane and steering
+        /// control on a wet road (the design rate for a stop that is not an emergency; ITE's yellow-interval rate is a similar
+        /// 3.0 m/s^2). The game has no comfort rate of its own (its prefabs: CarData.m_Braking 15 cars / 13 vans and
+        /// lorries / 12 buses is its only braking rate), so 3.4 is about a quarter of a car's and under a third of a bus's game
+        /// braking.
+        /// </summary>
+        public const float ComfortDecel = 3.4f;
+
+        /// <summary>Hysteresis (m): a car easing for a box last update lifts its cap only when the could-stop room exceeds the need by this much.</summary>
+        public const float LiftMargin = 2f;
+
+        /// <summary>
+        /// Hysteresis memory (simulation frames): the car remembers it was easing for this box for 3 updates (a car updates
+        /// every 16 frames); older = not easing.
+        /// </summary>
+        public const uint MemoryFrames = 48u;
+
+        /// <summary>The key of a box in the shared per-car table for the ease memory (the proved-blocked table, top bit set so it never equals a proved key).</summary>
+        public static long MemoryKey(long provedBoxKey) => provedBoxKey | long.MinValue;
+
+        /// <summary>
+        /// The game's stop curve (VehicleUtils.GetMaxBrakingSpeed) with the comfortable rate: the highest speed from which the car
+        /// stops within <paramref name="distance"/> m at <see cref="ComfortDecel"/>, reacting after <paramref name="timeStep"/> s.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float Cap(float distance, float timeStep)
+        {
+            if (!(distance > 0f)) return 0f;
+            float num = timeStep * ComfortDecel;
+            return Math.Max(0f, (float)Math.Sqrt(num * num + 2f * ComfortDecel * distance) - num);
+        }
+
+        /// <summary>The game's braking distance (VehicleUtils.GetBrakingDistance) at the comfortable rate: v^2 / (2 a) + v t.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StopDistance(float speed, float timeStep)
+            => speed > 0f ? 0.5f * speed * speed / ComfortDecel + speed * timeStep : 0f;
+
+        /// <summary>
+        /// The car can still ease to a stop at the box line: its comfortable stop distance from its speed fits in the front
+        /// bumper's distance to the line (wait + margin, as Classify). <paramref name="easing"/> = it eased for this box last
+        /// update (memory): it keeps easing (it is on its cap; a step of overshoot is no reason to let it carry on).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CanEase(float speed, float wait, float margin, float timeStep, bool easing)
+            => easing ? wait + margin > 0f : StopDistance(speed, timeStep) <= wait + margin;
+
+        /// <summary>
+        /// The look-ahead the box test needs so that easing works from road speed (m, front bumper to the box line): the
+        /// comfortable stop distance at <paramref name="speed"/> plus one more reaction step of travel. With the game's typical
+        /// safe time step 0.567 s (4/15 s + the driving style's 0.3 s; range 0.367-0.767 s): 50 km/h 44 m, 60 km/h 60 m,
+        /// 80 km/h 98 m. The game's own look-ahead ends 20 m past the car's stock braking distance (50 km/h ~34 m, 80 km/h ~49 m).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float LookAhead(float speed, float timeStep) => StopDistance(speed, timeStep) + speed * timeStep;
+
+        /// <summary>
+        /// The game's brake lights (TransformFlags.Braking, StopPoint.BrakeLights) show for a car slowing from
+        /// <paramref name="speed"/> at <paramref name="decel"/> m/s^2 over one update of <paramref name="step"/> s.
+        /// </summary>
+        public static bool ShowsBrakeLights(float speed, float decel, float step)
+            => StopPoint.BrakeLights(speed, Math.Max(0f, speed - decel * step), step);
+
+        /// <summary>What the box test decided for an approach with no hold by the 1.7.0 rule.</summary>
+        public enum Verdict : byte
+        {
+            /// <summary>Room by the could-stop rule too (or the rule does not apply): no change.</summary>
+            None = 0,
+            /// <summary>No visible reason, too little room: eases off (speed cap <see cref="Cap"/>).</summary>
+            Eases = 1,
+            /// <summary>No visible reason, too little room, but too close / too fast to ease: carries on as 1.7.0.</summary>
+            CarriesOn = 2,
+        }
+
+        /// <summary>
+        /// The ease decision once the 1.7.0 rule found room (<paramref name="roomToday"/>): <paramref name="short"/> = the
+        /// could-stop room is short (<see cref="RoomScan.EaseShort"/>); <paramref name="canEase"/> from <see cref="CanEase"/>.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Verdict Decide(bool roomToday, bool @short, bool canEase)
+            => !roomToday || !@short ? Verdict.None : canEase ? Verdict.Eases : Verdict.CarriesOn;
+    }
+}
