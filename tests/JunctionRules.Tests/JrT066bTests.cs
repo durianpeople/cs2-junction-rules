@@ -33,9 +33,11 @@ namespace JunctionRules.Tests
         }
 
         /// <summary>Loads the live fixture; noise (seeded) adds +-amp m to every outer / inner control point's plan position.</summary>
-        private static JrT066bNode JrT066bLoad(int seed = 0, double amp = 0)
+        /// <remarks>JR-T-066c: <paramref name="file"/> picks another fixture of the same shape; <paramref name="tweakOuter"/>
+        /// may move an arm's outer curve control points (x,y,z x4) before sampling.</remarks>
+        private static JrT066bNode JrT066bLoad(int seed = 0, double amp = 0, string file = "jrt066b_node1172491.json", Action<double[]> tweakOuter = null)
         {
-            var d = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "tests", "JunctionRules.Tests", "data", "jrt066b_node1172491.json"))).RootElement;
+            var d = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "tests", "JunctionRules.Tests", "data", file))).RootElement;
             var rng = new Random(seed);
             double[] Noisy(double[] a)
             {
@@ -57,6 +59,7 @@ namespace JunctionRules.Tests
             foreach (var a in d.GetProperty("arms").EnumerateArray())
             {
                 double[] oa = Noisy(JrT064Arr(a.GetProperty("outerA"))), ia = Noisy(JrT064Arr(a.GetProperty("innerA"))), ob = Noisy(JrT064Arr(a.GetProperty("outerB"))), ib = Noisy(JrT064Arr(a.GetProperty("innerB")));
+                if (tweakOuter != null) { tweakOuter(oa); tweakOuter(ob); }
                 var x = new ArmInput
                 {
                     OuterA = G5bSample(oa), InnerA = G5bSample(ia), OuterB = G5bSample(ob), InnerB = G5bSample(ib),
@@ -211,7 +214,8 @@ namespace JunctionRules.Tests
             Check(g.Outline != null, "JR-T-066b generic tight 4-way: boxes (" + (g.Failure ?? "ok") + ")");
             Check(!g.Notes.Any(t => t.Contains("joined end to end")), "JR-T-066b generic tight 4-way: kerb ends 1e-4 m apart meet (no end-to-end join): " + string.Join(" | ", g.Notes.Where(t => t.Contains("meet"))));
             Check(g.Straight != null && g.Straight.KerbClear >= keep.Total - 1e-3, $"JR-T-066b generic tight 4-way: clearance kept ({g.Straight?.KerbClear:0.000})");
-            Check(CW.SeamSnap >= 1e-3 && CW.SeamSnap <= 0.05, "JR-T-066b: SeamSnap is a noise tolerance (1 mm .. 5 cm), not a geometry change");
+            // JR-T-066c F1: SeamSnap grew to FootwayStepMin (seam gaps up to 10 cm meet; a real footway step is never snapped)
+            Check(CW.SeamSnap >= 1e-3 && CW.SeamSnap <= CW.FootwayStepMin, "JR-T-066b/c: SeamSnap is a seam tolerance (1 mm .. FootwayStepMin), not a geometry change");
 
             // ---- InsetChain: a sub-millimetre segment does not spike the clearance line
             var line = new List<V3> { new V3(0, 0, 0), new V3(5, 0, 0), new V3(5.00005, 0, 0.00008), new V3(10, 0, 0) };
@@ -263,7 +267,8 @@ namespace JunctionRules.Tests
             var cases = new (string Why, string Want)[]
             {
                 ("roundabout", "a roundabout (the box would cover the island)"),
-                ("highway node", "highway"),
+                ("highway node", BoxReasonText.HighwayText),
+                ("exit on a highway", BoxReasonText.HighwayText),
                 ("not at ground level (bridge / tunnel)", "not at ground level"),
                 ("level crossing", "a level crossing"),
                 (P + "no box: the box would have an inward notch the kerb does not force at (1.0, 2.0)", "the kerbs leave no clean box shape"),
@@ -295,7 +300,8 @@ namespace JunctionRules.Tests
             var deg = BoxHover.NoBoxRing(new List<V3> { new V3(1, 0, 1), new V3(1.1, 0, 1) });
             Check(deg != null && deg.Count >= 12 && Math.Abs(G.SignedArea(deg)) > 1, "JR-T-066b hover: a degenerate set falls back to a circle");
             Check(BoxHover.NoBoxRing(new List<V3> { new V3(double.NaN, 0, 0) }) == null, "JR-T-066b hover: no finite point gives no ring");
-            Check(BoxHover.NoBoxColour.Length == 4 && BoxHover.NoBoxColour[0] != BoxHover.AddColour[1] || BoxHover.NoBoxColour[1] != BoxHover.AddColour[1], "JR-T-066b hover: the no-box highlight colour differs from the add colour");
+            // JR-T-066c F5: parenthesised (was a && b || c) and compares channel by channel
+            Check(BoxHover.NoBoxColour.Length == 4 && BoxHover.AddColour.Length == 4 && Enumerable.Range(0, 3).Any(i => BoxHover.NoBoxColour[i] != BoxHover.AddColour[i]), "JR-T-066b hover: the no-box highlight colour differs from the add colour");
         }
 
         private static void JrT066bRepoTests()

@@ -464,7 +464,7 @@ namespace JunctionRules.Boxes
                 : BoxShapes.Entrance(em, t.Access, BoxStore.KerbInset, BoxStore.EntranceLength, BoxStore.MarkingMargin, side);
             var sources = new List<Entity>(shape.Sources) { t.Entity };
             if (shape.Outline == null)
-                return new SolvedShape { Segments = BoxHover.Segments(null), Hint = shape.Hint ?? BoxHover.Circle(shape.Position, BoxHover.NoBoxMarkerRadius), Failure = shape.Failure, Sources = sources, Notes = string.Join("; ", shape.Notes), NoteList = new List<string>(shape.Notes) };
+                return new SolvedShape { Segments = BoxHover.Segments(null), Hint = BoxHover.NoBoxHint(shape.Hint, shape.HasPosition ? shape.Position : (V3?)null), Failure = shape.Failure, Sources = sources, Notes = string.Join("; ", shape.Notes), NoteList = new List<string>(shape.Notes) };
             // 0.4.4 (JR-T-011): the merged outline of the group the target belongs to (has a box) or would join (adding)
             var self = new BoxMergeInput(BoxMergeInput.EntityKey(t.Entity.Index, t.Entity.Version), ExitSub(t), t.Kind == Kind.Exit ? BoxMergeKind.Exit : BoxMergeKind.Junction,
                 shape.Outline, t.Kind == Kind.Exit && t.Access.Edge != Entity.Null ? SortedKeys.KeyOf(t.Access.Edge.Index, t.Access.Edge.Version) : 0, shape.Carriageways);

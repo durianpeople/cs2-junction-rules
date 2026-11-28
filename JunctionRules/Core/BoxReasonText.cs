@@ -17,6 +17,9 @@ namespace JunctionRules.Core
         public const string Fallback = Prefix + "the box does not fit this spot";
 
         /// <summary>The head of StraightBox's "no box at any corner" failure (Core/StraightBox.cs Solve).</summary>
+        /// <summary>1.9.1 (JR-T-066c F3): the highway refusal, after Prefix.</summary>
+        public const string HighwayText = "yellow boxes aren't used on highways";
+
         public const string CornerHead = "no box (would cover pavement / a marking or leave a conflict point outside): ";
 
         // (needle, plain text). Case-insensitive substring of the reason; first hit wins.
@@ -32,14 +35,17 @@ namespace JunctionRules.Core
             ("no road arms", "not a road junction"),
             ("path joining a road", "a path meets the road here, not a junction"),
             ("mid-road node", "a bend in one road, not a junction"),
-            ("exit on a highway", "highway"),
-            ("highway", "highway"),
+            // 1.9.1 (JR-T-066c F3): plain words, not the bare word "highway"
+            ("exit on a highway", HighwayText),
+            ("highway", HighwayText),
             ("exit road not at ground level", "not at ground level"),
             ("not at ground level", "not at ground level"),
             ("roundabout", "a roundabout (the box would cover the island)"),
             ("level crossing", "a level crossing"),
             ("not a building", "not a junction or a building exit"),
             ("part of another building", "pick the main building"),
+            // 1.9.1 (JR-T-066c F2): Core/BuildingAccess.Targets says "no real car exit or entrance ..."
+            ("no real car exit", "the building has no car exit"),
             ("no car exit", "the building has no car exit"),
             ("exit is not on a road", "the exit is not on a road"),
             ("stands on the road", "the building stands on the road"),
@@ -73,13 +79,16 @@ namespace JunctionRules.Core
 
         // Selection reasons that mean "this is not a junction / exit at all": no highlight, no tooltip (hovering any road
         // would otherwise show one at every mid-road node).
-        private static readonly string[] s_NotATarget = { "not a road node", "dead end", "no road arms", "path joining a road", "mid-road node", "not a building", "gone" };
+        // 1.9.1 (JR-T-066c F2): a building with no real car access (Core/BuildingAccess.Targets, Core/BoxSelection.ExitOk,
+        // Core/BuildingExit) is no exit target either: nothing shows on hover (it used to get a red marker).
+        private static readonly string[] s_NotATarget = { "not a road node", "dead end", "no road arms", "path joining a road", "mid-road node", "not a building", "gone", "no real car exit", "no car exit" };
 
         /// <summary>
         /// Whether the tool highlights the hovered refused target and shows For(why) (owner 28 Nov 2026: a junction that
         /// cannot get a box still shows). True for every shape failure (BoxCommand.NoShapePrefix) and for selection
         /// reasons of real junctions / exits (roundabout, highway, level crossing, ...); false when the hovered thing is
-        /// not a junction or exit at all (dead end, mid-road node, path, not a road node, not a building, gone).
+        /// not a junction or exit at all (dead end, mid-road node, path, not a road node, not a building, gone, a building
+        /// with no real car access: JR-T-066c F2).
         /// </summary>
         public static bool ShowOnHover(string why)
         {

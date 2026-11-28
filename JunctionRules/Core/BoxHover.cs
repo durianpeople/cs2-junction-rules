@@ -76,6 +76,18 @@ namespace JunctionRules.Core
             return Circle(new V3(x / pts.Count, y / pts.Count, z / pts.Count), NoBoxMarkerRadius);
         }
 
+        /// <summary>
+        /// 1.9.1 (JR-T-066c F4): the hover's no-box highlight for a failed shape: its own hint ring, else a marker circle at
+        /// its position, else null (nothing drawn; e.g. an exit whose road is gone has no position, and a circle at the
+        /// default position would sit at the world origin). A non-finite position counts as none.
+        /// </summary>
+        public static List<V3> NoBoxHint(List<V3> hint, V3? position)
+        {
+            if (hint != null) return hint;
+            if (!position.HasValue || !CarriagewayOutline.IsFinite(position.Value)) return null;
+            return Circle(position.Value, NoBoxMarkerRadius);
+        }
+
         /// <summary>A closed ring of n points (counter-clockwise in XZ) at radius r around c, all at c's height.</summary>
         public static List<V3> Circle(V3 c, double r, int n = 24)
         {

@@ -1267,7 +1267,16 @@ namespace JunctionRules.Core
             {
                 if (Math.Abs(turn[idx]) <= BendAngle) { idx++; continue; }
                 int g = idx, sign = Math.Sign(turn[idx]);
-                while (g + 1 <= m - 2 && Math.Abs(turn[g + 1]) > BendAngle && Math.Sign(turn[g + 1]) == sign) g++;
+                // 1.9.1 (JR-T-066c F1): one quiet point (turn within BendAngle, either way) between two bends of the same
+                // sign stays inside the curve. A seam where two arms' kerbs meet (met, or snapped within SeamSnap) leaves a
+                // point whose turn is noise; it split one fillet into two curves (one more vertex), and the solver then
+                // flipped to a very different box (node 226015: 206 -> 135 m2 for a 2 cm seam gap).
+                while (true)
+                {
+                    if (g + 1 <= m - 2 && Math.Abs(turn[g + 1]) > BendAngle && Math.Sign(turn[g + 1]) == sign) { g++; continue; }
+                    if (g + 2 <= m - 2 && Math.Abs(turn[g + 1]) <= BendAngle && Math.Abs(turn[g + 2]) > BendAngle && Math.Sign(turn[g + 2]) == sign) { g += 2; continue; }
+                    break;
+                }
                 if (g == idx)
                 {
                     pieces.Add((start, idx, false));

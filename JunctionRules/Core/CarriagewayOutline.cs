@@ -415,8 +415,11 @@ namespace JunctionRules.Core
         /// footway step (the kerb really steps); below it the halves are one kerb and are joined as before (end to end).</summary>
         public const double FootwayStepMin = 0.1;
         /// <summary>1.10.0 (JR-T-066b): two arms' kerb ends at most this far apart (m) meet there (float noise of the game's
-        /// shared node point; only where the two footways do not step (see FootwayStepMin), so a real footway step is never snapped).</summary>
-        public const double SeamSnap = 0.02;
+        /// shared node point; only where the two footways do not step (see FootwayStepMin), so a real footway step is never snapped).
+        /// 1.9.1 (JR-T-066c F1): raised from 0.02 m to FootwayStepMin. Seam gaps of 2-10 cm between two arms' outer curves
+        /// (no footway step) were joined end to end and the box could flip (node 226015: 206 -> 127-163 m2). They now meet
+        /// at the midpoint of the two ends: the kerb moves at most gap/2 (0.05 m) at the joint.</summary>
+        public const double SeamSnap = FootwayStepMin;
 
         /// <summary>
         /// 0.4.0 (JR-T-007, T through-side defect at Moonflower x Anchor): the inset of each outer curve, with the two
