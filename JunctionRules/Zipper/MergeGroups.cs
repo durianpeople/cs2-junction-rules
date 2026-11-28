@@ -64,11 +64,13 @@ namespace JunctionRules.Zipper
         /// Lanes that feed <paramref name="lane"/> (car lanes whose Lane.m_EndNode equals its m_StartNode, the stock
         /// continuity test). A node lane starts at an edge lane's node-side anchor, so its feeders are lanes of the
         /// connected edge that anchor names (<see cref="Feeders"/>); an edge lane starts at its own anchor, which the node
-        /// lanes of the edge's start or end node end at.
+        /// lanes of the edge's start or end node end at. <paramref name="startNode"/>: for an edge lane, the node those
+        /// lanes belong to (its start node; Entity.Null when none or for a node lane).
         /// </summary>
-        internal static void Predecessors(EntityManager em, Entity lane, List<Entity> result)
+        internal static void Predecessors(EntityManager em, Entity lane, List<Entity> result, out Entity startNode)
         {
             result.Clear();
+            startNode = Entity.Null;
             if (!em.HasComponent<Owner>(lane)) return;
             Entity owner = em.GetComponentData<Owner>(lane).m_Owner;
             if (em.HasComponent<Node>(owner))
@@ -79,19 +81,55 @@ namespace JunctionRules.Zipper
             if (!em.HasComponent<Game.Net.Edge>(owner)) return;
             PathNode start = em.GetComponentData<Lane>(lane).m_StartNode;
             Game.Net.Edge edge = em.GetComponentData<Game.Net.Edge>(owner);
-            AddEndingAt(em, edge.m_Start, start, result);
-            if (edge.m_End != edge.m_Start) AddEndingAt(em, edge.m_End, start, result);
+            if (AddEndingAt(em, edge.m_Start, start, result)) startNode = edge.m_Start;
+            if (edge.m_End != edge.m_Start && AddEndingAt(em, edge.m_End, start, result)) startNode = edge.m_End;
         }
 
-        private static void AddEndingAt(EntityManager em, Entity owner, PathNode end, List<Entity> result)
+        internal static void Predecessors(EntityManager em, Entity lane, List<Entity> result) => Predecessors(em, lane, result, out _);
+
+        private static bool AddEndingAt(EntityManager em, Entity owner, PathNode end, List<Entity> result)
         {
-            if (owner == Entity.Null || !em.HasBuffer<SubLane>(owner)) return;
+            if (owner == Entity.Null || !em.HasBuffer<SubLane>(owner)) return false;
+            bool any = false;
             DynamicBuffer<SubLane> subLanes = em.GetBuffer<SubLane>(owner, true);
             for (int i = 0; i < subLanes.Length; i++)
             {
                 Entity l = subLanes[i].m_SubLane;
-                if (IsCarLane(em, l) && em.GetComponentData<Lane>(l).m_EndNode.Equals(end)) result.Add(l);
+                if (IsCarLane(em, l) && em.GetComponentData<Lane>(l).m_EndNode.Equals(end))
+                {
+                    result.Add(l);
+                    any = true;
+                }
             }
+            return any;
+        }
+
+        /// <summary>
+        /// JR-T-073 addendum D: a junction for the zipper zone (<see cref="ZipZone.IsJunction"/>): 3+ road edges
+        /// (edges with Game.Net.Road; footpaths do not count), or traffic lights (the node's TrafficLights component, or
+        /// any of its car lanes flagged CarLaneFlags.TrafficLights).
+        /// </summary>
+        internal static bool IsJunction(EntityManager em, Entity node)
+        {
+            if (node == Entity.Null || !em.Exists(node)) return false;
+            int roads = 0;
+            if (em.HasBuffer<ConnectedEdge>(node))
+            {
+                DynamicBuffer<ConnectedEdge> edges = em.GetBuffer<ConnectedEdge>(node, true);
+                for (int i = 0; i < edges.Length; i++) if (em.HasComponent<Road>(edges[i].m_Edge)) roads++;
+            }
+            bool signals = em.HasComponent<TrafficLights>(node);
+            if (!signals && em.HasBuffer<SubLane>(node))
+            {
+                DynamicBuffer<SubLane> subLanes = em.GetBuffer<SubLane>(node, true);
+                for (int i = 0; i < subLanes.Length && !signals; i++)
+                {
+                    Entity l = subLanes[i].m_SubLane;
+                    if (em.HasComponent<Game.Net.CarLane>(l) && (em.GetComponentData<Game.Net.CarLane>(l).m_Flags & CarLaneFlags.TrafficLights) != 0)
+                        signals = true;
+                }
+            }
+            return ZipZone.IsJunction(roads, signals);
         }
 
         /// <summary>A lane upstream of a zipper source: cars on it reach the merge point after (1 - x) * Length + EndDistance metres.</summary>
@@ -103,40 +141,40 @@ namespace JunctionRules.Zipper
             public float EndDistance;
         }
 
+        /// <summary>The game side of the zone walk (Core/ZipZone.cs).</summary>
+        private sealed class Graph : IZoneGraph<Entity>
+        {
+            public EntityManager Em;
+            public void Predecessors(Entity lane, List<Entity> result, out bool atJunction)
+            {
+                MergeGroups.Predecessors(Em, lane, result, out Entity startNode);
+                atJunction = startNode != Entity.Null && IsJunction(Em, startNode);
+            }
+            public float Length(Entity lane) => Em.GetComponentData<Curve>(lane).m_Length;
+        }
+
+        private static readonly Graph s_Graph = new Graph();
+        private static readonly List<ZoneLane<Entity>> s_Zone = new List<ZoneLane<Entity>>();
+        private static readonly List<Entity> s_Feeders = new List<Entity>();
+
         /// <summary>
-        /// The lanes upstream of node lane <paramref name="source"/> that start less than <paramref name="limit"/> metres
-        /// before its merge point (<paramref name="sourceEndDistance"/> = merge offset * source length): its feeding edge
-        /// lanes, then the node lanes ending where those start (the previous junction), then their feeding edge lanes,
-        /// and so on. Breadth-first, each lane once, at most <paramref name="maxLanes"/> lanes.
-        /// Returns the farthest distance (m) from the merge point the lanes found cover.
+        /// The zipper zone of node lane <paramref name="source"/> (JR-T-073 addendum D, Core/ZipZone.Walk): its feeding
+        /// lanes and the lanes upstream of them along its own road, through mid-road nodes, up to the first junction
+        /// (<see cref="IsJunction"/>), that start less than <paramref name="limit"/> metres before its merge point
+        /// (<paramref name="sourceEndDistance"/> = merge offset * source length). Breadth-first, each lane once, at most
+        /// <paramref name="maxLanes"/> lanes. The planner scan and the merge arrows both use it. Main thread only.
+        /// Returns the zone length (m): the farthest distance from the merge point the lanes found cover.
         /// </summary>
         internal static float WalkBack(EntityManager em, Entity node, Entity source, float sourceEndDistance, float limit,
             int maxLanes, List<ScanLane> result, List<Entity> temp)
         {
             result.Clear();
-            float reach = sourceEndDistance;
-            Feeders(em, node, source, temp);
-            var frontier = new List<ScanLane>();
-            foreach (Entity f in temp) frontier.Add(new ScanLane { Lane = f, EndDistance = sourceEndDistance });
-            for (int q = 0; q < frontier.Count && result.Count < maxLanes; q++)
-            {
-                ScanLane s = frontier[q];
-                if (s.EndDistance >= limit || s.Lane == source || Contains(result, s.Lane)) continue;
-                s.Length = em.GetComponentData<Curve>(s.Lane).m_Length;
-                result.Add(s);
-                float startDist = s.EndDistance + s.Length;
-                if (startDist > reach) reach = startDist;
-                if (startDist >= limit) continue;
-                Predecessors(em, s.Lane, temp);
-                foreach (Entity p in temp) frontier.Add(new ScanLane { Lane = p, EndDistance = startDist });
-            }
-            return System.Math.Min(reach, limit);
-        }
-
-        private static bool Contains(List<ScanLane> list, Entity lane)
-        {
-            for (int i = 0; i < list.Count; i++) if (list[i].Lane == lane) return true;
-            return false;
+            Feeders(em, node, source, s_Feeders);
+            s_Graph.Em = em;
+            float reach = ZipZone.Walk(s_Graph, s_Feeders, source, sourceEndDistance, limit, maxLanes, s_Zone, temp);
+            for (int i = 0; i < s_Zone.Count; i++)
+                result.Add(new ScanLane { Lane = s_Zone[i].Lane, Length = s_Zone[i].Length, EndDistance = s_Zone[i].EndDistance });
+            return reach;
         }
 
         /// <summary>

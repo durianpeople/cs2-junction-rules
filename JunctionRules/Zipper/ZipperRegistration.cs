@@ -12,6 +12,8 @@ namespace JunctionRules.Zipper
         public static bool On => Mod.Settings != null && Mod.Settings.ZipperOn;
         public static float PlanFrom => ZipperLimits.PlanFrom(Mod.Settings?.ZipperPlanFromMetres ?? ZipperLimits.PlanFromDefault);
         public static float MinGap => ZipperLimits.MinGap(Mod.Settings?.ZipperMinGapMetres ?? ZipperLimits.MinGapDefault);
+        /// <summary>JR-T-073 addendum C: ease to the game's own following distance instead of <see cref="MinGap"/> (default on).</summary>
+        public static bool UseGameGap => Mod.Settings == null || Mod.Settings.ZipperUseGameGap;
         public static float EasingRate => ZipperLimits.EasingRate(Mod.Settings?.ZipperEasingRate ?? ZipperLimits.EasingRateDefault);
         public static float TimeoutSeconds => ZipperLimits.Timeout(Mod.Settings?.ZipperTurnTimeoutSeconds ?? ZipperLimits.TimeoutDefault);
         public static bool LogTurns => Mod.Settings != null && Mod.Settings.ZipperLogTurns;
@@ -57,7 +59,7 @@ namespace JunctionRules.Zipper
             {
                 if (!Mod.Gate.CopyAllowed) return "Off: the version check did not allow Junction Rules' driving copy (the zipper acts through it).";
                 if (!ZipperOptions.On) return $"Off (switch above). Zippers saved in this city: {ZipperPlannerSystem.SavedGroups}.";
-                return $"On: {ZipperPlannerSystem.ActiveGroups} of {ZipperPlannerSystem.SavedGroups} zipper(s) active, {ZipperPlannerSystem.Flips} turn change(s), {ZipperPlannerSystem.CappedCars} car(s) eased this step. Acts only while Junction Rules drives the cars.";
+                return $"On: {ZipperPlannerSystem.ActiveGroups} of {ZipperPlannerSystem.SavedGroups} zipper(s) active, {ZipperPlannerSystem.Flips} turn change(s), {ZipperPlannerSystem.CappedCars} car(s) eased this step, locks dropped {ZipperPlannerSystem.LocksDropped}, reversed {ZipperPlannerSystem.LocksReversed}; gap: {(ZipperOptions.UseGameGap ? "the game's following distance" : ZipperOptions.MinGap.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " m")}. Acts only while Junction Rules drives the cars.";
             }
             catch (Exception e) { return "Status unavailable: " + e.GetType().Name; }
         }

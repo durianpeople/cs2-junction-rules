@@ -64,9 +64,32 @@ namespace JunctionRules.Zipper
         /// Returns the number of capped cars.
         /// </summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
+            float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work) =>
+            Plan(order, dist, speed, length, limit, null, null, null, false, period, minGap, rate, period, caps, gaps, ref work);
+
+        /// <summary>
+        /// JR-T-073 (1.11.1): as above, plus
+        /// - ids[i][k] = the car's id (keys of <paramref name="ease"/>), braking[i][k] = its CarData braking (m/s², null =
+        ///   <see cref="ZipStock.DefaultBraking"/>);
+        /// - ease = the group's easing state (addendum A, <see cref="ZipEase"/>; null = the stateless 1.11.0 <see cref="Cap"/>);
+        ///   dt = seconds since the previous plan of this group (the planner's interval). With it each cross-lane follower
+        ///   gets an eased speed v_e: the target is <see cref="Target"/> at the leader's smoothed speed, v_e falls toward it by
+        ///   at most rate * dt and rises by at most <see cref="ZipEase.RiseRate"/> * dt per plan, and the car is released only
+        ///   when v_e reached its lane limit or its speed + <see cref="ReleaseMargin"/>, the gap is at least G +
+        ///   <see cref="ZipEase.ReleaseBuffer"/> and it is not closing on the leader. A car not yet eased starts only where
+        ///   <see cref="Cap"/> would cap it (the JR-T-068f entry rule: slower and far-behind cars stay untouched);
+        /// - stockGap = "Use the game's following distance" (addendum C): G is the stock equilibrium gap behind that leader
+        ///   (<see cref="ZipStock.StockGap"/>) instead of minGap, and the target is also at most the stock follow speed
+        ///   (<see cref="ZipStock.StockSpeed"/>); the easing above still governs how fast the car gets there, so it eases to
+        ///   the game's own distance instead of braking at stock force.
+        /// </summary>
+        public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
+            IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
             float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work)
         {
             int n = dist.Length;
+            if (ids == null) ease = null;
+            if (ease != null) ease.Begin();
             int lanesWithCars = 0;
             for (int i = 0; i < n; i++)
             {
@@ -76,10 +99,15 @@ namespace JunctionRules.Zipper
                 {
                     caps[i].Add(TurnLogic.None);
                     gaps[i].Add(TurnLogic.None);
+                    if (ease != null) ease.Observe(ids[i][k], speed[i][k], dt);
                 }
                 if (dist[i].Count > 0) lanesWithCars++;
             }
-            if (order.Count == 0) return 0;
+            if (order.Count == 0)
+            {
+                if (ease != null) ease.End();
+                return 0;
+            }
             if (work == null || work.Length < n) work = new int[n];
             int[] idx = work;
             Array.Clear(idx, 0, n);
@@ -98,12 +126,50 @@ namespace JunctionRules.Zipper
                 gaps[lane][k] = gap;
                 // lone cars and same-lane following: the game's own following
                 if (lanesWithCars < 2 || leadLane == lane) continue;
-                float cap = Cap(gap, Math.Max(0f, speed[leadLane][leadK]), Math.Max(0f, speed[lane][k]), limit[lane], minGap, rate, period);
+                float vLead = Math.Max(0f, speed[leadLane][leadK]), v = Math.Max(0f, speed[lane][k]);
+                float bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
+                float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
+                float cap = ease == null
+                    ? Cap(gap, vLead, v, limit[lane], stockGap ? ZipStock.StockGap(vLead, bL, bF) : minGap, rate, period)
+                    : Eased(ease, ids[lane][k], ease.Smoothed(ids[leadLane][leadK], vLead), gap, v, bL, bF, limit[lane], stockGap,
+                        dt, minGap, rate, period);
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
                 capped++;
             }
+            if (ease != null) ease.End();
             return capped;
+        }
+
+        /// <summary>One eased follower (see the stateful <see cref="Plan(List{int}, IList{float}[], IList{float}[], IList{float}[], float[], IList{long}[], IList{float}[], ZipEase, bool, float, float, float, float, List{float}[], List{float}[], ref int[])"/>):
+        /// its v_e for this plan, or <see cref="TurnLogic.None"/> when it is (or stays) released.</summary>
+        public static float Eased(ZipEase ease, long id, float vLeadSmoothed, float gap, float v, float bLeader, float bFollower, float limit,
+            bool stockGap, float dt, float minGap, float rate, float period)
+        {
+            float g = stockGap ? ZipStock.StockGap(vLeadSmoothed, bLeader, bFollower) : minGap;
+            float ahead = GapAhead(gap, vLeadSmoothed, v, period);
+            float target = SoftTarget(ahead, vLeadSmoothed, g, rate, ZipEase.SettleTime);
+            if (stockGap) target = Math.Min(target, ZipStock.StockSpeed(ahead, vLeadSmoothed, bLeader, bFollower));
+            float margin = ReleaseMargin(period);
+            float ve;
+            if (!ease.TryGetEased(id, out ve))
+            {
+                // entry: only where the stateless cap would cap the car (JR-T-068f ruling 3 and the release margin)
+                float entry = Math.Max(Math.Max(target, v - Math.Max(0f, rate) * Math.Max(0f, period)), 0f);
+                if (entry >= limit || entry >= v + margin) return TurnLogic.None;
+                ve = v;
+            }
+            ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
+            bool risen = ve >= limit || ve >= v + margin;
+            bool roomy = gap >= g + ZipEase.ReleaseBuffer;
+            bool closing = v - vLeadSmoothed > ZipEase.ClosingEps;
+            if (risen && roomy && !closing)
+            {
+                ease.Release(id);
+                return TurnLogic.None;
+            }
+            ease.SetEased(id, ve);
+            return ve;
         }
 
         /// <summary>Bumper-to-bumper gap (m) of a car <paramref name="d"/> m from the merge point behind a leader
@@ -118,6 +184,21 @@ namespace JunctionRules.Zipper
             return gap >= minGap
                 ? vLeader + (float)Math.Sqrt(2f * a * (gap - minGap))
                 : Math.Max(0f, vLeader - (float)Math.Sqrt(2f * a * (minGap - gap)));
+        }
+
+        /// <summary>
+        /// The eased target (m/s): like <see cref="Target"/> far from G, but with a finite slope (1 / <paramref name="settle"/>
+        /// per metre) around it: v_leader ± (sqrt(2a|gap - G| + (a T)²) - a T). The plain square root is infinitely steep at G,
+        /// so a car sampled every <see cref="NavEvalPeriod"/> s hunted around G (brake, throttle, brake); this curve lets the
+        /// gap error decay over about T s instead, and its implied deceleration never exceeds a.
+        /// </summary>
+        public static float SoftTarget(float gap, float vLeader, float minGap, float rate, float settle)
+        {
+            float a = Math.Max(0f, rate);
+            float c = a * Math.Max(0f, settle);
+            float e = gap - minGap;
+            float off = (float)Math.Sqrt(2f * a * Math.Abs(e) + c * c) - c;
+            return e >= 0f ? vLeader + off : Math.Max(0f, vLeader - off);
         }
 
         /// <summary>The cap for a car at <paramref name="v"/> m/s, limited as described on the class;

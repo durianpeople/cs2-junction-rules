@@ -342,9 +342,20 @@ namespace JunctionRules.Settings
             set => m_ZipperPlanFromMetres = ZipperLimits.PlanFrom(value);
         }
 
+        /// <summary>JR-T-073 addendum C (1.11.1): the gap a merging car is eased to behind the car in front of it in merge
+        /// order (other lane) is the game's own following distance behind that car (Zipper/Core/ZipStock.cs: grows with
+        /// speed, about 1 m at standstill). Default on; off = the fixed "Minimum gap" below. Settings saved before 1.11.1 get
+        /// it on (<see cref="MigrateZipper"/>, schema 2).</summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        public bool ZipperUseGameGap { get; set; } = true;
+
+        /// <summary>The "Minimum gap" slider is greyed out while "Use the game's following distance" is on.</summary>
+        public bool ZipperMinGapDisabled() => ZipperUseGameGap;
+
         /// <summary>1.10.1 (JR-T-068): bumper-to-bumper gap (m) a merging car is eased to behind the car in front of it in
-        /// merge order (default 5, 2-15). Replaces 1.10.0's "Gap between merging cars" (s), dropped by
-        /// <see cref="MigrateZipper"/>.</summary>
+        /// merge order (default 5, 0.5-15; floor 0.5 m since JR-T-073). Replaces 1.10.0's "Gap between merging cars" (s), dropped by
+        /// <see cref="MigrateZipper"/>. Used only while <see cref="ZipperUseGameGap"/> is off (JR-T-073 addendum C).</summary>
+        [SettingsUIDisableByCondition(typeof(JunctionRulesSettings), nameof(ZipperMinGapDisabled))]
         [SettingsUISlider(min = ZipperLimits.MinGapMin, max = ZipperLimits.MinGapMax, step = ZipperLimits.MinGapStep, unit = "floatSingleFraction")]
         [SettingsUISection(kSection, kZipperGroup)]
         public float ZipperMinGapMetres
@@ -554,6 +565,7 @@ namespace JunctionRules.Settings
             ZipperOn = false;                                             // JR-T-067: off by default
             ZipperShowMergeArrows = true;                                 // JR-T-069: arrows on by default
             ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
+            ZipperUseGameGap = true;                                      // JR-T-073 C: the game's following distance
             ZipperMinGapMetres = ZipperLimits.MinGapDefault;
             ZipperEasingRate = ZipperLimits.EasingRateDefault;
             ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
@@ -595,15 +607,17 @@ namespace JunctionRules.Settings
         /// 1.10.1 (JR-T-068): one-time zipper settings migration after loading. 1.10.0's "Gap between merging cars"
         /// (ZipperSettingsMigration.RemovedKeys) is no longer a setting, so the load ignores its saved value; this saves
         /// once so the settings file is rewritten without it. "Minimum gap" and "Easing rate" keep their defaults when
-        /// the file has none. Returns a log line, or null when nothing was due.
+        /// the file has none. 1.11.1 (JR-T-073 addendum C, schema 2): "Use the game's following distance" is set on.
+        /// Returns a log line, or null when nothing was due.
         /// </summary>
         public string MigrateZipper()
         {
             if (!ZipperSettingsMigration.Due(ZipperSettingsVersion)) return null;
             int from = ZipperSettingsVersion;
+            ZipperUseGameGap = ZipperSettingsMigration.UseGameGap(from, ZipperUseGameGap);   // JR-T-073 C: on for older saves
             ZipperSettingsVersion = ZipperSettingsMigration.Current;
             ApplyAndSave();
-            return $"settings: zipper schema {from} -> {ZipperSettingsMigration.Current}: dropped {string.Join(", ", ZipperSettingsMigration.RemovedKeys)} (1.10.0 time gap); minimum gap {ZipperMinGapMetres.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, easing rate {ZipperEasingRate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m/s2";
+            return $"settings: zipper schema {from} -> {ZipperSettingsMigration.Current}: dropped {string.Join(", ", ZipperSettingsMigration.RemovedKeys)} (1.10.0 time gap); game following distance {(ZipperUseGameGap ? "on" : "off")}; minimum gap {ZipperMinGapMetres.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, easing rate {ZipperEasingRate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m/s2";
         }
 
         public static string StatusText()
@@ -727,8 +741,10 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "On (default): while the zipper merge is on, every working zipper gets the game's own curved merge arrows painted on its merging lanes, from just before the merge point back to the 'Plan the zip from' distance, alternating between the lanes so drivers see they take turns. Also on bridges and in tunnels. The arrows are only drawn, never saved: they go away when you remove the zipper, switch this or the zipper off, or remove the mod. Off: no arrows." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "Use the game's following distance" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "On: a merging car eases to the same distance behind the car in front of it in the merge order that the game's cars keep behind each other in one lane: close when queuing, longer at speed. Default on. Off: it keeps the fixed Minimum gap below instead. Either way it slows down gently, at the Easing rate." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "Minimum gap (m)" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "The space, bumper to bumper, that a merging car keeps behind the car in front of it in the merge order, also when that car is in the other lane. Default 5 m. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "The space, bumper to bumper, that a merging car keeps behind the car in front of it in the merge order, also when that car is in the other lane. Default 5 m (0.5 to 15 m). Used only when \"Use the game's following distance\" is off. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "Easing rate (m/s²)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "How gently a merging car slows down to drop in behind the car in front of it: it never slows faster than this. Default 1.2 m/s². Lower: cars start easing off earlier and more softly; higher: later and firmer." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "Turn timeout (s)" },

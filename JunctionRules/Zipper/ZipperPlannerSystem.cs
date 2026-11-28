@@ -79,6 +79,8 @@ namespace JunctionRules.Zipper
             public List<long>[] Ids = new List<long>[0];
             public List<float>[] Speeds = new List<float>[0];
             public List<float>[] Lengths = new List<float>[0];
+            /// <summary>Per source: the cars' CarData braking (m/s², addendum C stock following distance).</summary>
+            public List<float>[] Brakings = new List<float>[0];
             public List<float>[] Caps = new List<float>[0];
             public List<float>[] Gaps = new List<float>[0];
             /// <summary>Per source: the lane's speed limit (m/s, Game.Net.CarLane.m_SpeedLimit).</summary>
@@ -93,6 +95,8 @@ namespace JunctionRules.Zipper
             public Entity[] PrevFront = new Entity[0];
             public float[] PrevFrontDist = new float[0];
             public readonly ZipState Zip = new ZipState();
+            /// <summary>JR-T-073 addendum A: the cars' easing state (memory only, never saved; dropped with the group).</summary>
+            public readonly ZipEase Ease = new ZipEase();
             public uint TurnSince;
             public uint ResolvedTick;
             public bool Valid;
@@ -122,6 +126,13 @@ namespace JunctionRules.Zipper
         internal static long Flips;
         /// <summary>Cars given a speed cap in the last pass (status line).</summary>
         internal static int CappedCars;
+        /// <summary>JR-T-073: merge-order pair locks dropped (follower more than ZipState.BreakMetres ahead) and set in the
+        /// reverse order (only the reverse was feasible) since the city loaded (status line, periodic log).</summary>
+        internal static long LocksDropped, LocksReversed;
+        private long m_LoggedDropped, m_LoggedReversed;
+        private uint m_LastLockLogTick;
+        /// <summary>Periodic lock-counter log: at most every this many updates (~1 min at 1x), only when they changed.</summary>
+        private const uint kLockLogEvery = 900;
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => kInterval;
 
@@ -151,6 +162,9 @@ namespace JunctionRules.Zipper
             m_Groups.Clear();
             ZipperBridge.Clear();
             Flips = 0;
+            LocksDropped = LocksReversed = 0;
+            m_LoggedDropped = m_LoggedReversed = 0;
+            m_LastLockLogTick = 0;
             ActiveGroups = 0;
             CappedCars = 0;
             int nodes = 0, links = 0;
@@ -215,6 +229,7 @@ namespace JunctionRules.Zipper
             float lookAhead = ZipperOptions.PlanFrom;
             float minGap = ZipperOptions.MinGap;
             float rate = ZipperOptions.EasingRate;
+            bool stockGap = ZipperOptions.UseGameGap;
             uint timeoutFrames = (uint)(ZipperOptions.TimeoutSeconds * 60f);
             int active = 0, inactive = 0, saved = 0, capped = 0;
             bool storeChanged = m_StoreChanged;
@@ -249,7 +264,7 @@ namespace JunctionRules.Zipper
                             }
                             active++;
                             ScanCars(em, rt, lookAhead);
-                            Advance(key, rt, frame, timeoutFrames, minGap, rate);
+                            Advance(key, rt, frame, timeoutFrames, stockGap, minGap, rate);
                             capped += Publish(rt);
                         }
                     }
@@ -267,6 +282,13 @@ namespace JunctionRules.Zipper
             ActiveGroups = active;
             SavedGroups = saved;
             CappedCars = capped;
+            if ((LocksDropped != m_LoggedDropped || LocksReversed != m_LoggedReversed) && m_Tick - m_LastLockLogTick >= kLockLogEvery)
+            {
+                m_LastLockLogTick = m_Tick;
+                Mod.log.Info($"zipper: locks dropped {LocksDropped}, reversed {LocksReversed} (+{LocksDropped - m_LoggedDropped}, +{LocksReversed - m_LoggedReversed} since the last line)");
+                m_LoggedDropped = LocksDropped;
+                m_LoggedReversed = LocksReversed;
+            }
             if (m_LogFirstPass)
             {
                 m_LogFirstPass = false;
@@ -318,6 +340,7 @@ namespace JunctionRules.Zipper
                 rt.Ids = new List<long>[n];
                 rt.Speeds = new List<float>[n];
                 rt.Lengths = new List<float>[n];
+                rt.Brakings = new List<float>[n];
                 rt.Caps = new List<float>[n];
                 rt.Gaps = new List<float>[n];
                 rt.Limit = new float[n];
@@ -335,10 +358,12 @@ namespace JunctionRules.Zipper
                     rt.Ids[i] = new List<long>(8);
                     rt.Speeds[i] = new List<float>(8);
                     rt.Lengths[i] = new List<float>(8);
+                    rt.Brakings[i] = new List<float>(8);
                     rt.Caps[i] = new List<float>(8);
                     rt.Gaps[i] = new List<float>(8);
                 }
                 rt.Zip.Reset(n);
+                rt.Ease.Clear();
             }
             rt.Provisional = false;
             for (int i = 0; i < n; i++)
@@ -413,7 +438,7 @@ namespace JunctionRules.Zipper
                 }
                 cars.Sort((a, b) => a.Dist.CompareTo(b.Dist));
                 List<Entity> set = rt.Cars[i];
-                List<float> dist = rt.Dist[i], speeds = rt.Speeds[i], lengths = rt.Lengths[i];
+                List<float> dist = rt.Dist[i], speeds = rt.Speeds[i], lengths = rt.Lengths[i], brakings = rt.Brakings[i];
                 List<long> ids = rt.Ids[i];
                 Entity prevFront = set.Count > 0 ? set[0] : Entity.Null;
                 rt.PrevFront[i] = prevFront;
@@ -423,6 +448,7 @@ namespace JunctionRules.Zipper
                 ids.Clear();
                 speeds.Clear();
                 lengths.Clear();
+                brakings.Clear();
                 for (int k = 0; k < cars.Count; k++)
                 {
                     Entity car = cars[k].Car;
@@ -432,6 +458,7 @@ namespace JunctionRules.Zipper
                     ids.Add(((long)car.Version << 32) | (uint)car.Index);
                     speeds.Add(cars[k].Speed);
                     lengths.Add(CarLength(em, car));
+                    brakings.Add(Braking(em, car));
                 }
                 rt.FrontSpeed[i] = cars.Count > 0 ? cars[0].Speed : 0f;
                 rt.Present[i] = set.Count > 0;
@@ -474,6 +501,14 @@ namespace JunctionRules.Zipper
             return len > 0f && !float.IsNaN(len) ? len : kDefaultCarLength;
         }
 
+        /// <summary>The car's CarData.m_Braking (m/s²; 0 = unknown, the planner then uses ZipStock.DefaultBraking).</summary>
+        private static float Braking(EntityManager em, Entity car)
+        {
+            if (!em.HasComponent<PrefabRef>(car)) return 0f;
+            Entity prefab = em.GetComponentData<PrefabRef>(car).m_Prefab;
+            return em.HasComponent<CarData>(prefab) ? em.GetComponentData<CarData>(prefab).m_Braking : 0f;
+        }
+
         private static bool HeadsInto(EntityManager em, Entity car, Entity lane)
         {
             if (!em.HasBuffer<CarNavigationLane>(car)) return false;
@@ -485,7 +520,7 @@ namespace JunctionRules.Zipper
 
         // ------------------------------------------------------------------ turn
 
-        private void Advance(GroupKey key, GroupRuntime rt, uint frame, uint timeoutFrames, float minGap, float rate)
+        private void Advance(GroupKey key, GroupRuntime rt, uint frame, uint timeoutFrames, bool stockGap, float minGap, float rate)
         {
             int n = rt.Sources.Count;
             int turn = rt.Zip.Turn;
@@ -501,17 +536,24 @@ namespace JunctionRules.Zipper
                 if (!rt.Present[turn] || !othersWaiting || rt.FrontSpeed[turn] >= kStandingSpeed) rt.TurnSince = frame;
             }
             bool timedOut = timeoutFrames > 0 && turn >= 0 && frame - rt.TurnSince > timeoutFrames;
-            TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, passed, timedOut);
+            // JR-T-073: pair locks only where the follower can stay behind at the easing rate (else reversed or none),
+            // broken locks dropped; the same G as the plan below (stock following distance or "Minimum gap")
+            TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, stockGap, minGap, rate, passed, timedOut);
+            LocksDropped += rt.Zip.DroppedThisStep;
+            LocksReversed += rt.Zip.ReversedThisStep;
             int next = rt.Zip.Turn;
             if (next != turn || passed) rt.TurnSince = frame;
             List<int> order = rt.Zip.Order;
             TurnLogic.Ranks(order, rt.Rank);
             // the caps and gaps of this order (Publish hands them over; the log shows the gaps)
-            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
+            // eased per car (addendum A, rt.Ease), at the stock following distance when stockGap (addendum C)
+            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Ids, rt.Brakings, rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond,
+                minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
             if (next != turn && turn >= 0 && next >= 0) Flips++;
             int present = 0;
             for (int i = 0; i < n; i++) if (rt.Present[i]) present++;
-            if (reason != TurnReason.None && ZipperOptions.LogTurns && (next != turn || present >= 2))
+            bool lockNews = rt.Zip.DroppedThisStep > 0 || rt.Zip.ReversedThisStep > 0;
+            if ((reason != TurnReason.None || lockNews) && ZipperOptions.LogTurns && (next != turn || present >= 2 || lockNews))
             {
                 var sb = new StringBuilder();
                 for (int k = 0; k < order.Count && k < kLogSlots; k++)
@@ -528,7 +570,8 @@ namespace JunctionRules.Zipper
                 if (order.Count > kLogSlots) sb.Append(" | +").Append(order.Count - kLogSlots);
                 string from = turn >= 0 && turn < n ? rt.Sources[turn].Index.ToString() : "-";
                 string to = next >= 0 ? rt.Sources[next].Index.ToString() : "-";
-                Mod.log.Info($"{Name(key)}: turn {from} -> {to} ({reason}, {rt.Zip.Pick}); order [{sb}] frame {frame}");
+                string locks = rt.Zip.LockNote();
+                Mod.log.Info($"{Name(key)}: turn {from} -> {to} ({reason}, {rt.Zip.Pick}); order [{sb}]{locks} frame {frame}");
             }
         }
 
