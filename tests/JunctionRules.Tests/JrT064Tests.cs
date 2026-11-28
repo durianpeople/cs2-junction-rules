@@ -209,8 +209,10 @@ namespace JunctionRules.Tests
                 sb = R("Core", "StraightBox.cs"), cw = R("Core", "CarriagewayOutline.cs");
             Check(settings.Contains("public float YellowBoxKerbClearance") && settings.Contains("min = KerbClearance.Min, max = KerbClearance.Max, step = KerbClearance.Step")
                 && settings.Contains("= KerbClearance.Default;"), "JR-T-064 repo: Options slider for the kerb clearance (0-1 m, default 0.4 m)");
-            Check(shapes.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Keep)")
-                && shapes.Contains("EntranceBox.BuildStraight(centre, half, gl, gr, markings, margin, hold, BoxStore.Keep)"), "JR-T-064 repo: junction and entrance boxes built with the clearance");
+            string solve = R("Core", "BoxSolve.cs"); // JR-T-074: BoxShapes snapshots the inputs (Keep = BoxStore.Keep), BoxSolve runs the solve
+            Check(shapes.Contains("Signals = signals, Keep = BoxStore.Keep,") && shapes.Contains("Margin = margin, Hold = hold, Keep = BoxStore.Keep,")
+                && solve.Contains("CarriagewayOutline.BuildStraight(Arms, Centre, Markings, Margin, conflicts, Signals, Keep)")
+                && solve.Contains("EntranceBox.BuildStraight(Centre, Half, FootLeft, FootRight, Markings, Margin, Hold, Keep)"), "JR-T-064 repo: junction and entrance boxes built with the clearance");
             Check(store.Contains("Clearance => Params.Clearance") && store.Contains("SetClearanceSetting"), "JR-T-064 repo: BoxStore keeps the clearance in its shape params");
             Check(hover.Contains("Clearance.Equals(o.Clearance)") && tool.Contains("key.Clearance = BoxStore.Keep.Total"), "JR-T-064 repo: the hover cache rebuilds when the clearance changes");
             Check(paint.Contains("YellowBoxKerbClearance") && paint.Contains("m_Clearance"), "JR-T-064 repo: the paint rebuilds when the clearance changes");

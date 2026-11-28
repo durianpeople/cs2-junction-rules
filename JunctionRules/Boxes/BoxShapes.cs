@@ -100,6 +100,30 @@ namespace JunctionRules.Boxes
         /// </summary>
         internal static Shape Junction(EntityManager em, Entity node, double kerbInset, double margin)
         {
+            Shape s = GatherJunction(em, node, kerbInset, margin, out JunctionSolveInput input);
+            if (input != null) Finish(s, input.Solve());
+            return s;
+        }
+
+        /// <summary>
+        /// JR-T-074: a solved shape onto its gathered Shape (the notes after the gather notes, outline, failure, summary),
+        /// the same fields 1.11.0 set at the end of Junction / Entrance.
+        /// </summary>
+        internal static void Finish(Shape s, SolveResult r)
+        {
+            s.Notes.AddRange(r.Notes);
+            if (r.Summary != null) s.Summary = r.Summary;
+            s.Outline = r.Outline;
+            s.Failure = r.Failure;
+        }
+
+        /// <summary>
+        /// JR-T-074: Junction's ECS reads (main thread). A failure before the solve is set on the Shape and 'input' is
+        /// null; otherwise 'input' is the plain snapshot the solve needs (safe on a worker, the fingerprint's source).
+        /// </summary>
+        internal static Shape GatherJunction(EntityManager em, Entity node, double kerbInset, double margin, out JunctionSolveInput input)
+        {
+            input = null;
             var s = new Shape();
             if (!em.Exists(node) || em.HasComponent<Deleted>(node) || !em.HasComponent<Game.Net.Node>(node) || !em.HasBuffer<ConnectedEdge>(node)) { s.Failure = "node gone"; return s; }
             float3 np = em.GetComponentData<Game.Net.Node>(node).m_Position;
@@ -199,28 +223,12 @@ namespace JunctionRules.Boxes
                 for (int k = 0; k < arms.Count; k++) { changed |= arms[k].Yielding != y[k]; arms[k].Yielding = y[k]; }
                 s.Notes.Add(changed ? "building access junction: the building's own road arm yields (no signs, no signals)" : "building access junction: arms as signed" + (signals ? " (signals: all equal)" : ""));
             }
-            var conflicts = StraightBox.ConflictPoints(paths);
-            var centre = new V2(np.x, np.z);
-            CarriagewayResult cw = CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Keep);
-            s.Notes.Add("footways (m) per arm " + string.Join(", ", kerbNotes) + (kerbInset != 0 ? $" +{kerbInset} m kerbInset" : ""));
-            var stops = new List<string>();
-            if (cw.StopDistance != null) foreach (double d in cw.StopDistance) stops.Add(d.ToString("0.0"));
-            s.Notes.Add($"{zebras} zebra(s), {stopLines} stop / give-way line(s), {unmarked} unmarked crossing(s); margin {margin:0.0} m; box starts per arm at +[{string.Join(", ", stops)}] m from the mouth");
-            var yields = new List<string>();
-            for (int k = 0; k < arms.Count; k++) yields.Add((arms[k].Yielding ? "yield" : "priority") + " (" + counts[k].Describe() + ")");
-            s.Notes.Add($"arms {string.Join(", ", yields)}{(signals ? ", signals" : "")}; {conflicts.Count} conflict point(s)");
-            if (cw.Straight != null && cw.Straight.Shift != null)
+            input = new JunctionSolveInput
             {
-                var sh = new List<string>();
-                foreach (double d in cw.Straight.Shift) sh.Add(d.ToString("0.00"));
-                s.Notes.Add($"shape rule {cw.Straight.RuleText}; mouth shift per arm [{string.Join(", ", sh)}] m");
-            }
-            s.Notes.AddRange(cw.Notes);
-            string shape = cw.ShapeSummary();
-            if (shape != null) s.Notes.Add(shape);
-            s.Summary = shape;
-            s.Outline = cw.Outline;
-            s.Failure = cw.Failure;
+                Arms = arms, Centre = new V2(np.x, np.z), Markings = markings, Margin = margin, Paths = paths, Signals = signals, Keep = BoxStore.Keep,
+                KerbNotes = kerbNotes, KerbInset = kerbInset, Zebras = zebras, StopLines = stopLines, Unmarked = unmarked,
+            };
+            for (int k = 0; k < arms.Count; k++) input.CountText.Add(counts[k].Describe());
             return s;
         }
 
@@ -309,6 +317,15 @@ namespace JunctionRules.Boxes
         /// </summary>
         internal static Shape Entrance(EntityManager em, BoxFacts.Access a, double kerbInset, double length, double margin, V2? side, double jointFrom, double jointTo)
         {
+            Shape s = GatherEntrance(em, a, kerbInset, length, margin, side, jointFrom, jointTo, out EntranceSolveInput input);
+            if (input != null) Finish(s, input.Solve());
+            return s;
+        }
+
+        /// <summary>JR-T-074: Entrance's ECS reads and window (main thread); 'input' null = failed before the solve.</summary>
+        internal static Shape GatherEntrance(EntityManager em, BoxFacts.Access a, double kerbInset, double length, double margin, V2? side, double jointFrom, double jointTo, out EntranceSolveInput input)
+        {
+            input = null;
             var s = new Shape();
             Entity e = a.Edge;
             if (e == Entity.Null || !em.Exists(e) || !em.HasComponent<Edge>(e) || !em.HasComponent<Curve>(e) || !em.HasComponent<Composition>(e)) { s.Failure = "no road at the exit"; return s; }
@@ -380,13 +397,13 @@ namespace JunctionRules.Boxes
                 float3 p = MathUtils.Position(curve, t);
                 centre.Add(new V3(p.x, p.y, p.z));
             }
-            StraightBoxResult r = EntranceBox.BuildStraight(centre, half, gl, gr, markings, margin, hold, BoxStore.Keep);   // 0.4.3: the exit stays inside (review F1)
-            s.Notes.Add($"exit {a.AlongM:0.0} m along, edge part {a.MinM:0.0}..{a.MaxM:0.0} m, window {from:0.0}..{to:0.0} m (exit box length {length:0.0} m, margin {margin:0.0} m, {spans.Count} marking(s) on the road)");
-            s.Notes.Add($"footways {(known ? $"{footL:0.00}|{footR:0.00}{src}" : "unknown")}{(kerbInset != 0 ? $" +{kerbInset} m kerbInset" : "")}");
-            if (r.Shift != null) s.Notes.Add($"shape rule {r.RuleText}; road mouth shifts [{r.Shift[0]:0.00}, {r.Shift[1]:0.00}] m");
-            s.Notes.AddRange(r.Notes);
-            s.Outline = r.Outline;
-            s.Failure = r.Failure;
+            // 0.4.3: the exit stays inside (review F1)
+            input = new EntranceSolveInput
+            {
+                Centre = centre, Half = half, FootLeft = gl, FootRight = gr, Markings = markings, Margin = margin, Hold = hold, Keep = BoxStore.Keep,
+                AlongM = a.AlongM, MinM = a.MinM, MaxM = a.MaxM, From = from, To = to, Length = length, SpanCount = spans.Count,
+                Known = known, NoteFootL = footL, NoteFootR = footR, Src = src, KerbInset = kerbInset,
+            };
             return s;
         }
 

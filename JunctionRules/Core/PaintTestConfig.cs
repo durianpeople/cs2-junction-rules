@@ -423,7 +423,11 @@ namespace JunctionRules.Core
         public long DrawFrames, DrawTicks, DrawMaxTicks;
         public long UpdateFrames, UpdateTicks, UpdateMaxTicks;
         public long Rebuilds, RebuildTicks, RebuildMaxTicks;
+        /// <summary>JR-T-074: box shapes taken from the shape cache (no solve) / solved on a worker thread.</summary>
+        public long CacheHits, OffThread;
 
+        public void AddCacheHit() { CacheHits++; }
+        public void AddOffThread() { OffThread++; }
         public void AddDraw(long ticks) { DrawFrames++; DrawTicks += ticks; if (ticks > DrawMaxTicks) DrawMaxTicks = ticks; }
         public void AddUpdate(long ticks) { UpdateFrames++; UpdateTicks += ticks; if (ticks > UpdateMaxTicks) UpdateMaxTicks = ticks; }
         public void AddRebuild(long ticks) { Rebuilds++; RebuildTicks += ticks; if (ticks > RebuildMaxTicks) RebuildMaxTicks = ticks; }
@@ -434,13 +438,13 @@ namespace JunctionRules.Core
             double us(long t) => t * 1e6 / ticksPerSecond;
             double avg(long t, long n) => n > 0 ? us(t) / n : 0;
             return string.Format(ci,
-                "paint cost over {0:0.0} s: boxes {1}, triangles {2}; draw {3:0.0} us/frame avg, {4:0.0} max ({5} frames); change check {6:0.0} us/frame avg, {7:0.0} max ({8} frames); rebuilds {9}, {10:0.000} ms avg, {11:0.000} max",
+                "paint cost over {0:0.0} s: boxes {1}, triangles {2}; draw {3:0.0} us/frame avg, {4:0.0} max ({5} frames); change check {6:0.0} us/frame avg, {7:0.0} max ({8} frames); rebuilds {9}, {10:0.000} ms avg, {11:0.000} max, cache hits {12}, solved off-thread {13}",
                 seconds, boxes, triangles, avg(DrawTicks, DrawFrames), us(DrawMaxTicks), DrawFrames,
                 avg(UpdateTicks, UpdateFrames), us(UpdateMaxTicks), UpdateFrames,
-                Rebuilds, avg(RebuildTicks, Rebuilds) / 1000.0, us(RebuildMaxTicks) / 1000.0);
+                Rebuilds, avg(RebuildTicks, Rebuilds) / 1000.0, us(RebuildMaxTicks) / 1000.0, CacheHits, OffThread);
         }
 
-        public void Reset() { DrawFrames = DrawTicks = DrawMaxTicks = UpdateFrames = UpdateTicks = UpdateMaxTicks = Rebuilds = RebuildTicks = RebuildMaxTicks = 0; }
+        public void Reset() { DrawFrames = DrawTicks = DrawMaxTicks = UpdateFrames = UpdateTicks = UpdateMaxTicks = Rebuilds = RebuildTicks = RebuildMaxTicks = CacheHits = OffThread = 0; }
     }
 
     /// <summary>Fail-once latch for the paint test: the first failure is kept (what failed + why); later ones are counted, never logged again.</summary>
