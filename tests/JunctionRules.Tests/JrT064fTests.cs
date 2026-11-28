@@ -49,7 +49,7 @@ namespace JunctionRules.Tests
             "reference carriageways (BuildOutline of a C 0 build's kerbs): the kerb model itself, independent of C",
         };
 
-        private static int s_064fCases, s_064fBuilt;
+        private static int s_064fCases, s_064fBuilt, s_066Notches;
         private static readonly List<string> s_064fLost = new List<string>();
         private static readonly List<string> s_064fWhy = new List<string>();
 
@@ -124,6 +124,11 @@ namespace JunctionRules.Tests
                 Check(inGap >= total - 1e-3, $"{name}: every side >= C + spill off the input kerbs ({inGap:0.0000} m)");
             }
             Check(G.IsSimple(ring) && ring.Count >= 3 && ring.Count <= 20, $"{name}: simple straight-sided ring ({ring.Count} vertices)");
+            // 1.9.1 (JR-T-066, owner 28 Nov 2026): no inward notch the kerb does not force, checked by the test-side helper
+            // against the solver's whole kerb lines (new check on every built fixture; 1.9.0 had none)
+            var notch = UnforcedReflexCorners(ring, sb.KerbLines, total);
+            s_066Notches += notch.Count;
+            Check(notch.Count == 0, $"{name}: no inward notch the kerb does not force ({JrT066Pts(notch)})");
             if (holds != null && holds.Count > 0)
             {
                 // a point behind a mouth's base line (stop line / zebra + margin) is not the box's business (StraightBox:
@@ -215,7 +220,7 @@ namespace JunctionRules.Tests
 
         private static void JrT064fSweepTests()
         {
-            s_064fCases = s_064fBuilt = 0;
+            s_064fCases = s_064fBuilt = s_066Notches = 0;
             s_064fLost.Clear();
             s_064fWhy.Clear();
             var keep = KerbKeep.At(KerbClearance.Default);
@@ -339,7 +344,9 @@ namespace JunctionRules.Tests
 
             Check(s_064fLost.Count == JrT064fExceptions.Count && s_064fLost.All(JrT064fExceptions.ContainsKey),
                 $"JR-T-064f sweep: lost boxes are exactly the listed exceptions ({string.Join("; ", s_064fLost)})");
-            Console.WriteLine($"    JR-T-064f sweep at C {keep.Clearance:0.00}: {s_064fBuilt}/{s_064fCases} fixtures build and keep the clearance; listed exceptions: {string.Join(" | ", s_064fWhy)}");
+            // 1.9.1 (JR-T-066): the sweep set carries no unforced notch anywhere
+            Check(s_066Notches == 0, $"JR-T-066 sweep: no unforced notch on any built fixture ({s_066Notches})");
+            Console.WriteLine($"    JR-T-064f sweep at C {keep.Clearance:0.00}: {s_064fBuilt}/{s_064fCases} fixtures build and keep the clearance; unforced notches {s_066Notches}; listed exceptions: {string.Join(" | ", s_064fWhy)}");
         }
 
         // ------------------------------------------------------------------ finding 5: spill from the render expand
@@ -500,7 +507,8 @@ namespace JunctionRules.Tests
             // finding 9: the 0.4.4 comment sits on its own line again; README status 1.9.0
             Check(tool.Contains("key.GroupsVersion = MergedBoxes.Version;   // 0.4.4: the drawn boxes changed = the merged hover changes") && !tool.Contains("// 1.9.0 (JR-T-064)   // 0.4.4"), "JR-T-064f repo (finding 9): stale comment moved back to its line");
             string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-            Check(readme.Contains("Status: 1.9.0,"), "JR-T-064f repo (finding 9): README status 1.9.0");
+            // 1.10.0 (JR-T-067m): README status moves with the version
+            Check(readme.Contains("Status: 1.10.0,"), "JR-T-064f repo (finding 9): README status 1.10.0");
             Check(JrT064fLegacyZero.Length == 5 && JrT064fExceptions.Count == 2, "JR-T-064f: C 0 tests kept and exceptions listed (documented in the digest)");
         }
     }

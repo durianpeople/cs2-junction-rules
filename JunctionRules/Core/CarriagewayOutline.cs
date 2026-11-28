@@ -181,6 +181,21 @@ namespace JunctionRules.Core
         }
     }
 
+    /// <summary>1.9.1 (JR-T-066r): one through-side footway step bridged by a straight kerb piece (CarriagewayOutline.SeamHull, walk on the wider half only).</summary>
+    public sealed class SeamStep
+    {
+        /// <summary>The two arms (input order, 0-based) whose kerb halves meet at the step; WideArm is the one with the wider footway.</summary>
+        public int ArmA, ArmB, WideArm;
+        /// <summary>The two halves' own footways (m): narrower, wider.</summary>
+        public double NarrowFootway, WideFootway;
+        /// <summary>The straight piece across the step: from the narrower half's node end to the wider half's kerb (or the reverse).</summary>
+        public V2 From, To;
+        /// <summary>The real kerb points of the wider half the piece leaves out (all lie within the step: no deeper than MaxDepth off the piece).</summary>
+        public List<V3> Dropped = new List<V3>();
+        /// <summary>How far (m) the piece may lie off a dropped kerb point: the footway difference + JoinTolerance.</summary>
+        public double MaxDepth;
+    }
+
     public sealed class CarriagewayResult
     {
         public List<V3> Outline;
@@ -194,6 +209,10 @@ namespace JunctionRules.Core
         public StraightBoxResult Straight;
         /// <summary>0.4.8 (JR-T-014b, G5): corner kerb pairs drawn as the game draws them (KerbRemap) because the one-kerb shape was refused; 0 = the 0.4.7 shape.</summary>
         public int GameCorners;
+        /// <summary>1.9.1 (JR-T-066r, owner 28 Nov 2026 "straight box over the step"): the through-side footway steps bridged by
+        /// one straight kerb piece, each with the real kerb points of the wider half it left out. Everywhere else the
+        /// kerb the box keeps clear of is the real (inset) kerb of each arm.</summary>
+        public List<SeamStep> Steps = new List<SeamStep>();
 
         /// <summary>0.4.8 (JR-T-014b): one line naming the solved shape for logs (sides, area, rule, chamfers, game corner kerbs); null without an outline.</summary>
         public string ShapeSummary()
@@ -392,6 +411,16 @@ namespace JunctionRules.Core
         /// <summary>Most two outer curves' inner ends may lie apart (in plan) and still count as one kerb (metres).</summary>
         public const double JoinTolerance = 0.25;
 
+        /// <summary>1.9.1 (JR-T-066r): smallest difference (m) between two through-side halves' own footways that counts as a
+        /// footway step (the kerb really steps); below it the halves are one kerb and are joined as before (end to end).</summary>
+        public const double FootwayStepMin = 0.1;
+        /// <summary>1.10.0 (JR-T-066b): two arms' kerb ends at most this far apart (m) meet there (float noise of the game's
+        /// shared node point; only where the two footways do not step (see FootwayStepMin), so a real footway step is never snapped).
+        /// 1.9.1 (JR-T-066c F1): raised from 0.02 m to FootwayStepMin. Seam gaps of 2-10 cm between two arms' outer curves
+        /// (no footway step) were joined end to end and the box could flip (node 226015: 206 -> 127-163 m2). They now meet
+        /// at the midpoint of the two ends: the kerb moves at most gap/2 (0.05 m) at the joint.</summary>
+        public const double SeamSnap = FootwayStepMin;
+
         /// <summary>
         /// 0.4.0 (JR-T-007, T through-side defect at Moonflower x Anchor): the inset of each outer curve, with the two
         /// halves of one kerb made equal. The game splits every kerb of a node between the two arms either side of it:
@@ -499,6 +528,62 @@ namespace JunctionRules.Core
                 Set(q, m);
                 notes?.Add($"kerb between arm {k / 2 + 1}{((k & 1) == 0 ? "A" : "B")} and arm {q / 2 + 1}{((q & 1) == 0 ? "A" : "B")}: one kerb, inset {m:0.00} m (halves were {a:0.00}|{b:0.00})");
             }
+        }
+
+        /// <summary>
+        /// 1.9.1 (JR-T-066): two kerb halves of a through side that do not meet (p: one arm's kerb from its mouth to its
+        /// node end; q: the next arm's kerb from its node end to its mouth; the box on the LEFT of p then q) joined by their
+        /// outer hull: starting from the plain join (p's last point to q's first), the join moves back along p and on along
+        /// q while every kerb point it passes lies on the box side of it (or on it; the point it newly passes strictly on
+        /// the box side, so straight runs keep their points). A step out (the next half wider) becomes
+        /// the taper from the narrower half's kerb to the wider half's end; a step in, the taper from the wider half's end to
+        /// the narrower half's kerb; halves that only miss each other along the same line stay as they are. Never moves the
+        /// join toward the box, so the box only grows into the carriageway the step cut off (no inward notch at the seam).
+        /// dropped = kerb points left out.
+        /// </summary>
+        public static List<V3> SeamHull(IList<V3> p, IList<V3> q, out int dropped) => SeamHull(p, q, 0, double.PositiveInfinity, out dropped);
+
+        /// <summary>
+        /// 1.9.1 (JR-T-066r, owner 28 Nov 2026: "straight box over the step"; review F3: the free hull also left out points of
+        /// the narrower half, and chorded seams that were no step at all). SeamHull limited to ONE half: walk = +1 walks only
+        /// back along p (p is the wider half; the join stays pinned at q's node end, the narrower half's kerb), -1 only on along
+        /// q, 0 both (the free hull). maxDepth: no kerb point it leaves out may lie further than that off the join (the step
+        /// band), so the join never chords past the step.
+        /// </summary>
+        public static List<V3> SeamHull(IList<V3> p, IList<V3> q, int walk, double maxDepth, out int dropped)
+        {
+            dropped = 0;
+            var r = new List<V3>();
+            if (p == null || q == null || p.Count == 0 || q.Count == 0)
+            {
+                if (p != null) r.AddRange(p);
+                if (q != null) r.AddRange(q);
+                return r;
+            }
+            int a = p.Count - 1, b = 0;
+            // the join p[ia] -> q[ib] may leave out every kerb point between them that lies on the box side of it (or on
+            // it), and the point it newly leaves out must lie strictly on the box side (a straight run is never "dropped")
+            bool Ok(int ia, int ib, V2 newly)
+            {
+                V2 o = p[ia].XZ, d = q[ib].XZ - o;
+                double len = d.Length;
+                if (len < 1e-6) return false;
+                if (V2.Cross(d, newly - o) / len <= 1e-4) return false;
+                for (int i = ia + 1; i < p.Count; i++) { double c = V2.Cross(d, p[i].XZ - o) / len; if (c < -1e-6 || c > maxDepth) return false; }
+                for (int j = 0; j < ib; j++) { double c = V2.Cross(d, q[j].XZ - o) / len; if (c < -1e-6 || c > maxDepth) return false; }
+                return true;
+            }
+            bool moved = true;
+            while (moved)
+            {
+                moved = false;
+                if (walk >= 0 && a > 0 && Ok(a - 1, b, p[a].XZ)) { a--; moved = true; continue; }
+                if (walk <= 0 && b < q.Count - 1 && Ok(a, b + 1, q[b].XZ)) { b++; moved = true; }
+            }
+            for (int i = 0; i <= a; i++) r.Add(p[i]);
+            for (int j = b; j < q.Count; j++) r.Add(q[j]);
+            dropped = (p.Count - 1 - a) + b;
+            return r;
         }
 
         /// <summary>Measured half width (outer to inner curve at the mouth) of curve k (arm k / 2, side A even / B odd); 0 when unknown.</summary>
@@ -765,14 +850,16 @@ namespace JunctionRules.Core
             res.Kerbs = kerbs;
             // ring order (as BuildOutline): sort by mouth angle; exit = the kerb whose mouth point is counter-clockwise
             int n = kerbs.Count;
-            var order = new List<(double ang, int idx, List<V3> entry, List<V3> exit)>();
+            var order = new List<(double ang, int idx, List<V3> entry, List<V3> exit, double fwEntry, double fwExit)>();
             for (int i = 0; i < n; i++)
             {
                 var a = kerbs[i];
                 V2 l0 = a.LeftKerb[0].XZ - centre, r0 = a.RightKerb[0].XZ - centre;
                 V2 m = (l0 + r0) * 0.5;
                 bool leftIsExit = V2.Cross(r0, l0) > 0;
-                order.Add((Math.Atan2(m.Z, m.X), i, leftIsExit ? a.RightKerb : a.LeftKerb, leftIsExit ? a.LeftKerb : a.RightKerb));
+                // side A = LeftKerb (own footway InsetA), side B = RightKerb (InsetB): each half's own footway, before any sharing
+                order.Add((Math.Atan2(m.Z, m.X), i, leftIsExit ? a.RightKerb : a.LeftKerb, leftIsExit ? a.LeftKerb : a.RightKerb,
+                    leftIsExit ? arms[i].InsetB : arms[i].InsetA, leftIsExit ? arms[i].InsetA : arms[i].InsetB));
             }
             order.Sort((x, y) => x.ang.CompareTo(y.ang));
             var chains = new List<List<V3>>(n);
@@ -796,11 +883,68 @@ namespace JunctionRules.Core
                             for (int z = q; z >= 0; z--) chain.Add(en[z]);
                             found = true;
                         }
+                // 1.10.0 (JR-T-066b, owner 28 Nov 2026: tight 4-ways lost their box since 1.9.0): two arms' kerbs that end at
+                // the same node point (the game gives both the node's corner point; float noise of ~1e-4 m between them) MEET
+                // there. Before, such a hair-wide miss fell through to "joined end to end": the join left a micro segment of
+                // arbitrary direction, InsetChain mitred it into a spike up to 1 m into the clearance line, and the allowed
+                // area and the closed corners followed the spike nearer the kerb than the clearance (the box was then refused).
+                // Ends within SeamSnap are one point (their midpoint): the kerb runs through it, the clearance line stays put.
+                // A real footway step (halves' footways differ by FootwayStepMin or more) is never snapped: it keeps the
+                // JR-T-066r "straight box over the step" handling below, even where both halves end on the same node point.
+                if (!found && Math.Abs(order[k].fwExit - order[(k + 1) % n].fwEntry) < FootwayStepMin
+                    && V2.Distance(ex[ex.Count - 1].XZ, en[en.Count - 1].XZ) <= SeamSnap)
+                {
+                    for (int z = 0; z < ex.Count - 1; z++) chain.Add(ex[z]);
+                    V3 a = ex[ex.Count - 1], b = en[en.Count - 1];
+                    chain.Add(V3.FromXZ((a.XZ + b.XZ) * 0.5, 0.5 * (a.Y + b.Y)));
+                    for (int z = en.Count - 2; z >= 0; z--) chain.Add(en[z]);
+                    found = true;
+                }
                 if (!found)
                 {
-                    chain.AddRange(ex);
-                    for (int z = en.Count - 1; z >= 0; z--) chain.Add(en[z]);
-                    res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet: joined end to end");
+                    var rev = new List<V3>(en);
+                    rev.Reverse();
+                    // 1.9.1 (JR-T-066, owner 28 Nov 2026: "this is wrong", a box with a bite out of one corner where there is
+                    // only open carriageway): on a THROUGH side the two halves' kerbs miss each other where their footways differ
+                    // (each half's own kerb as the game data gives it: Fernbrook Street, 2 m against 5 m), and the straight join
+                    // between their ends is a step the game does not draw (it draws one continuous kerb across the node). A box
+                    // following that step got an inward notch the kerb does not force.
+                    // Owner rule (owner, 28 Nov 2026): "straight box over the step". Where the kerb really steps at a through
+                    // side (the two arms' footways differ), the box goes straight across the step, even where it then covers part
+                    // of the wider pavement. 1.9.1 review (JR-T-066r, F2/F3): ONLY there. The step is bridged by one straight
+                    // piece from the narrower half's node end along the WIDER half only (SeamHull walk +1 / -1), leaving out no
+                    // kerb point deeper than the footway difference (+ JoinTolerance) off that piece; the narrower half keeps
+                    // every point, and halves with the same footway (no step) keep the plain join. Everywhere else the kerb the
+                    // box keeps clear of is each arm's real inset kerb. A CORNER seam keeps the plain join: a hull there would
+                    // chord across a fillet onto the pavement.
+                    double fwEx = order[k].fwExit, fwEn = order[(k + 1) % n].fwEntry;
+                    bool step = Math.Abs(fwEx - fwEn) >= FootwayStepMin;
+                    if (step && !IsCorner(arms[order[k].idx], arms[order[(k + 1) % n].idx], ex[ex.Count - 1].XZ))
+                    {
+                        int walk = fwEx > fwEn ? +1 : -1;
+                        double maxDepth = Math.Abs(fwEx - fwEn) + JoinTolerance;
+                        var hull = SeamHull(ex, rev, walk, maxDepth, out int dropped);
+                        chain.AddRange(hull);
+                        var st = new SeamStep
+                        {
+                            ArmA = order[k].idx, ArmB = order[(k + 1) % n].idx, WideArm = walk > 0 ? order[k].idx : order[(k + 1) % n].idx,
+                            NarrowFootway = Math.Min(fwEx, fwEn), WideFootway = Math.Max(fwEx, fwEn), MaxDepth = maxDepth,
+                        };
+                        int keptP = ex.Count - (walk > 0 ? dropped : 0);
+                        st.From = ex[keptP - 1].XZ;
+                        st.To = rev[walk < 0 ? dropped : 0].XZ;
+                        if (walk > 0) for (int z = keptP; z < ex.Count; z++) st.Dropped.Add(ex[z]);
+                        else for (int z = 0; z < dropped; z++) st.Dropped.Add(rev[z]);
+                        res.Steps.Add(st);
+                        res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet (through side, footway step {Math.Min(fwEx, fwEn):0.00}|{Math.Max(fwEx, fwEn):0.00} m): straight across the step"
+                            + (dropped > 0 ? $" ({dropped} kerb point(s) of arm {st.WideArm + 1}'s wider footway inside the step left out)" : ""));
+                    }
+                    else
+                    {
+                        chain.AddRange(ex);
+                        chain.AddRange(rev);
+                        res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet: joined end to end");
+                    }
                 }
                 var dedup = new List<V3>();
                 foreach (var v in chain) if (dedup.Count == 0 || V2.Distance(dedup[dedup.Count - 1].XZ, v.XZ) > 1e-6) dedup.Add(v);

@@ -16,6 +16,7 @@ namespace JunctionRules.Boxes
         {
             updateSystem.UpdateAt<YellowBoxToolSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<YellowBoxUISystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateAt<YellowBoxTooltipSystem>(SystemUpdatePhase.UITooltip);   // 1.10.0 (JR-T-066b): no-box reason on hover
             // 0.4.7 (JR-T-013d, G6): no parking in the boxes. Its own try/catch: a failure here leaves the tool working.
             // Review F2: only when the version gate allows the copy (it writes the game's LaneOverlap buffers by the 1.6.4f1
             // parking code and its save guard runs a copy of the game's free-space code; pattern of PeoplePassSystem, Mod.cs).

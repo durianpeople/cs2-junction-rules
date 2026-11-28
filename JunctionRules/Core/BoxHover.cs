@@ -39,6 +39,70 @@ namespace JunctionRules.Core
         public static float[] Colour(bool hasBox) => hasBox ? RemoveColour : AddColour;
 
         /// <summary>
+        /// 1.10.0 (JR-T-066b, owner 28 Nov 2026): RGBA red = no box can go here (hover still shows the junction, the
+        /// tooltip says why, a click does nothing). Traffic's blocked-action colour (ToolOverlaySystem.cs 912: Color.red).
+        /// </summary>
+        public static readonly float[] NoBoxColour = { 1f, 0f, 0f, 1f };
+
+        /// <summary>Radius (m) of the no-box marker when the junction's own outline is not known.</summary>
+        public const double NoBoxMarkerRadius = 3.0;
+
+        /// <summary>
+        /// 1.10.0 (JR-T-066b): the no-box highlight: the convex hull (XZ, counter-clockwise) of the given points, e.g. each
+        /// arm's two road-edge mouth points (BoxShapes.Junction). Non-finite points are skipped; Y is kept per point.
+        /// Fewer than 3 distinct points (or a flat hull) = a NoBoxMarkerRadius circle around their mean (null if none).
+        /// </summary>
+        public static List<V3> NoBoxRing(IList<V3> points)
+        {
+            var pts = new List<V3>();
+            if (points != null) foreach (V3 p in points) if (CarriagewayOutline.IsFinite(p)) pts.Add(p);
+            if (pts.Count == 0) return null;
+            pts.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Z.CompareTo(b.Z));
+            var hull = new List<V3>();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int start = hull.Count;
+                for (int k = 0; k < pts.Count; k++)
+                {
+                    V3 p = pass == 0 ? pts[k] : pts[pts.Count - 1 - k];
+                    while (hull.Count >= start + 2 && Cross(hull[hull.Count - 2], hull[hull.Count - 1], p) <= 1e-9) hull.RemoveAt(hull.Count - 1);
+                    hull.Add(p);
+                }
+                hull.RemoveAt(hull.Count - 1);
+            }
+            if (hull.Count >= 3 && Math.Abs(BoxPaintGeometry.SignedArea(hull)) > 0.5) return hull;
+            double x = 0, y = 0, z = 0;
+            foreach (V3 p in pts) { x += p.X; y += p.Y; z += p.Z; }
+            return Circle(new V3(x / pts.Count, y / pts.Count, z / pts.Count), NoBoxMarkerRadius);
+        }
+
+        /// <summary>
+        /// 1.9.1 (JR-T-066c F4): the hover's no-box highlight for a failed shape: its own hint ring, else a marker circle at
+        /// its position, else null (nothing drawn; e.g. an exit whose road is gone has no position, and a circle at the
+        /// default position would sit at the world origin). A non-finite position counts as none.
+        /// </summary>
+        public static List<V3> NoBoxHint(List<V3> hint, V3? position)
+        {
+            if (hint != null) return hint;
+            if (!position.HasValue || !CarriagewayOutline.IsFinite(position.Value)) return null;
+            return Circle(position.Value, NoBoxMarkerRadius);
+        }
+
+        /// <summary>A closed ring of n points (counter-clockwise in XZ) at radius r around c, all at c's height.</summary>
+        public static List<V3> Circle(V3 c, double r, int n = 24)
+        {
+            var ring = new List<V3>(n);
+            for (int i = 0; i < n; i++)
+            {
+                double a = 2 * Math.PI * i / n;
+                ring.Add(new V3(c.X + r * Math.Cos(a), c.Y, c.Z + r * Math.Sin(a)));
+            }
+            return ring;
+        }
+
+        private static double Cross(V3 o, V3 a, V3 b) => (a.X - o.X) * (b.Z - o.Z) - (a.Z - o.Z) * (b.X - o.X);
+
+        /// <summary>
         /// The closed ring as line segments (last point back to the first), skipping segments shorter than minLength and
         /// non-finite points. Empty for fewer than 2 usable points.
         /// </summary>

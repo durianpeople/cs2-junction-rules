@@ -461,6 +461,15 @@ G25 (0.4.11, owner option c): new block S2-54 (6 lines, table above): 42 blocks,
 `Core/MedianNose.cs`, `Boxes/BoxShapes.cs`, `CrosswalkStrip.Median`); the driving rule reads the same shape and mask.
 PROBE section 22.
 
+1.9.1 (JR-T-066 / JR-T-066r, box shapes only: no inward notch the kerb does not force). No copy change (`vanilla_copy.py
+check` unchanged). Owner rule (owner, 28 Nov 2026): "straight box over the step". Where the kerb really steps at a
+through side (the two arms' footways differ), the box goes straight across the step, even where it then covers part of
+the wider pavement. Only there: the step is bridged by one straight kerb piece from the narrower half's node end along the
+wider half, within the step band (`Core/CarriagewayOutline.cs` `SeamHull` with a walk side and depth limit,
+`CarriagewayResult.Steps`); halves with the same footway keep the plain end-to-end join, and everywhere else the box keeps
+its clearance from each arm's real inset kerb. `Core/StraightBox.cs` `UnforcedReflexCorners`: the final check refuses
+any reflex corner the inset kerb does not force (no box, with the place).
+
 1.0.1 (owner 19 Nov 2026: signalised zebra with people not on green). No copy change: the S2-25 hook and its line count
 are unchanged; job side only (`Stage2/JRWholeJunction.cs` `BeginZebras` / `SoftZebraHold`, `Core/ZebraSections.cs`
 `ZebraKind` / `SoftHoldSpot`). A zebra whose pedestrian lane has a `LaneSignal` showing Stop or SafeStop (people's light

@@ -62,6 +62,14 @@ namespace JunctionRules.Core
     // KerbMiss / StrictMiss re-solve (JR-T-046) is gone: corners close only where the mouth lines meet inside the allowed
     // area, and the final check refuses anything else.
     //
+    // 1.9.1 (JR-T-066, owner 28 Nov 2026, "this is wrong": no inward notch the kerb does not force): the final check also
+    // refuses any reflex corner of the box the inset kerb does not force there (UnforcedReflexCorners).
+    // Owner rule (owner, 28 Nov 2026): "straight box over the step". Where the kerb really steps at a through side (the
+    // two arms' footways differ), the box goes straight across the step, even where it then covers part of the wider
+    // pavement: the kerb chain there is one straight piece across the step (CarriagewayOutline.SeamHull, limited to the
+    // wider half and the step band; JR-T-066r). Only there: everywhere else the kerb chains are each arm's real inset
+    // kerb, and the clearance and notch checks measure against them.
+    //
     // Game-independent; unit-tested in StraightBoxTests and G5Tests.
 
     /// <summary>One mouth of the box: its two end points at shift 0 (Entry, then Exit, in CCW ring order) and the unit normal into the box.</summary>
@@ -126,6 +134,9 @@ namespace JunctionRules.Core
         public List<int> FailingCorners = new List<int>();
         /// <summary>0.4.7 (G5): corners (i = mouth i to mouth i+1) with a straight cut; 1.9.0 (JR-T-064): a cut tangent to a curved kerb (fillet), with its depth (m) inside the chord of that curve.</summary>
         public List<(int Corner, double Depth)> Chamfers = new List<(int, double)>();
+        /// <summary>1.10.0 (JR-T-066b): corners whose mouth lines met inside the kerb clearance line, cut straight along it
+        /// (corner index in ring order, and how far (m) the cut lies in from where the mouth lines meet).</summary>
+        public List<(int Corner, double Back)> ClearanceCuts = new List<(int, double)>();
         /// <summary>1.9.0 (JR-T-064): kerb bends (kinks) the box sides follow with one straight piece per kerb run.</summary>
         public int KerbBends;
         /// <summary>0.4.8 review (G5 F2): conflict points left outside the box because a held mouth line lies past them (logged with the shape).</summary>
@@ -234,6 +245,8 @@ namespace JunctionRules.Core
         public const double BendSag = 0.3;
         /// <summary>1.9.0: how far (m, plus the clearance) the inset kerb chains are extended straight back out of their mouths, so every mouth line meets them.</summary>
         public const double ChainExtension = 3.0;
+        /// <summary>1.10.0 (JR-T-066b): shortest kerb segment (m) InsetChain offsets; shorter ones are float noise.</summary>
+        public const double InsetMinSegment = 1e-3;
         /// <summary>Kept for old callers / tests (0.4.7 meaning: cost of a chamfered corner); 1.9.0 corners cost VertexCost per vertex plus the area they cut off.</summary>
         public const double PenaltyChamfer = 1e4;
 
@@ -391,7 +404,7 @@ namespace JunctionRules.Core
             if (fails.Count > 0)
             {
                 res.Notes.AddRange(fails);
-                res.Failure = "no box (would cover pavement / a marking or leave a conflict point outside): " + string.Join("; ", fails);
+                res.Failure = BoxReasonText.CornerHead + string.Join("; ", fails);
                 return res;
             }
 
@@ -402,6 +415,11 @@ namespace JunctionRules.Core
                 var ci = corners[i];
                 string cn = $"corner {Name(mouths, i)} - {Name(mouths, (i + 1) % n)}";
                 if (ci.Closed) res.Notes.Add($"{cn} closed: the mouth lines meet inside the kerb clearance line");
+                else if (ci.ClearanceCut)
+                {
+                    res.ClearanceCuts.Add((i, ci.CutBack));
+                    res.Notes.Add($"{cn}: the mouth lines meet inside the kerb clearance line: cut straight along it ({ci.CutBack:0.00} m in)");
+                }
                 else
                 {
                     if (ci.Cuts > 0)
@@ -435,26 +453,108 @@ namespace JunctionRules.Core
             int outside = 0;
             foreach (var c in cps) if (!BoxPaintGeometry.Contains(xz, c, 1e-3)) outside++;
             if (outside > 0) { res.Failure = $"no box: {outside} conflict point(s) outside the box"; return res; }
-            // 1.9.0 (owner point 5): one final check of the painted footprint against the allowed area; fail = no box.
-            // The border is painted inside the outline (BoxPaintGeometry.BorderPieces) and the hatch is clipped to it, so
-            // the footprint is the outline plus the paint's spill (KerbKeep.Spill = the render expand, already inside the inset chains).
-            if (!FootprintInside(xz, ctx.Allowed, out double over, out V2 where))
-            {
-                res.Failure = $"no box: the painted footprint would come {over:0.00} m nearer the kerb than the {cl:0.00} m clearance at ({where.X:0.0}, {where.Z:0.0})";
-                return res;
-            }
-            // ... and against the kerb lines themselves: where two arms' kerbs are joined end to end the offset line can pass
-            // nearer a kerb than C (city scan 117811 at C 0.25: 0.19 m).
-            double kc = KerbDistance(xz, ctx.Kerb);
-            if (!(kc >= ctx.Keep - FitTolerance))
-            {
-                res.Failure = $"no box: the painted footprint would come {Math.Max(0, ctx.Keep - kc):0.00} m nearer the kerb than the {cl:0.00} m clearance";
-                return res;
-            }
+            // 1.9.0 (owner point 5) + 1.9.1 (JR-T-066): the final checks (footprint, kerb distance, unforced notch); fail = no box.
+            string fail = FinalCheck(xz, ctx.Allowed, ctx.Kerb, ctx.Keep, cl, out double kc);
+            if (fail != null) { res.Failure = fail; return res; }
             res.KerbClear = kc;
             res.KerbLines = ctx.Kerb;
             res.Outline = ring;
             return res;
+        }
+
+        /// <summary>
+        /// The final checks every box (junction, entrance, exit) passes at the end of Solve, in order; null = paint it,
+        /// else the reason for no box. 1.9.0 (owner point 5): the painted footprint stays inside the allowed area (the
+        /// border is painted inside the outline and the hatch clipped to it, so the footprint is the outline plus the
+        /// paint's spill, KerbKeep.Spill, already inside the inset chains), and at least keep off the kerb lines themselves
+        /// (where two arms' kerbs are joined end to end the offset line can pass nearer a kerb than C: city scan 117811 at
+        /// C 0.25, 0.19 m). 1.9.1 (JR-T-066, owner 28 Nov 2026: no inward notch the kerb does not force): a reflex corner
+        /// only where the inset kerb itself turns into the box at that place; any other is refused (no box, with the place),
+        /// never painted. 1.9.1 review (JR-T-066r, F5): its own method so the refusal is tested on a real fixture.
+        /// kerbClear = the footprint's distance to the kerb lines.
+        /// </summary>
+        public static string FinalCheck(IList<V2> xz, IList<V2> allowed, IList<List<V3>> kerb, double keep, double clearance, out double kerbClear)
+        {
+            kerbClear = double.NaN;
+            if (!FootprintInside(xz, allowed, out double over, out V2 where))
+                return $"no box: the painted footprint would come {over:0.00} m nearer the kerb than the {clearance:0.00} m clearance at ({where.X:0.0}, {where.Z:0.0})";
+            kerbClear = KerbDistance(xz, kerb);
+            if (!(kerbClear >= keep - FitTolerance))
+                return $"no box: the painted footprint would come {Math.Max(0, keep - kerbClear):0.00} m nearer the kerb than the {clearance:0.00} m clearance";
+            var notch = UnforcedReflexCorners(xz, kerb, keep);
+            if (notch.Count > 0)
+                return $"no box: the box would have an inward notch the kerb does not force at ({notch[0].X:0.0}, {notch[0].Z:0.0})" + (notch.Count > 1 ? $" and {notch.Count - 1} more" : "");
+            return null;
+        }
+
+        /// <summary>
+        /// 1.9.1 (JR-T-066, owner 28 Nov 2026, "this is wrong": an L-shaped box with a bite out of one corner where there is only
+        /// open carriageway): the reflex (inward) corners of a box ring that the kerb does not force. A reflex corner (the ring
+        /// turning right by more than BendAngle; CCW ring, box on the left) is forced only where the kerb inset by 'keep'
+        /// (InsetChain: the allowed-area edge) itself turns into the box at that place: the inset kerb reaches into the
+        /// corner's own wedge (the triangle of the corner and its two neighbouring ring vertices, which the box leaves out)
+        /// more than NotchEps past the wedge's open side (the chord between the two neighbours). The box lies inside the
+        /// allowed area, so a kerb line that reaches into the wedge has come in across that chord and turns back out: it
+        /// turns into the box there. That covers a corner on a kerb kink (the kink point is the corner) and the tangent cuts
+        /// across a kerb curve (the curve runs through the wedge the cut leaves out). A corner no more than NotchEps past its
+        /// own chord is no notch, and neither is a corner on the inset kerb itself (within NotchEps: a slight kerb bend the
+        /// side follows, no air for a straight side). A wedge the inset kerb does not reach into, with the corner off the kerb, is
+        /// open carriageway the box could cover: a notch the kerb does not force. 'kerb': the whole kerb lines (box on
+        /// their left), as the solver uses them (StraightBoxResult.KerbLines). Empty when there is none (also for a
+        /// degenerate ring).
+        /// </summary>
+        public static List<V2> UnforcedReflexCorners(IList<V2> ring, IList<List<V3>> kerb, double keep)
+        {
+            var r = new List<V2>();
+            if (ring == null || ring.Count < 4) return r;
+            var p = new List<V2>(ring);
+            if (BoxPaintGeometry.SignedArea(p) < 0) p.Reverse();
+            var insetPts = new List<(int Line, V2 P)>();
+            int lineNo = 0;
+            if (kerb != null)
+                foreach (var line in kerb)
+                {
+                    if (line == null || line.Count < 2) continue;
+                    var ins = InsetChain(line, Math.Max(0, keep), 0);
+                    if (ins == null) continue;
+                    foreach (var q in ins) insetPts.Add((lineNo, q.XZ));
+                    lineNo++;
+                }
+            int n = p.Count;
+            for (int i = 0; i < n; i++)
+            {
+                V2 a = p[(i + n - 1) % n], v = p[i], b = p[(i + 1) % n];
+                V2 e1 = v - a, e2 = b - v;
+                if (e1.Length < 1e-9 || e2.Length < 1e-9) continue;
+                if (Math.Atan2(V2.Cross(e1, e2), V2.Dot(e1, e2)) >= -BendAngle) continue;
+                V2 ab = b - a;
+                if (ab.Length < 1e-9 || V2.Cross(ab, v - a) / ab.Length <= NotchEps) continue; // a jog no deeper than NotchEps: no notch
+                bool forced = false;
+                foreach (var t in insetPts) if (InWedge(a, v, b, t.P)) { forced = true; break; }
+                // a corner on the inset kerb itself (within NotchEps) leaves no air for a straight side: the kerb turns there
+                for (int k = 0; k + 1 < insetPts.Count && !forced; k++)
+                    if (insetPts[k].Line == insetPts[k + 1].Line && BoxPaintGeometry.DistanceToSegment(v, insetPts[k].P, insetPts[k + 1].P) <= NotchEps) forced = true;
+                if (!forced) r.Add(v);
+            }
+            return r;
+        }
+
+        /// <summary>1.9.1 (JR-T-066): how far (m) the inset kerb must reach into a reflex corner's wedge to force it (rounding
+        /// of the inset and Snap; far below any notch a driver would see).</summary>
+        public const double NotchEps = 0.05;
+
+        // t reaches more than NotchEps past the chord a-b into the wedge (a, v, b) of a reflex ring corner, within NotchEps
+        // of its two box sides
+        private static bool InWedge(V2 a, V2 v, V2 b, V2 t)
+        {
+            V2 ab = b - a, av = v - a, vb = b - v;
+            double lab = ab.Length, lav = av.Length, lvb = vb.Length;
+            if (lab < 1e-9 || lav < 1e-9 || lvb < 1e-9) return false;
+            // (a, b, v) is counter-clockwise for a reflex corner of a CCW ring: inside = left of a->b, b->v, v->a
+            if (V2.Cross(ab, t - a) / lab <= NotchEps) return false;
+            if (V2.Cross(v - b, t - b) / lvb < -NotchEps) return false;
+            if (V2.Cross(a - v, t - v) / lav < -NotchEps) return false;
+            return true;
         }
 
         /// <summary>1.6.0 (JR-T-046): how far (m) the deepest kerb chain point lies inside the box ring (0 = none inside).</summary>
@@ -509,7 +609,10 @@ namespace JunctionRules.Core
         public static List<V3> InsetChain(IList<V3> line, double d, double extend)
         {
             var p = new List<V3>();
-            foreach (var v in line) if (p.Count == 0 || V2.Distance(p[p.Count - 1].XZ, v.XZ) > 1e-6) p.Add(v);
+            // 1.10.0 (JR-T-066b): points within InsetMinSegment of the last kept one are dropped (a sub-millimetre segment's
+            // direction is float noise; mitring it spiked the clearance line up to 1 m in at end-to-end kerb joins)
+            foreach (var v in line) if (p.Count == 0 || V2.Distance(p[p.Count - 1].XZ, v.XZ) > InsetMinSegment) p.Add(v);
+            if (p.Count < 2 && line.Count >= 2 && V2.Distance(line[0].XZ, line[line.Count - 1].XZ) > 1e-6) { p.Clear(); p.Add(line[0]); p.Add(line[line.Count - 1]); }
             if (p.Count < 2) return null;
             int m = p.Count;
             var u = new V2[m - 1];
@@ -836,6 +939,121 @@ namespace JunctionRules.Core
         /// <summary>Cost of corner i (mouth i at shift si, mouth i+1 at sj): VertexCost per vertex + the area it cuts off, or a penalty.</summary>
         private static double CornerPenalty(Ctx ctx, int i, double si, double sj) => Corner(ctx, i, si, sj).Penalty;
 
+        /// <summary>1.10.0 (JR-T-066b): how far (m, past the clearance) a clearance cut is drawn, so float noise never puts it a hair inside.</summary>
+        public const double CutMargin = 1e-3;
+
+        /// <summary>
+        /// 1.10.0 (JR-T-066b): the straight cut across a corner whose mouth lines meet at x inside the kerb clearance line.
+        /// The cut is square to the nearest kerb point's direction (a fillet's bisector) and lies Keep (+ CutMargin) off that
+        /// point (or, when that cut crosses neither mouth line, square to the corner's bisector); while any kerb comes nearer the cut than Keep, the cut moves in by the shortfall (same direction). Its ends
+        /// a and b lie on the two mouth lines between each mouth's middle and x (each mouth keeps its own half: 0.4.7), and
+        /// inside the allowed area. False when no such cut exists (nothing sensible is left). back: how far the cut lies in
+        /// from x; area: the triangle cut off; lost: conflict points in it.
+        /// </summary>
+        private static bool ClearanceCut(Ctx ctx, V2 oi, V2 oj, V2 x, out V2 a, out V2 b, out double back, out double area, out int lost)
+        {
+            a = b = x;
+            back = area = 0;
+            lost = 0;
+            double d0 = NearestKerb(ctx.Kerb, x, out V2 k, out V2 nrm);
+            if (double.IsNaN(d0)) return false;
+            if (CutAlong(ctx, oi, oj, x, nrm, V2.Dot(k, nrm) + ctx.Keep + CutMargin, out a, out b, out back, out area, out lost)) return true;
+            // the nearest kerb piece faces sideways (a kerb nose beside the corner: its normal runs along the mouth lines, so a
+            // cut square to it crosses neither): cut square to the corner's bisector instead, moved in until clear
+            V2 bis = (oi - x).Normalized + (oj - x).Normalized;
+            if (bis.Length < 1e-6) return false;
+            bis = bis.Normalized;
+            return CutAlong(ctx, oi, oj, x, bis, V2.Dot(x, bis) + Math.Max(0, ctx.Keep - d0) + CutMargin, out a, out b, out back, out area, out lost);
+        }
+
+        // the cut dot(p, nrm) = off between the two mouth segments, moved in (along nrm) by the shortfall until every kerb is
+        // Keep clear of it; false when it leaves a mouth segment or the allowed area first
+        private static bool CutAlong(Ctx ctx, V2 oi, V2 oj, V2 x, V2 nrm, double off, out V2 a, out V2 b, out double back, out double area, out int lost)
+        {
+            a = b = x;
+            back = area = 0;
+            lost = 0;
+            for (int it = 0; it < 32; it++)
+            {
+                if (!CutEnd(oi, x, nrm, off, out a) || !CutEnd(oj, x, nrm, off, out b)) return false;
+                double d = SegmentKerbDistance(ctx.Kerb, a, b);
+                if (d >= ctx.Keep - FitTolerance)
+                {
+                    if (!BoxPaintGeometry.Contains(ctx.Allowed, a, 1e-3) || !BoxPaintGeometry.Contains(ctx.Allowed, b, 1e-3)) return false;
+                    back = off - V2.Dot(x, nrm);
+                    var tri = new List<V2> { a, x, b };
+                    area = Math.Abs(BoxPaintGeometry.SignedArea(tri));
+                    if (ctx.Conflicts != null)
+                        foreach (var cp in ctx.Conflicts)
+                            if (V2.Dot(cp, nrm) < off - 1e-3 && BoxPaintGeometry.Contains(tri, cp, 0)) lost++;
+                    return true;
+                }
+                off += ctx.Keep - d + CutMargin;
+            }
+            return false;
+        }
+
+        // the point on segment o..x where dot(p, nrm) = off (false when the line does not cross it there)
+        private static bool CutEnd(V2 o, V2 x, V2 nrm, double off, out V2 p)
+        {
+            p = o;
+            double den = V2.Dot(x - o, nrm);
+            if (Math.Abs(den) < 1e-9) return false;
+            double t = (off - V2.Dot(o, nrm)) / den;
+            if (t < -1e-9 || t > 1 + 1e-9) return false;
+            p = o + (x - o) * t;
+            return true;
+        }
+
+        /// <summary>
+        /// 1.10.0 (JR-T-066b): distance (m) from p to the nearest kerb line point k, and the cut normal there: from k
+        /// towards p when p lies on the box side (left) of that kerb piece, else the piece's box-side normal. NaN when there is no kerb.
+        /// </summary>
+        private static double NearestKerb(IList<List<V3>> kerb, V2 p, out V2 k, out V2 nrm)
+        {
+            k = p;
+            nrm = new V2(0, 0);
+            double best = double.MaxValue;
+            V2 segLeft = new V2(0, 0);
+            if (kerb != null)
+                foreach (var line in kerb)
+                {
+                    if (line == null) continue;
+                    for (int q = 0; q + 1 < line.Count; q++)
+                    {
+                        V2 a = line[q].XZ, b = line[q + 1].XZ, ab = b - a;
+                        double l2 = V2.Dot(ab, ab);
+                        if (l2 < 1e-12) continue;
+                        double t = Math.Max(0, Math.Min(1, V2.Dot(p - a, ab) / l2));
+                        V2 c = a + ab * t;
+                        double d = V2.Distance(p, c);
+                        if (d < best) { best = d; k = c; segLeft = ab.Normalized.Left; }
+                    }
+                }
+            if (best == double.MaxValue) return double.NaN;
+            V2 kp = p - k;
+            nrm = kp.Length > 1e-6 && V2.Dot(kp, segLeft) > 0 ? kp.Normalized : segLeft;
+            return best;
+        }
+
+        // smallest distance (m) between segment a-b and the kerb lines (0 where they cross)
+        private static double SegmentKerbDistance(IList<List<V3>> kerb, V2 a, V2 b)
+        {
+            double best = double.MaxValue;
+            foreach (var line in kerb)
+            {
+                if (line == null) continue;
+                for (int q = 0; q + 1 < line.Count; q++)
+                {
+                    V2 p = line[q].XZ, r = line[q + 1].XZ;
+                    if (BoxPaintGeometry.SegmentIntersect(a, b, p, r, out _, out _)) return 0;
+                    best = Math.Min(best, Math.Min(BoxPaintGeometry.DistanceToSegment(p, a, b), BoxPaintGeometry.DistanceToSegment(r, a, b)));
+                    best = Math.Min(best, Math.Min(BoxPaintGeometry.DistanceToSegment(a, p, r), BoxPaintGeometry.DistanceToSegment(b, p, r)));
+                }
+            }
+            return best;
+        }
+
         /// <summary>1.9.0 (JR-T-064): how corner i is drawn for given shifts: closed (the mouth lines meet) or a kerb-following path.</summary>
         private struct CornerShape
         {
@@ -846,6 +1064,10 @@ namespace JunctionRules.Core
             public double CutDepth, CutArea, Penalty;
             /// <summary>Why the corner cannot be drawn (null when it can).</summary>
             public string Why;
+            /// <summary>1.10.0 (JR-T-066b): the corner is a straight cut along the kerb clearance line (Path = the two cut ends).</summary>
+            public bool ClearanceCut;
+            /// <summary>1.10.0: how far (m) the cut lies in from where the mouth lines meet.</summary>
+            public double CutBack;
         }
 
         /// <summary>
@@ -870,18 +1092,37 @@ namespace JunctionRules.Core
             if (!hitI || !hitJ || ta >= tb - 1e-6)
             {
                 r.Closed = true;
-                if (LineHit(oi, di, oj, dj, out V2 x) && NoKerbInside(c, oi, ctx.M[i].Inward, oj, ctx.M[j].Inward)
+                bool met = LineHit(oi, di, oj, dj, out V2 x);
+                double y = hitI ? c.At(ta).Y : hitJ ? c.At(tb).Y : c.P[0].Y;
+                if (met && NoKerbInside(c, oi, ctx.M[i].Inward, oj, ctx.M[j].Inward)
                     && (!hitI || V2.Dot(x - oi, di) <= V2.Dot(c.At(ta).XZ - oi, di) + FitTolerance)
                     && (!hitJ || V2.Dot(x - oj, dj) >= V2.Dot(c.At(tb).XZ - oj, dj) - FitTolerance)
-                    && BoxPaintGeometry.Contains(ctx.Allowed, x, FitTolerance))
+                    && BoxPaintGeometry.Contains(ctx.Allowed, x, FitTolerance)
+                    && NearestKerb(ctx.Kerb, x, out _, out _) >= ctx.Keep - FitTolerance)
                 {
-                    double y = hitI ? c.At(ta).Y : c.At(tb).Y;
                     r.Path = new List<V3> { V3.FromXZ(x, y) };
                     r.Penalty = VertexCost;
                     return r;
                 }
+                // 1.10.0 (JR-T-066b, owner 28 Nov 2026: tight 4-way signalised junctions lost their box since 1.9.0; 1.8.0
+                // boxed them). Owner rule (owner, 28 Nov 2026): where a corner's mouth lines meet inside the kerb clearance
+                // line, the corner is cut straight along the clearance line (a convex chamfer: two straight sides, no notch)
+                // and the footprint pulled in to keep the clearance, instead of no box. "No box" only when nothing sensible
+                // is left. One corner logic with the JR-T-066r seam work: the kerb the cut keeps clear of is the same whole
+                // kerb (seams met, snapped or bridged straight over a footway step) the final check measures.
+                if (met && ClearanceCut(ctx, oi, oj, x, out V2 ca, out V2 cb, out double back, out double cutArea, out int lost))
+                {
+                    r.Closed = false;
+                    r.ClearanceCut = true;
+                    r.CutBack = back;
+                    r.Path = new List<V3> { V3.FromXZ(ca, y), V3.FromXZ(cb, y) };
+                    r.CutArea = cutArea;
+                    r.Penalty = 2 * VertexCost + cutArea + PenaltyConflict * lost;
+                    return r;
+                }
                 r.Penalty = PenaltyEdge;
-                r.Why = "the mouth lines do not meet inside the kerb clearance line";
+                r.Why = met ? "the mouth lines meet inside the kerb clearance line and no straight cut along it is left"
+                    : "the mouth lines do not meet inside the kerb clearance line";
                 return r;
             }
             // the inset kerb between the two mouth ends
@@ -1026,7 +1267,16 @@ namespace JunctionRules.Core
             {
                 if (Math.Abs(turn[idx]) <= BendAngle) { idx++; continue; }
                 int g = idx, sign = Math.Sign(turn[idx]);
-                while (g + 1 <= m - 2 && Math.Abs(turn[g + 1]) > BendAngle && Math.Sign(turn[g + 1]) == sign) g++;
+                // 1.9.1 (JR-T-066c F1): one quiet point (turn within BendAngle, either way) between two bends of the same
+                // sign stays inside the curve. A seam where two arms' kerbs meet (met, or snapped within SeamSnap) leaves a
+                // point whose turn is noise; it split one fillet into two curves (one more vertex), and the solver then
+                // flipped to a very different box (node 226015: 206 -> 135 m2 for a 2 cm seam gap).
+                while (true)
+                {
+                    if (g + 1 <= m - 2 && Math.Abs(turn[g + 1]) > BendAngle && Math.Sign(turn[g + 1]) == sign) { g++; continue; }
+                    if (g + 2 <= m - 2 && Math.Abs(turn[g + 1]) <= BendAngle && Math.Abs(turn[g + 2]) > BendAngle && Math.Sign(turn[g + 2]) == sign) { g += 2; continue; }
+                    break;
+                }
                 if (g == idx)
                 {
                     pieces.Add((start, idx, false));

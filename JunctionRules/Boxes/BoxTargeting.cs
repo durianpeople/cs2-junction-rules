@@ -80,6 +80,8 @@ namespace JunctionRules.Boxes
             /// <summary>0.4.13: the other drawn boxes in that group.</summary>
             public List<BoxMergeInput> GroupMates = new List<BoxMergeInput>();
             public List<string> NoteList = new List<string>();
+            /// <summary>1.10.0 (JR-T-066b): no shape: the ring the hover draws in the no-box colour (BoxShapes.Shape.Hint).</summary>
+            public List<V3> Hint;
         }
 
         /// <summary>What an Apply did: the decision (Step None = refused, Error / Reason say why) and whether the world changed.</summary>
@@ -462,7 +464,7 @@ namespace JunctionRules.Boxes
                 : BoxShapes.Entrance(em, t.Access, BoxStore.KerbInset, BoxStore.EntranceLength, BoxStore.MarkingMargin, side);
             var sources = new List<Entity>(shape.Sources) { t.Entity };
             if (shape.Outline == null)
-                return new SolvedShape { Segments = BoxHover.Segments(null), Failure = shape.Failure, Sources = sources, Notes = string.Join("; ", shape.Notes), NoteList = new List<string>(shape.Notes) };
+                return new SolvedShape { Segments = BoxHover.Segments(null), Hint = BoxHover.NoBoxHint(shape.Hint, shape.HasPosition ? shape.Position : (V3?)null), Failure = shape.Failure, Sources = sources, Notes = string.Join("; ", shape.Notes), NoteList = new List<string>(shape.Notes) };
             // 0.4.4 (JR-T-011): the merged outline of the group the target belongs to (has a box) or would join (adding)
             var self = new BoxMergeInput(BoxMergeInput.EntityKey(t.Entity.Index, t.Entity.Version), ExitSub(t), t.Kind == Kind.Exit ? BoxMergeKind.Exit : BoxMergeKind.Junction,
                 shape.Outline, t.Kind == Kind.Exit && t.Access.Edge != Entity.Null ? SortedKeys.KeyOf(t.Access.Edge.Index, t.Access.Edge.Version) : 0, shape.Carriageways);
