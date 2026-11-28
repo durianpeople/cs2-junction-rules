@@ -517,7 +517,7 @@ namespace JunctionRules.Tests
                 "every walking lane is judged (pavement, the building's own paths, unmarked crossings), before B2");
             Check(sys.Contains("if (corridorDecides) return changed;") && sys.IndexOf("if (corridorDecides) return changed;") < sys.IndexOf("if (StandingVehicle(b))"),
                 "a closed corridor decides give-way (B2's span give-way, which held walkers inside the car's sweep, is skipped)");
-            Check(sys.Contains("if (m_KeyIndex.ContainsKey(key)) continue;") && sys.Contains("Add(AccessClearCounts.CorridorsBuilt, 1);"),
+            Check(sys.Contains("if (!m_KeyIndex.TryAdd(key, m_Keys.Length)) continue;") && sys.Contains("Add(AccessClearCounts.CorridorsBuilt, 1);"),
                 "the corridor is built once per access lane and frame (cost bounded; JR-T-059/062: once per key in KEYS' list)");
             Check(sys.Contains("SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z") && sys.Contains("nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y"),
                 "the corridor follows the car's own lanes (current lane + navigation lanes), not the pavement span");
@@ -543,9 +543,9 @@ namespace JunctionRules.Tests
             string stop = iStop > 0 ? sys.Substring(iStop, Math.Min(2500, sys.Length - iStop)) : "";
             Check(stop.Contains("if (!cor.Lanes.Contains(other)) continue;") && stop.Contains("AccessCrossing.IsAccessLane((uint)ocl.m_Flags)")
                 && stop.Contains("AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);")
-                && sys.Contains("CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref cor, out bool inWayNow, out float wayLimit)"),
+                && sys.Contains("CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref body, out bool inWayNow, out float wayLimit)"),
                 "R1: the car's stop span read as the car side reads it (its own lanes' overlap range on the walker's lane, the walker's curve position, B1 / G23 test)");
-            Check(sys.Contains("if (curSampled) AddCarLane(ref cor.Lanes, cl.m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, nav[k].m_Lane);") && sys.Contains("AddCarLane(ref cor.Lanes, access);"),
+            Check(sys.Contains("if (curSampled) AddCarLane(ref body.Lanes, cl.m_Lane);") && sys.Contains("AddCarLane(ref body.Lanes, nav[k].m_Lane);") && sys.Contains("AddCarLane(ref body.Lanes, access);"),
                 "R1: the corridor keeps the closing car's own lanes (current, navigation, the access)");
             Check(sys.Contains("if (atWay) { limit = wayLimit; entryD = wayD; }") && sys.Contains("Add(AccessClearCounts.CorridorStopSpanFree, 1);"),
                 "R1: held before the stop span when it comes first; walkers let on in it counted");
@@ -558,7 +558,7 @@ namespace JunctionRules.Tests
                 "L1: the pre-gate (an access lane of the lane's road within reach; unknown road = search as before) runs before the moving-object search");
             Check(sys.Contains("if (building && edge != Entity.Null && m_OwnerData.HasComponent(edge)) return true;"), "L1: a building whose road edge is its own sub-net road (owned) is always searched (its access lanes sit on the public edge / node)");
             Check(sys.Contains("AccessCorridor.Capped(final, cj.ForWalkers)") && !sys.Contains("cj.Key, m_Frame, !final"), "F3: a waiter is uncapped only while the car stands for walkers");
-            int iClosed = sys.IndexOf("if (!anyClosed)"), iRoute = sys.IndexOf("var r = default(RoutePts);");
+            int iClosed = sys.IndexOf("if (!anyClosed)"), iRoute = sys.IndexOf("RouteOf(ref w, out RoutePts r, out float tp, out float endRun);");
             Check(iClosed > 0 && iRoute > iClosed, "F4: the route is sampled only after a closed corridor is found");
             Check(sys.Contains("bool stop = AccessCorridor.Merge(ref best, ref bestD, v,") && sys.Contains("if (stop) break;"), "F5: every closed corridor judged (merge), only the car's path ends the search");
             Check(sys.Split("Add(AccessClearCounts.CorridorCapHits, 1);").Length - 1 >= 4, "F6: corridor car cap hits counted (access lane, road lane, feeder search, proximity search)");

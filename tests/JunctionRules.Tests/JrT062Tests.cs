@@ -476,8 +476,9 @@ namespace JunctionRules.Tests
             Check(update.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(update, @"GetComponentTypeHandle<[^>]+>\(false\)") && !update.Contains("GetComponentTypeHandle<HumanCurrentLane>()")
                 && update.Contains("}.ScheduleParallel(m_HumanQuery, h);") && !update.Contains(".Schedule(m_HumanQuery"),
                 "no chunk write handle; the only chunk pass over the slice (PRE) runs on the worker threads");
-            Check(sys.Split(": IJobChunk").Length - 1 == 1 && sys.Contains("private struct PreJob : IJobChunk") && !sys.Contains("private struct CollectJob"),
-                "one chunk job (PRE); 1.6.9's serial COLLECT chunk pass is gone");
+            Check(sys.Split(": IJobChunk").Length - 1 == 3 && sys.Contains("private struct PreJob : IJobChunk") && !sys.Contains("private struct CollectJob")
+                && sys.Contains("private struct MaxHalfJob : IJobChunk") && sys.Contains("private struct BlockedJob : IJobChunk"),
+                "one chunk job over the walkers (PRE; JR-T-065a: plus the two reach reads over car prefabs / cars); 1.6.9's serial COLLECT chunk pass is gone");
             Check(update.Contains("m_LaneW = GetComponentLookup<HumanCurrentLane>(false),") && update.Contains("m_BlockerW = GetComponentLookup<Blocker>(false),")
                 && sys.Contains("if (m_Held) m_BlockerW[e] = blockers[s];") && sys.Contains("if (changed) m_LaneW[e] = lane;") && sys.Contains("if (!changed && !m_Held) continue;"),
                 "APPLY writes only the walkers it changed, through lookups");
@@ -491,7 +492,7 @@ namespace JunctionRules.Tests
                 "LANES: each walking lane read once per update (claimed), the caches only read");
             int iCache = update.IndexOf("JobHandle caches = new CacheJob", StringComparison.Ordinal);
             int iStatic = update.IndexOf("JobHandle statics = new StaticJob", StringComparison.Ordinal);
-            int iClear = update.IndexOf("h = job.Schedule(h);", StringComparison.Ordinal);
+            int iClear = update.IndexOf("h = job.Schedule(JobHandle.CombineDependencies(h, pave));", StringComparison.Ordinal);
             int iTree = update.IndexOf("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);", StringComparison.Ordinal);
             int iComb = update.IndexOf("h = JobHandle.CombineDependencies(h, caches, statics);", StringComparison.Ordinal);
             Check(iCache > 0 && iStatic > iCache && iClear > iStatic && iTree > iClear && iComb > iTree && !update.Contains("}.Schedule(caches") && !update.Contains("}.Schedule(statics"),

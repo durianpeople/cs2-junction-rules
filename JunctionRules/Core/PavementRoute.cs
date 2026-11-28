@@ -349,7 +349,15 @@ namespace JunctionRules.Core
             /// <summary>JR-T-061f (review F4): car rows were dropped (the per-key cap <see cref="MaxWhyRowsPerKey"/> or the 16 shown): <see cref="CarsSeen"/> rows were written.</summary>
             public bool CarsTruncated;
             public int CarsSeen;
+            /// <summary>JR-T-065b (JR 1.8.1): the simulation frame the corridor was built; Reused = built before the walker's update
+            /// (AccessCorridor.ReuseFrames: the previous update slice's build, at most 1 frame old; its car rows were not re-read).</summary>
+            public uint BuiltFrame;
+            public bool Reused;
         }
+
+        /// <summary>JR-T-065b: a readout corridor row was reused: built at another frame than the walker's update (the record's frame
+        /// is the update frame, 1 for frame 0).</summary>
+        public static bool ReusedRow(uint built, uint recordFrame) => built != recordFrame && !(recordFrame == 1u && built == 0u);
 
         /// <summary>The walker readout: lane, corridors judged, cars found, verdict + reason (plain data; built on the main thread).</summary>
         public sealed class WalkerReadout
@@ -390,6 +398,8 @@ namespace JunctionRules.Core
                         sb.Append(",\"routeWalk\":{\"state\":\"").Append(WalkState(c.Walk)).Append("\",\"gaps\":\"").Append(Esc(WalkGaps(c.Walk)))
                             .Append("\",\"routeLanes\":").Append(c.RouteLanes.ToString(ci)).Append(",\"nextLanes\":").Append(c.NextLanes.ToString(ci)).Append('}');
                     if (c.CarsTruncated) sb.Append(",\"carsTruncated\":true,\"carsSeen\":").Append(c.CarsSeen.ToString(ci));
+                    sb.Append(",\"builtFrame\":").Append(c.BuiltFrame.ToString(ci));   // JR-T-065b
+                    if (c.Reused) sb.Append(",\"reused\":true");
                     sb.Append(",\"cars\":[");
                     for (int k = 0; k < c.Cars.Count; k++)
                     {
@@ -416,6 +426,9 @@ namespace JunctionRules.Core
             {
                 if (Fallback(c.Walk) || Partial(c.Walk))
                     notes.Add("route walk " + WalkState(c.Walk) + " at access " + Key(c.Access) + ": " + WalkGaps(c.Walk));
+                if (c.Reused)
+                    notes.Add("corridor at access " + Key(c.Access) + " reused from frame " + c.BuiltFrame.ToString(CultureInfo.InvariantCulture)
+                        + " (JR 1.8.1: a corridor is used for up to " + AccessCorridor.ReuseFrames.ToString(CultureInfo.InvariantCulture) + " frames; its car rows were not re-read)");
                 if (c.CarsTruncated)
                     notes.Add("car rows truncated at access " + Key(c.Access) + ": " + c.CarsSeen.ToString(CultureInfo.InvariantCulture) + " written, "
                         + c.Cars.Count.ToString(CultureInfo.InvariantCulture) + " shown (the nearest; at most " + MaxWhyRowsPerKey.ToString(CultureInfo.InvariantCulture) + " kept per access)");

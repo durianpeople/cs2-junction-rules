@@ -916,7 +916,27 @@ namespace JunctionRules.Core
         public const int HeightSkips = 52;
         /// <summary>JR-T-061f (review F2): mouth corridors built on a PARTIAL route walk (route lanes found, but a cap, an owner not found, the road lane missing or no next lane: Core PavementRoute.Partial); the finder used only the lanes it found.</summary>
         public const int PaveRoutePartial = 53;
-        public const int Count = 54;
+        /// <summary>JR-T-065a step 0: walkers with corridor keys (planned) and their keys before the reach prefilter (keys per walker = keys / walkers).</summary>
+        public const int PlannedWalkers = 54;
+        public const int PlannedKeys = 55;
+        /// <summary>JR-T-065a step 0: keys whose corridor was built closed (closed share = this / built).</summary>
+        public const int KeysClosed = 56;
+        /// <summary>JR-T-065a step 1: walker keys the reach prefilter left out (Core CorridorReach; never a judgement change).</summary>
+        public const int PrefilterDropped = 57;
+        /// <summary>JR-T-065a step 0: access lanes whose static route walk found no lane (per static read = distinct lanes; PaveRouteFallbacks = per build).</summary>
+        public const int FallbackLanes = 58;
+        /// <summary>JR-T-065a step 0: those by class (Core CorridorReach.FallbackKind, in its order): start owner lost, access lanes before,
+        /// non-car lanes before, nothing ends at a road edge / node / other owner; and of them, way-in lanes (a road lane to turn in from).</summary>
+        public const int FallbackStartLost = 59;
+        public const int FallbackAccessBefore = 60;
+        public const int FallbackNonCarBefore = 61;
+        public const int FallbackStartEdge = 62;
+        public const int FallbackStartNode = 63;
+        public const int FallbackStartOther = 64;
+        public const int FallbackWayIn = 65;
+        /// <summary>JR-T-065b step 3: mouth corridors reused from the previous update (built 1 frame earlier, AccessCorridor.ReuseFrames) instead of rebuilt; not in "built".</summary>
+        public const int ReuseHits = 66;
+        public const int Count = 67;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -961,6 +981,12 @@ namespace JunctionRules.Core
                 + " (lanes " + d[PaveRouteLanes].ToString(ci) + ", lanes read " + d[PaveRouteLanesRead].ToString(ci) + ", cars checked " + d[PaveRouteCarsChecked].ToString(ci)
                 + ", cap hits " + d[PaveRouteCapHits].ToString(ci) + ", fallbacks " + d[PaveRouteFallbacks].ToString(ci) + ", partial walks " + d[PaveRoutePartial].ToString(ci) + ")"
                 + (d[HeightSkips] > 0 ? ", height skips " + d[HeightSkips].ToString(ci) : "")
+                + ", walker keys: planned " + d[PlannedKeys].ToString(ci) + " for " + d[PlannedWalkers].ToString(ci) + " walkers, closed " + d[KeysClosed].ToString(ci)
+                + ", prefilter dropped " + d[PrefilterDropped].ToString(ci)
+                + ", fallback lanes " + d[FallbackLanes].ToString(ci) + " (start lost " + d[FallbackStartLost].ToString(ci) + ", access before " + d[FallbackAccessBefore].ToString(ci)
+                + ", non-car before " + d[FallbackNonCarBefore].ToString(ci) + ", start edge " + d[FallbackStartEdge].ToString(ci) + ", start node " + d[FallbackStartNode].ToString(ci)
+                + ", start other " + d[FallbackStartOther].ToString(ci) + "; way in " + d[FallbackWayIn].ToString(ci) + ")"
+                + ", reused " + d[ReuseHits].ToString(ci)
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 

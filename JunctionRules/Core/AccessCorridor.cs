@@ -98,6 +98,14 @@ namespace JunctionRules.Core
         /// </summary>
         public const uint NearCacheFrames = 16u;
 
+        /// <summary>
+        /// JR-T-065b (JR 1.8.1, owner 28 Nov 2026: the ONE behaviour change of 1.8.1; a constant, not a setting): a built mouth
+        /// corridor may be used for this many simulation frames. A corridor built at frame F is reused at F + 1 (age 1 &lt; 2) by the
+        /// next update slice's walkers instead of being rebuilt, then rebuilt at F + 2. 1 = reuse off (every update builds every key,
+        /// byte-identical to 1.8.0). Never across a net change, a load or the sweep (Core <see cref="CorridorPlan.Reusable"/>).
+        /// </summary>
+        public const int ReuseFrames = 2;
+
         /// <summary>Game.Net.PedestrianLaneFlags.SideConnection (mirrored): the link lane between a building's paths and the pavement.</summary>
         public const int PedestrianSideConnection = 0x10;
 
