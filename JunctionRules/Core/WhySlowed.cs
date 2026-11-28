@@ -763,7 +763,14 @@ namespace JunctionRules.Core
                     // JR-T-057: the proved-blocked hold says what it waits for
                     if ((int)extra == (int)LookPastRefusal.ProvedBlocked) return "look-past refused: " + WhyRules.RefusalId(LookPastRefusal.ProvedBlocked) + " (" + WhyRules.ProvedBlockedText + ")";
                     return "look-past refused: " + WhyRules.RefusalId((LookPastRefusal)(int)extra);
-                case WhyRule.JrBoxEased: return "eased: no visible reason, leader braking credit " + extra.ToString("0.0", CultureInfo.InvariantCulture) + " m";   // JR-T-063
+                case WhyRule.JrBoxEased:
+                {
+                    // JR-T-063; JR-T-071: a moving leader's travel while the car drives up rides in the same extra (BoxEase.PackCredit)
+                    BoxEase.UnpackCredit(extra, out float credit, out float travel);
+                    if (travel > 0f) return "eased: no visible reason, leader credit " + credit.ToString("0.0", CultureInfo.InvariantCulture) + " m + travel "
+                        + travel.ToString("0.0", CultureInfo.InvariantCulture) + " m";
+                    return "eased: no visible reason, leader braking credit " + credit.ToString("0.0", CultureInfo.InvariantCulture) + " m";
+                }
                 case WhyRule.JrPeopleWaitSpot: return "reason " + ZebraDriveUp.ReasonId((ZebraDriveUp.Reason)(int)extra);   // JR-T-033
                 case WhyRule.JrBoxRoom:
                 case WhyRule.JrBoxSpotRoom:

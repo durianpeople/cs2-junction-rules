@@ -77,7 +77,7 @@ namespace JunctionRules.Tests
             string wj = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRWholeJunction.cs"));
             string eg = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
             int Count(string s, string x) { int n = 0, i = 0; while ((i = s.IndexOf(x, i, StringComparison.Ordinal)) >= 0) { n++; i += x.Length; } return n; }
-            Check(wj.Contains("bool zebraRoom = false, bool joinRoom = false, bool couldStop = false)") && wj.Contains("scan.ZebraWalkingPace = (zebraRoom || joinRoom) && !freeNow;"),
+            Check(wj.Contains("bool zebraRoom = false, bool joinRoom = false, bool couldStop = false,") && wj.Contains("scan.ZebraWalkingPace = (zebraRoom || joinRoom) && !freeNow;"),
                 "HasRoomPast: joinRoom applies the walking-pace credit rule in credit mode (as zebraRoom)");
             Check(Count(eg, "joinRoom: true") == 2 && Count(wj, "joinRoom: true") == 0, "the two exit join rooms (drive lane, road join) pass joinRoom: true; nothing else");
             int j1 = eg.IndexOf("roomJoin = HasRoomPast(lane, 1f, inverse, length, -1f, Entity.Null,", StringComparison.Ordinal);

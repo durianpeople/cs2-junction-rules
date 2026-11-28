@@ -264,6 +264,8 @@ namespace JunctionRules.Stage2
         private bool m_BoxEaseRemembered;
         private Entity m_BoxEaseLeader;
         private float m_BoxEaseCredit;
+        // JR-T-071: the binding leader's travel credit (m; 0 = none)
+        private float m_BoxEaseTravel;
         private long m_BoxEaseKey;
         // JR-T-063 (probe): counted this update: an ease starts / could-stop short but too close or too fast to ease (carries on; once per approach)
         private bool m_HasBoxEase;
@@ -962,7 +964,8 @@ namespace JunctionRules.Stage2
             ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars,
             ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, bool sideObstacles = false, bool freeNow = false,
-            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false, bool joinRoom = false, bool couldStop = false)
+            float frontToStart = -1f, bool lookPast = true, bool proved = false, bool zebraRoom = false, bool joinRoom = false, bool couldStop = false,
+            float easeDistance = -1f, float easeSpeed = 0f)
         {
             RoomScan scan = RoomScan.Begin(m_VehicleLength, m_RoomMargin);
             m_BoxEaseShort = false;
@@ -975,6 +978,9 @@ namespace JunctionRules.Stage2
             // JR-T-063 (owner 27 Nov 2026, yellow boxes only): the box room tests (junction / entrance boxes, the spot re-check)
             // ask of each leader read with no visible reason ahead of it whether it could stop (RoomScan.CouldStop)
             scan.CouldStop = couldStop && scan.LookPast;
+            // JR-T-071 (owner-approved 28 Nov 2026): the car's time to its box line (front bumper distance, speed): a could-stop
+            // leader keeps moving that long (Core BoxEase.TravelTime / RoomScan.EaseTravelTime); no distance given = 1.10.0
+            if (scan.CouldStop) scan.SetEaseTravel(easeDistance, easeSpeed);
             long easeKey = 0L;
             bool easeMemory = scan.CouldStop && m_HasProvedTable;
             if (easeMemory)
@@ -1143,6 +1149,7 @@ namespace JunctionRules.Stage2
                 m_BoxEaseLeader = default;
                 m_BoxEaseLeader.Index = scan.EaseIndex; m_BoxEaseLeader.Version = scan.EaseVersion;
                 m_BoxEaseCredit = scan.EaseCredit;
+                m_BoxEaseTravel = scan.EaseTravel;
                 m_BoxEaseKey = easeKey;
                 if (easeMemory && !m_BoxEaseShort && m_BoxEaseRemembered)
                 {
@@ -1652,7 +1659,7 @@ namespace JunctionRules.Stage2
                         if (scan.CouldStop && qv > 0.001f && prefabRefs.TryGetComponent(lw, out PrefabRef lpr) && prefabCars.TryGetComponent(lpr.m_Prefab, out CarData lcd))
                             qCredit = VehicleUtils.GetBrakingDistance(lcd, qv, safeTimeStep);
                         scan.AddQueuedSeen(MathUtils.Size(g.m_Bounds.z), baseDistance + d + g.m_Bounds.min.z, StopTravel(lw, qv, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames),
-                            lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit);   // JR-T-061s: size tiers
+                            lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit, qv);   // JR-T-061s: size tiers; JR-T-071: its speed
                         continue;
                     }
                     scan.AddQueued(MathUtils.Size(g.m_Bounds.z));
@@ -1684,9 +1691,10 @@ namespace JunctionRules.Stage2
                     float stop = noCredit ? 0f : StopTravel(who, fwd, scan.WalkingPace, ref moving, ref prefabRefs, ref prefabCars, frames);
                     // JR-T-045: the sight module decides (kept footprints, every blocking vehicle around, buildings; either end)
                     int tiers = SightTiers(e, who, pr.m_Prefab, g, ref prefabCars, sight);   // JR-T-061s: its own part's tier and its whole vehicle's
+                    // JR-T-071: its forward speed too (a could-stop candidate's travel credit)
                     if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb,
-                        ref sight->Buildings, ref sight->Moving);
-                    else scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb);
+                        ref sight->Buildings, ref sight->Moving, fwd);
+                    else scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb, fwd);
                     continue;
                 }
                 scan.Add(baseDistance + d + g.m_Bounds.min.z, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version);

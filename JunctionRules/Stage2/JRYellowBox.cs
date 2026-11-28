@@ -164,7 +164,7 @@ namespace JunctionRules.Stage2
                 Entity keepJ = m_LastBlocker;
                 bool room = HasRoomPast(lane, 1f, inverse, laneLength, 0f, owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                    frontToStart: wait0 + margin + laneLength * (1f - start), proved: holdOn, couldStop: true);   // JR-T-022 sight: front bumper to the box's far end; JR-T-057 box entry
+                    frontToStart: wait0 + margin + laneLength * (1f - start), proved: holdOn, couldStop: true, easeDistance: wait, easeSpeed: currentSpeed);   // JR-T-022 sight: front bumper to the box's far end; JR-T-057 box entry
                 bool roomToday = !BoxDriving.Holds(a, room);
                 if (roomToday && !m_BoxEaseShort)
                 {
@@ -200,7 +200,7 @@ namespace JunctionRules.Stage2
                             ref overlapData, ref pedestrianLanes);
                         if (zh < eased) return zh;
                         m_LastBlocker = easeLeader;
-                        WhyNote(WhyRule.JrBoxEased, wait, m_BoxEaseCredit);
+                        WhyNote(WhyRule.JrBoxEased, wait, BoxEase.PackCredit(m_BoxEaseCredit, m_BoxEaseTravel));   // JR-T-071
                     }
                     return eased;
                 }
@@ -286,7 +286,7 @@ namespace JunctionRules.Stage2
                 // 0.4.10 (G19): room free NOW past the band, for through traffic and for a vehicle leaving into it alike.
                 bool room = HasRoomPast(lane, b1, inverse, laneLength, entry, joined, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                     ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, role == BoxDriving.EntranceRole.Main,
-                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start), proved: holdOnB, couldStop: true);   // JR-T-022 sight: front bumper to the band end; JR-T-057 box entry
+                    freeNow: true, frontToStart: wait0 + margin + laneLength * (b1 - start), proved: holdOnB, couldStop: true, easeDistance: wait, easeSpeed: currentSpeed);   // JR-T-022 sight: front bumper to the band end; JR-T-057 box entry
                 bool roomTodayB = !BoxDriving.Holds(a, room);
                 if (roomTodayB && !m_BoxEaseShort) { m_LastBlocker = keepBand; continue; }
                 // 0.4.12 (G28): a vehicle leaving a drive into this band under the same-exit-lane exception (S2-29 G28Check this
@@ -490,7 +490,7 @@ namespace JunctionRules.Stage2
             Entity keepS = m_LastBlocker;
             bool room = HasRoomPast(lane, 1f, inverse, length, math.max(0f, m_Stretch.CurveX), owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
-                frontToStart: m_Stretch.Wait(1f) + m_Stretch.Margin, couldStop: true);   // JR-T-022 sight: front bumper to the box lane's end
+                frontToStart: m_Stretch.Wait(1f) + m_Stretch.Margin, couldStop: true, easeDistance: spotWait, easeSpeed: m_Speed);   // JR-T-022 sight: front bumper to the box lane's end
             if (room && !m_BoxEaseShort) return float.MaxValue;
             // 0.4.11 (G22): the same-exit-lane exception also at the spot in the box (a car that entered under it is not stopped
             // there, on a footprint the exception did not check; it still gives way by the gap rule).
@@ -564,7 +564,7 @@ namespace JunctionRules.Stage2
             if (roomToday)
             {
                 m_LastBlocker = m_BoxEaseLeader;
-                WhyNote(WhyRule.JrBoxEased, distance, m_BoxEaseCredit);
+                WhyNote(WhyRule.JrBoxEased, distance, BoxEase.PackCredit(m_BoxEaseCredit, m_BoxEaseTravel));   // JR-T-071: credit + travel in one extra
             }
             else WhyNoteRoom(roomRule, distance);
             if (m_BoxEaseKey != 0L && m_HasProvedTable)

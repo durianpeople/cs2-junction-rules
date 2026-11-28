@@ -29,6 +29,12 @@ namespace JunctionRules.Core
     /// (<see cref="CanEase"/>). The walking pace (JR-T-056) already turns a crawling vehicle into a standing one (a reason), so
     /// it never flips between the two.
     ///
+    /// JR-T-071 (owner-approved 28 Nov 2026, layers on rule 1): such a leader keeps moving while the car drives up to its box
+    /// line, so its could-stop point also gets the travel credit v_leader x T, T = the car's time to its line at its current
+    /// speed (<see cref="TravelTime"/>: floor <see cref="TravelMinSpeed"/>, cap <see cref="TravelMaxSeconds"/>). Reasons
+    /// (standing / walking-pace / braking vehicles, packed queues, red stop lines, obstacles read beyond it) never get it:
+    /// they are not candidates (RoomScan.AddCandidate is the only place the credit is added).
+    ///
     /// Pure arithmetic: Burst-safe.
     /// </summary>
     public static class BoxEase
@@ -133,6 +139,65 @@ namespace JunctionRules.Core
         /// </summary>
         public static bool ShowsBrakeLights(float speed, float decel, float step)
             => StopPoint.BrakeLights(speed, Math.Max(0f, speed - decel * step), step);
+
+        /// <summary>
+        /// JR-T-071 (owner-approved 28 Nov 2026, layers on JR-T-063): the follower's time to its box line is reckoned at no less
+        /// than this speed (m/s), so a crawling or standing follower does not get an unbounded travel credit for its leader.
+        /// </summary>
+        public const float TravelMinSpeed = 2f;
+
+        /// <summary>JR-T-071: the travel time (s) a could-stop leader is credited for at most.</summary>
+        public const float TravelMaxSeconds = 4f;
+
+        /// <summary>
+        /// JR-T-071: the follower's time to reach its box line (s): <paramref name="distance"/> (front bumper to the line, m) /
+        /// max(<paramref name="followerSpeed"/>, <see cref="TravelMinSpeed"/>), at most <see cref="TravelMaxSeconds"/>; 0 at or
+        /// past the line (or not known).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float TravelTime(float distance, float followerSpeed)
+        {
+            if (!(distance > 0f)) return 0f;
+            float v = followerSpeed > TravelMinSpeed ? followerSpeed : TravelMinSpeed;
+            float t = distance / v;
+            return t < TravelMaxSeconds ? t : TravelMaxSeconds;
+        }
+
+        /// <summary>
+        /// JR-T-071: the travel credit (m) of a moving leader with no visible reason ahead: it keeps moving at
+        /// <paramref name="leaderSpeed"/> for the follower's <paramref name="travelTime"/> (<see cref="TravelTime"/>). 0 when either
+        /// is not positive (or not known: NaN).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float TravelCredit(float leaderSpeed, float travelTime)
+            => leaderSpeed > 0f && travelTime > 0f ? leaderSpeed * travelTime : 0f;
+
+        /// <summary>
+        /// JR-T-071: the why-slowed record has one number per rule (WhySlot fixed point, thousandths, +-2 147 483). The eased
+        /// rule (JrBoxEased) carries the braking credit alone (as 1.8.0-1.10.0, &gt;= 0) when there is no travel credit, else
+        /// both in decimetres as -(credit_dm x <see cref="PackTravelSpan"/> + travel_dm): credit shown up to 107.2 m, travel up
+        /// to 199.9 m (the display caps there; the rule itself uses the real values).
+        /// </summary>
+        public const int PackTravelSpan = 2000, PackCreditMaxDm = 1072;
+
+        /// <summary>JR-T-071: the eased rule's why number (<see cref="PackTravelSpan"/>).</summary>
+        public static float PackCredit(float credit, float travel)
+        {
+            if (float.IsNaN(credit)) return credit;
+            int t = travel > 0f ? (int)Math.Round(Math.Min(travel, (PackTravelSpan - 1) / 10f) * 10f) : 0;
+            if (t <= 0) return credit;
+            int c = credit > 0f ? (int)Math.Round(Math.Min(credit, PackCreditMaxDm / 10f) * 10f) : 0;
+            return -(float)(c * PackTravelSpan + t);
+        }
+
+        /// <summary>JR-T-071: the eased rule's why number back to the braking credit and the travel credit (m; travel 0 = none).</summary>
+        public static void UnpackCredit(float packed, out float credit, out float travel)
+        {
+            if (!(packed < 0f)) { credit = packed; travel = 0f; return; }
+            int v = (int)Math.Round(-packed);
+            credit = (v / PackTravelSpan) / 10f;
+            travel = (v % PackTravelSpan) / 10f;
+        }
 
         /// <summary>What the box test decided for an approach with no hold by the 1.7.0 rule.</summary>
         public enum Verdict : byte

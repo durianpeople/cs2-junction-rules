@@ -618,8 +618,8 @@ namespace JunctionRules.Tests
             // JR-T-022b: the sight radius is cut lane by lane only when the driver's position is known (hasEye, set only with the look-past)
             // JR-T-040: every size judged alike (no guaranteed travel); queued and past vehicles carry their footprints
             Check(wj.Contains("if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))") && wj.Contains("if (hasEye && !inBox) SightCut(ref scan, navCurve,")
-                && wj.Contains("credit, who.Index, who.Version, stop, tiers, in vb);")
-                && wj.Contains("lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit);")   /* JR-T-063: + its credit */
+                && wj.Contains("credit, who.Index, who.Version, stop, tiers, in vb, fwd);")
+                && wj.Contains("lw.Index, lw.Version, SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit, qv);")   /* JR-T-063: + its credit */
                 && !wj.Contains("GuaranteedTravel")
                 && wj.Contains("int tiers = SightTiers(e, who, pr.m_Prefab, g, ref prefabCars, sight);"),
                 "job: sight radius per path lane from the driver's position; JR-T-061s: each part's size tier (Core VehicleTier from the prefab's SizeClass and size), for vehicles past and queued in the box");
