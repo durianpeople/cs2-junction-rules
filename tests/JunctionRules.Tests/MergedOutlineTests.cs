@@ -39,7 +39,7 @@ namespace JunctionRules.Tests
             Check(boxes.Count == 1 && Math.Abs(boxes[0].From - a0) < 1e-9 && Math.Abs(boxes[0].To - b1) < 1e-9, $"{name}: one joint window {a0}..{b1} m");
             // the ONE outline (BoxShapes.Entrance over the joint window: EntranceBox.BuildStraight, kerb to kerb, margin 0.5 m)
             V2 exit = At((a0 + a1) / 2, 4.0);   // the first box's exit point, held inside
-            var joint = EntranceBox.BuildStraight(RoadCentre(origin, dir, a0, b1), 8, 3, 3, null, 0.5, exit);
+            var joint = EntranceBox.BuildStraight(RoadCentre(origin, dir, a0, b1), 8, 3, 3, null, 0.5, exit, KerbKeep.At(0));
             Check(joint.Outline != null && joint.Failure == null, $"{name}: one outline built " + joint.Failure);
             if (joint.Outline == null) return;
             var ring = BoxPaintGeometry.ToXZ(joint.Outline);
@@ -62,8 +62,8 @@ namespace JunctionRules.Tests
                 && !BoxPaintGeometry.Contains(ring, At(a0 - 0.3, 0), 1e-6) && !BoxPaintGeometry.Contains(ring, At(b1 + 0.3, 0), 1e-6), $"{name}: from the first box's start to the last box's end, nothing more");
             Check(Math.Abs(Math.Abs(BoxPaintGeometry.SignedArea(joint.Outline)) - (b1 - a0) * 10) < 0.5, $"{name}: area = joint length x 10 m carriageway");
             // 0.4.9 before G20 (2 m rule at No. 40) drew the two boxes on their own: the gap was plain road
-            var first = EntranceBox.BuildStraight(RoadCentre(origin, dir, a0, a1), 8, 3, 3, null, 0.5, exit);
-            var second = EntranceBox.BuildStraight(RoadCentre(origin, dir, b0, b1), 8, 3, 3, null, 0.5, At((b0 + b1) / 2, 4.0));
+            var first = EntranceBox.BuildStraight(RoadCentre(origin, dir, a0, a1), 8, 3, 3, null, 0.5, exit, KerbKeep.At(0));
+            var second = EntranceBox.BuildStraight(RoadCentre(origin, dir, b0, b1), 8, 3, 3, null, 0.5, At((b0 + b1) / 2, 4.0), KerbKeep.At(0));
             Check(first.Outline != null && second.Outline != null && !BoxPaintGeometry.Contains(BoxPaintGeometry.ToXZ(first.Outline), At(gm, 0), 1e-6)
                 && !BoxPaintGeometry.Contains(BoxPaintGeometry.ToXZ(second.Outline), At(gm, 0), 1e-6), $"{name}: two separate boxes leave the gap uncovered (what the shot showed)");
             // the paint: every member carries the joint outline; BoxMerge keeps ONE ring (one border, one hatch)

@@ -130,6 +130,10 @@ namespace JunctionRules.Core
         public int KerbBends;
         /// <summary>0.4.8 review (G5 F2): conflict points left outside the box because a held mouth line lies past them (logged with the shape).</summary>
         public int SkippedConflicts;
+        /// <summary>1.9.0 (JR-T-064f): the paint spill (m, the render expand: KerbKeep.Spill) the box keeps on top of the clearance.</summary>
+        public double Spill;
+        /// <summary>1.9.0 (JR-T-064f): the whole kerb lines (past the mouths too) the final check measured KerbClear against.</summary>
+        public List<List<V3>> KerbLines;
         /// <summary>1.9.0 (JR-T-064): the kerb clearance C (m) the box was drawn with.</summary>
         public double Clearance;
         /// <summary>1.9.0 (JR-T-064): smallest distance (m) from the outline to the kerb chains it was built from (NaN without a box).</summary>
@@ -161,6 +165,47 @@ namespace JunctionRules.Core
         }
     }
 
+    /// <summary>
+    /// 1.9.0 (JR-T-064f, review findings 5 and 8): how far every box side keeps off the kerb: the kerb clearance C plus the
+    /// paint's own spill past the outline. The spill is the paint list's render "expand" (PaintRenderParams.Expand, the area
+    /// decal's corner rounding / expand, colossal_AreaParameters.x), so the zero outward tolerance holds for any allowed
+    /// expand value (ExpandMin..ExpandMax), not only the default 0.0075 m. There is no default value: every box builder takes
+    /// one explicitly (production: BoxStore.Keep from the Options slider and the paint list; tests: At(c)).
+    /// </summary>
+    public readonly struct KerbKeep
+    {
+        /// <summary>The clearance C (m, &gt;= 0).</summary>
+        public readonly double Clearance;
+        /// <summary>The paint's spill past the outline (m): the render expand in force.</summary>
+        public readonly double Spill;
+        /// <summary>Largest render expand the paint list allows (PaintRenderParams.Clamp).</summary>
+        public const double ExpandMax = 1.0;
+
+        private KerbKeep(double clearance, double spill) { Clearance = clearance; Spill = spill; }
+
+        /// <summary>Distance (m) every side keeps off every kerb line: Clearance + Spill.</summary>
+        public double Total => Clearance + Spill;
+
+        /// <summary>
+        /// For a paint with this render expand: C as given (NaN / infinity / negative = 0: the builders never invent a
+        /// clearance; the Options value goes through KerbClearance.Effective first) and the spill = the expand clamped to
+        /// the range the paint list allows (NaN / infinity = the game default PaintSpill), so the outline keeps exactly as
+        /// far in as the paint spreads out.
+        /// </summary>
+        public static KerbKeep ForPaint(double clearance, double renderExpand)
+        {
+            double c = double.IsNaN(clearance) || double.IsInfinity(clearance) ? 0 : Math.Max(0, clearance);
+            double s = double.IsNaN(renderExpand) || double.IsInfinity(renderExpand) ? StraightBox.PaintSpill
+                : Math.Max(PaintRenderParams.ExpandMin, Math.Min(ExpandMax, renderExpand));
+            return new KerbKeep(c, s);
+        }
+
+        /// <summary>C with the default paint (render expand 0.0075 m = StraightBox.PaintSpill): tests and offline tools.</summary>
+        public static KerbKeep At(double clearance) => ForPaint(clearance, StraightBox.PaintSpill);
+
+        public override string ToString() => $"C {Clearance:0.00} m + spill {Spill:0.0000} m";
+    }
+
     public static class StraightBox
     {
         /// <summary>
@@ -171,7 +216,7 @@ namespace JunctionRules.Core
         public const double KerbTolerance = 0.05;
         /// <summary>1.9.0: numerical tolerance (m) of the clearance checks (zero outward tolerance up to float noise).</summary>
         public const double FitTolerance = 1e-4;
-        /// <summary>1.9.0: the paint's own spill past the outline (the area decal's corner rounding, render "expand" 0.0075 m): the outline keeps this much more off the kerb, so the painted footprint lies inside the allowed area.</summary>
+        /// <summary>1.9.0: the paint's own spill past the outline at the DEFAULT render expand (the area decal's corner rounding, 0.0075 m). JR-T-064f: the spill a box keeps is the expand in force (KerbKeep.ForPaint); this is its default (KerbKeep.At).</summary>
         public const double PaintSpill = 0.0075;
         /// <summary>Largest offset (metres) of a vertex from its neighbours' line that Snap removes (outward vertices only). 1.9.0: 0.25 -> 0.02 m (float noise only: a box side's bend follows a kerb bend and stays).</summary>
         public const double SnapTolerance = 0.02;
@@ -220,9 +265,9 @@ namespace JunctionRules.Core
         private sealed class Ctx
         {
             public IList<BoxMouth> M;
-            /// <summary>1.9.0: the kerb chains offset inward by clearance + PaintSpill and extended past their mouth ends (the allowed-area edge).</summary>
+            /// <summary>1.9.0: the kerb chains offset inward by Keep (clearance + paint spill) and extended past their mouth ends (the allowed-area edge).</summary>
             public Chain[] C;
-            /// <summary>1.9.0: the kerb lines themselves (whole: past the mouths too) and the distance every side keeps off them (clearance + PaintSpill).</summary>
+            /// <summary>1.9.0: the kerb lines themselves (whole: past the mouths too) and the distance every side keeps off them (KerbKeep.Total: clearance + paint spill).</summary>
             public List<List<V3>> Kerb = new List<List<V3>>();
             public double Keep;
             public IList<CrosswalkStrip> Markings;
@@ -239,11 +284,11 @@ namespace JunctionRules.Core
         /// <summary>
         /// The box for mouths in CCW ring order and the kerb chains between them (chain i runs from mouth i's Exit along
         /// the carriageway edge to mouth i+1's Entry). extraYielding: a yielding arm with no mouth of its own (a building
-        /// driveway): the mouths given then all count as priority road. signals: all arms equal. clearance (1.9.0,
-        /// JR-T-064): the kerb clearance C (KerbClearance) every side keeps off the kerb chains.
+        /// driveway): the mouths given then all count as priority road. signals: all arms equal. keep (1.9.0,
+        /// JR-T-064; JR-T-064f: required, no default): the kerb clearance C plus the paint spill every side keeps off the kerb chains.
         /// </summary>
         public static StraightBoxResult Solve(IList<BoxMouth> mouths, IList<List<V3>> chains, IList<CrosswalkStrip> markings, double margin,
-            IList<V2> conflictPoints, bool signals, bool extraYielding = false, bool squaredShiftCost = false, double clearance = 0,
+            IList<V2> conflictPoints, bool signals, KerbKeep keep, bool extraYielding = false, bool squaredShiftCost = false,
             IList<List<V3>> fullChains = null)
         {
             // 1.6.0 (JR-T-046) solved a box that ran over a kerb a second time with "strict" corners (KerbMiss / StrictMiss).
@@ -253,9 +298,12 @@ namespace JunctionRules.Core
             var res = new StraightBoxResult();
             int n = mouths?.Count ?? 0;
             if (n < 2 || chains == null || chains.Count != n) { res.Failure = "fewer than 2 mouths or chain count mismatch"; return res; }
-            double cl = double.IsNaN(clearance) || double.IsInfinity(clearance) ? 0 : Math.Max(0, clearance);
+            // JR-T-064f: a default(KerbKeep) (spill 0) still keeps the default paint spill: the outline never reaches the kerb by omission
+            if (!(keep.Spill >= PaintRenderParams.ExpandMin)) keep = KerbKeep.ForPaint(keep.Clearance, double.NaN);
+            double cl = keep.Clearance;
             res.Clearance = cl;
-            var ctx = new Ctx { M = mouths, C = new Chain[n], Markings = markings ?? new List<CrosswalkStrip>(), Margin = Math.Max(0, margin), Mid = new V2[n], Dir = new V2[n], Width = new double[n], Squared = squaredShiftCost, Keep = cl + PaintSpill };
+            res.Spill = keep.Spill;
+            var ctx = new Ctx { M = mouths, C = new Chain[n], Markings = markings ?? new List<CrosswalkStrip>(), Margin = Math.Max(0, margin), Mid = new V2[n], Dir = new V2[n], Width = new double[n], Squared = squaredShiftCost, Keep = keep.Total };
             for (int i = 0; i < n; i++)
             {
                 var ch = chains[i];
@@ -265,7 +313,7 @@ namespace JunctionRules.Core
                 // runs on past the mouth (city scan: 1172479, 0.14 m from the kerb just past its mouth with the trimmed chain).
                 var whole = fullChains != null && i < fullChains.Count && fullChains[i] != null && fullChains[i].Count >= 2 ? fullChains[i] : ch;
                 ctx.Kerb.Add(new List<V3>(whole));
-                var inset = InsetChain(whole, cl + PaintSpill, 0);
+                var inset = InsetChain(whole, ctx.Keep, 0);
                 if (inset == null) { res.Failure = $"kerb chain {i + 1} has no length"; return res; }
                 // extended straight back out of both mouths (against each mouth's inward normal), so every mouth line meets it
                 // first along the kerb's own end direction (the box stays C clear of the kerb's last piece also on a skewed
@@ -389,7 +437,7 @@ namespace JunctionRules.Core
             if (outside > 0) { res.Failure = $"no box: {outside} conflict point(s) outside the box"; return res; }
             // 1.9.0 (owner point 5): one final check of the painted footprint against the allowed area; fail = no box.
             // The border is painted inside the outline (BoxPaintGeometry.BorderPieces) and the hatch is clipped to it, so
-            // the footprint is the outline plus the paint's spill (PaintSpill, already inside the inset chains).
+            // the footprint is the outline plus the paint's spill (KerbKeep.Spill = the render expand, already inside the inset chains).
             if (!FootprintInside(xz, ctx.Allowed, out double over, out V2 where))
             {
                 res.Failure = $"no box: the painted footprint would come {over:0.00} m nearer the kerb than the {cl:0.00} m clearance at ({where.X:0.0}, {where.Z:0.0})";
@@ -404,6 +452,7 @@ namespace JunctionRules.Core
                 return res;
             }
             res.KerbClear = kc;
+            res.KerbLines = ctx.Kerb;
             res.Outline = ring;
             return res;
         }

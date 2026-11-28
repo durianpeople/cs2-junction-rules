@@ -69,7 +69,7 @@ namespace JunctionRules.Tests
         /// <summary>The full carriageway (mouth lines + kerbs following the corner curves), from the lerp kerbs: the reference the box must stay inside.</summary>
         private static List<V2> Carriageway(LiveArm[] arms, V2 centre)
         {
-            var res = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0, null, false);
+            var res = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0, null, false, KerbKeep.At(0));
             var ring = G.BuildOutline(res.Kerbs, centre, 0, out string why);
             Check(ring != null, "reference carriageway ring builds (" + why + ")");
             return ring == null ? new List<V2>() : G.ToXZ(ring);
@@ -108,7 +108,7 @@ namespace JunctionRules.Tests
                 var arms = LiveInputs(LiveFixtures.MoonflowerArms, true);
                 var cps = LiveConflicts(LiveFixtures.MoonflowerPaths);
                 Check(cps.Count >= 3, $"Moonflower x Anchor: car path crossings found ({cps.Count})");
-                var res = CW.BuildStraight(arms, centre, null, MarkingMargin.Default, cps, false);
+                var res = CW.BuildStraight(arms, centre, null, MarkingMargin.Default, cps, false, KerbKeep.At(0));
                 Check(res.Outline != null, "Moonflower x Anchor: straight box builds (" + res.Failure + ")");
                 if (res.Outline != null)
                 {
@@ -150,7 +150,7 @@ namespace JunctionRules.Tests
                 double oldOut = old.Outline == null ? 0 : WorstOutside(old.Outline, cw);
                 Check(oldOut > 0.5, $"Lindbergh x Anchor: 0.4.0 outline runs over the kerb (worst {oldOut:0.00} m outside the carriageway)");
                 var cps = LiveConflicts(LiveFixtures.LindberghPaths);
-                var res = CW.BuildStraight(LiveInputs(LiveFixtures.LindberghArms, true), centre, null, MarkingMargin.Default, cps, false);
+                var res = CW.BuildStraight(LiveInputs(LiveFixtures.LindberghArms, true), centre, null, MarkingMargin.Default, cps, false, KerbKeep.At(0));
                 Check(res.Outline != null, "Lindbergh x Anchor: straight box builds (" + res.Failure + ")");
                 if (res.Outline != null)
                 {
@@ -180,7 +180,7 @@ namespace JunctionRules.Tests
             // T: through road 0/180 priority, stem 90 with STOP. Through side straight; stem mouth slides to the through kerb line.
             {
                 var arms = Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false });
-                var res = CW.BuildStraight(arms, o, null, 0.5, null, false);
+                var res = CW.BuildStraight(arms, o, null, 0.5, null, false, KerbKeep.At(0));
                 Check(res.Outline != null, "T priority: builds (" + res.Failure + ")");
                 if (res.Outline != null)
                 {
@@ -201,26 +201,26 @@ namespace JunctionRules.Tests
             {
                 var deg = new double[] { 0, 70, 180, 250 };
                 var arms = Synth(deg, 8, 20, 6, 3, null);
-                var res = CW.BuildStraight(arms, o, null, 0.5, null, false);
+                var res = CW.BuildStraight(arms, o, null, 0.5, null, false, KerbKeep.At(0));
                 Check(res.Outline != null && res.Straight.Rule == BoxShapeRule.FallbackEqual, "4-way skew, no signs: fallback-equal (" + res.Failure + ")");
                 if (res.Outline != null)
                 {
-                    var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(Synth(deg, 8, 20, 6, 3, null), o, null, 0, null, false).Kerbs, o, 0, out _));
+                    var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(Synth(deg, 8, 20, 6, 3, null), o, null, 0, null, false, KerbKeep.At(0)).Kerbs, o, 0, out _));
                     Check(WorstOutside(res.Outline, reference) <= StraightBox.KerbTolerance + 1e-6, "4-way skew: box on the carriageway");
                     double sum = 0; foreach (var s in res.Straight.Shift) sum += s;
                     Check(sum > 0, $"4-way skew: some mouths slide (total {sum:0.00} m)");
                 }
                 // all-way STOP counts as equal too
                 var allStop = Synth(deg, 8, 20, 6, 3, new[] { true, true, true, true });
-                Check(CW.BuildStraight(allStop, o, null, 0.5, null, false).Straight.Rule == BoxShapeRule.FallbackEqual, "4-way all-way STOP: fallback-equal");
+                Check(CW.BuildStraight(allStop, o, null, 0.5, null, false, KerbKeep.At(0)).Straight.Rule == BoxShapeRule.FallbackEqual, "4-way all-way STOP: fallback-equal");
                 // signals: equal even with yield flags
                 var sig = Synth(deg, 8, 20, 6, 3, new[] { false, true, false, true });
-                Check(CW.BuildStraight(sig, o, null, 0.5, null, true).Straight.Rule == BoxShapeRule.FallbackEqual, "4-way with signals: fallback-equal");
+                Check(CW.BuildStraight(sig, o, null, 0.5, null, true, KerbKeep.At(0)).Straight.Rule == BoxShapeRule.FallbackEqual, "4-way with signals: fallback-equal");
             }
             // Yielding-only cannot clear: a cross where only one arm yields; the corners between two priority arms fail.
             {
                 var arms = Synth(new double[] { 0, 90, 180, 270 }, 8, 20, 6, 3, new[] { false, false, false, true });
-                var res = CW.BuildStraight(arms, o, null, 0.5, null, false);
+                var res = CW.BuildStraight(arms, o, null, 0.5, null, false, KerbKeep.At(0));
                 // 1.9.0 (JR-T-064): the corners between priority arms follow the kerb (tangent cuts), so the priority-road rule
                 // clears without moving a priority mouth (was: fallback-cannot-clear)
                 Check(res.Outline != null && res.Straight.Rule == BoxShapeRule.PriorityRoad && res.Straight.Shift[0] == 0 && res.Straight.Shift[1] == 0 && res.Straight.Shift[2] == 0, $"cross, one STOP arm: priority-road, priority mouths stay ({res.Straight?.RuleText}, {res.Failure})");
@@ -229,15 +229,15 @@ namespace JunctionRules.Tests
             // Conflict-point containment: a conflict point near the stem mouth stops the stem sliding past it.
             {
                 var arms = Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false });
-                var free = CW.BuildStraight(arms, o, null, 0.5, null, false);
+                var free = CW.BuildStraight(arms, o, null, 0.5, null, false, KerbKeep.At(0));
                 var cps = new List<V2> { new V2(0, 9), new V2(12, 0), new V2(-12, 0) };
-                var held = CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false }), o, null, 0.5, cps, false);
+                var held = CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false }), o, null, 0.5, cps, false, KerbKeep.At(0));
                 // JR-T-007b-r F2: the stem may not slide past the conflict point, so its corner edges cannot clear by sliding.
                 // 0.4.6: no box at all. 0.4.7 (G5): the corners are cut by straight chamfers instead (on the carriageway, the
                 // point inside); with chamfers off (the 0.4.6 behaviour) it is still the refusal naming the corner.
                 Check(free.Outline != null, "containment: free stem builds");
                 StraightBox.ChamferCorners = false;
-                var held046 = CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false }), o, null, 0.5, cps, false);
+                var held046 = CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false }), o, null, 0.5, cps, false, KerbKeep.At(0));
                 StraightBox.ChamferCorners = true;
                 Check(held046.Outline == null && held046.Failure != null && held046.Failure.Contains("corner") && held046.Failure.Contains("no allowed shift clears it") /* 1.9.0 wording */, "containment (0.4.6, no chamfers): an edge that cannot clear = no box, failure names the corner (" + held046.Failure + ")");
                 Check(held046.Straight.FailingCorners.Count > 0, "containment (0.4.6): failing corner listed");
@@ -248,7 +248,7 @@ namespace JunctionRules.Tests
                     bool inside = true;
                     foreach (var c in cps) inside &= G.Contains(hx, c, 1e-3);
                     Check(inside, "containment (0.4.7): every conflict point inside");
-                    var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, null), o, null, 0, null, false).Kerbs, o, 0, out _));
+                    var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, null), o, null, 0, null, false, KerbKeep.At(0)).Kerbs, o, 0, out _));
                     Check(WorstOutside(held.Outline, reference) <= StraightBox.KerbTolerance + 1e-6, "containment (0.4.7): chamfered box on the carriageway");
                 }
                 if (free.Outline != null && held.Outline != null) Check(held.Straight.Shift[1] <= free.Straight.Shift[1], $"containment: the stem slides no further (1.9.0: the free stem no longer slides, see T priority) ({held.Straight.Shift[1]:0.00} < {free.Straight.Shift[1]:0.00} m)");

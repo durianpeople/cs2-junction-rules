@@ -625,9 +625,10 @@ namespace JunctionRules.Core
         /// 0.4.2-probe (owner rulings 16 Nov 2026): the straight-sided box. Kerb lines (KerbLine) trimmed to each arm's
         /// stop line / zebra + margin; arms sorted round the centre; the kerb chain between neighbouring arms (one arm's
         /// kerb to the corner where it meets the next arm's kerb, then that kerb out to its mouth); then StraightBox.Solve
-        /// (mouth sides, straight joining edges, yielding mouths slid forward until the edges clear).
+        /// (mouth sides, straight joining edges, yielding mouths slid forward until the edges clear). keep (1.9.0, JR-T-064f:
+        /// required, no default): the kerb clearance plus paint spill every side keeps off the kerb (KerbKeep).
         /// </summary>
-        public static CarriagewayResult BuildStraight(IList<ArmInput> arms, V2 centre, IList<CrosswalkStrip> markings, double margin, IList<V2> conflictPoints, bool signals, double clearance = 0)
+        public static CarriagewayResult BuildStraight(IList<ArmInput> arms, V2 centre, IList<CrosswalkStrip> markings, double margin, IList<V2> conflictPoints, bool signals, KerbKeep keep)
         {
             var res = new CarriagewayResult();
             if (arms == null || arms.Count < 2) { res.Failure = "fewer than 2 arms"; return res; }
@@ -667,7 +668,7 @@ namespace JunctionRules.Core
             // corner data is there: that shape still builds, but only as a sliver along the swallowed arm (23 m2 there, the
             // priority mouths slid 4.6 / 5.5 m onto it). Such a node goes the 0.4.8 way (corner kerbs as the game draws them);
             // if that is refused too, the 0.4.7 shape stays (a box on the asphalt). Nodes without such a corner are unchanged.
-            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld, out int swallowed);
+            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, keep, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld, out int swallowed);
             if (first.Outline != null && held == 0 && swallowed == 0) return first;
             if (first.Outline == null && gamePairs == 0 && held == 0) return first;
             string why = first.Outline == null ? $"the 0.4.7 shape was refused ({first.Failure})"
@@ -677,7 +678,7 @@ namespace JunctionRules.Core
             string holdFailure = null;
             if (gamePairs > 0)
             {
-                game = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, true, true, res.Notes, out _, out _, out _, out _);
+                game = Straight(arms, centre, ok, margin, conflictPoints, signals, keep, true, true, res.Notes, out _, out _, out _, out _);
                 if (game.Outline != null)
                 {
                     game.GameCorners = gamePairs;
@@ -687,7 +688,7 @@ namespace JunctionRules.Core
             }
             if (held > 0)
             {
-                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, false, true, res.Notes, out _, out _, out _, out _);
+                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, keep, false, true, res.Notes, out _, out _, out _, out _);
                 holdFailure = hold.Failure;
                 if (hold.Outline != null)
                 {
@@ -715,7 +716,7 @@ namespace JunctionRules.Core
         /// (BoxMouth.MinShift) instead of left at the mouth, on the marking. gamePairs / held: how many such corners /
         /// arms there are (counted in either mode).
         /// </summary>
-        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, double clearance, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld, out int swallowed)
+        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, KerbKeep keep, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld, out int swallowed)
         {
             zebraHeld = 0;
             var res = new CarriagewayResult();
@@ -823,7 +824,7 @@ namespace JunctionRules.Core
                     Name = $"arm {arm.idx + 1}",
                 });
             }
-            var sb = StraightBox.Solve(mouths, chains, ok, margin, conflictPoints, signals, clearance: clearance, fullChains: fullChains);
+            var sb = StraightBox.Solve(mouths, chains, ok, margin, conflictPoints, signals, keep, fullChains: fullChains);
             // shifts back to input order
             if (sb.Shift != null)
             {

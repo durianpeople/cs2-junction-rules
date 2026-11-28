@@ -211,8 +211,8 @@ namespace JunctionRules.Boxes
             long accessEdge = t.Kind == Kind.Exit && t.Access.Edge != Entity.Null ? ((long)t.Access.Edge.Index << 32) | (uint)t.Access.Edge.Version : 0;
             int accessT = t.Kind == Kind.Exit ? HoverKey.QuantiseT(t.Access.T) : 0;
             var key = new HoverKey(((long)t.Entity.Index << 32) | (uint)t.Entity.Version, (int)t.Kind, BoxStore.KerbInset, BoxStore.EntranceLength, BoxStore.MarkingMargin, ExitSub(t), accessEdge, accessT);
-            key.GroupsVersion = MergedBoxes.Version;
-            key.Clearance = BoxStore.Clearance;   // 1.9.0 (JR-T-064)   // 0.4.4: the drawn boxes changed = the merged hover changes
+            key.GroupsVersion = MergedBoxes.Version;   // 0.4.4: the drawn boxes changed = the merged hover changes
+            key.Clearance = BoxStore.Keep.Total;   // 1.9.0 (JR-T-064; JR-T-064f: clearance + paint spill): a new kerb keep solves the hover again
             return m_Cache.Get(key, SourcesChanged(m_Cache.Value, t.Entity), () => m_Targeting.Solve(t));
         }
 

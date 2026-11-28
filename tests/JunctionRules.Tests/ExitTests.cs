@@ -171,7 +171,7 @@ namespace JunctionRules.Tests
                 double ea = 5.6 / R, er = R + 4;
                 V2 ctr = new V2(0, R);
                 V2 exit = new V2(er * Math.Sin(ea), R - er * Math.Cos(ea));
-                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, exit);
+                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, exit, KerbKeep.At(0));
                 Check(r.Outline != null, $"F1 R={R}: box built " + r.Failure);
                 if (r.Outline == null) continue;
                 var xz = BoxPaintGeometry.ToXZ(r.Outline);
@@ -190,7 +190,7 @@ namespace JunctionRules.Tests
                     }
                 Check(worst <= StraightBox.KerbTolerance + 0.005, $"F1 R={R}: every side on the carriageway (worst {worst:0.000} m over)");
                 // without a hold point (the 0.4.2 call) the result is unchanged in kind
-                var r0 = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5);
+                var r0 = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, KerbKeep.At(0));
                 Check(r0.Outline != null, $"F1 R={R}: old overload still builds");
             }
         }
@@ -232,7 +232,7 @@ namespace JunctionRules.Tests
                     {
                         V2 exit = OnArc(R, along, off);
                         string tag = $"{bend} bend R={R}, exit {along:0.0} m along, {off:+0.0;-0.0;0} m off the centre";
-                        var r = EntranceBox.BuildStraight(c, half, foot, foot, null, margin, exit);
+                        var r = EntranceBox.BuildStraight(c, half, foot, foot, null, margin, exit, KerbKeep.At(0));
                         Check(r.Outline != null, $"{tag}: box built " + r.Failure);
                         if (r.Outline == null) continue;
                         var xz = BoxPaintGeometry.ToXZ(r.Outline);
@@ -273,7 +273,7 @@ namespace JunctionRules.Tests
                 double lineAlong = window + 0.3;
                 var strip = new CrosswalkStrip(OnArc(R, lineAlong, -5), OnArc(R, lineAlong, 5), 0.3, true);
                 V2 exit = OnArc(R, 6.0, 0);
-                var r = EntranceBox.BuildStraight(c, half, foot, foot, new List<CrosswalkStrip> { strip }, margin, exit);
+                var r = EntranceBox.BuildStraight(c, half, foot, foot, new List<CrosswalkStrip> { strip }, margin, exit, KerbKeep.At(0));
                 Check(r.Outline != null, $"bend R={R} with a stop line 0.3 m past the window: box built " + r.Failure);
                 if (r.Outline == null) continue;
                 var xz = BoxPaintGeometry.ToXZ(r.Outline);

@@ -139,16 +139,17 @@ namespace JunctionRules.Core
         /// the driveway is the kerb. The road mouths stay where the window puts them unless a joining edge crosses the
         /// kerb (inner side of a bend): then the fallback slides them toward each other (smallest total shift).
         /// </summary>
-        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin)
-            => BuildStraight(centre, halfWidth, footLeft, footRight, markings, margin, null);
+        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin, KerbKeep keep)
+            => BuildStraight(centre, halfWidth, footLeft, footRight, markings, margin, null, keep);
 
         /// <summary>
         /// 0.4.3 (JR-T-007c; review F1 of 0.4.2): with the exit point (on the road centre curve, x / z) held inside the box
         /// as a hard conflict point, and a sum-of-squares shift cost, so on a bend the fallback slides BOTH road mouths a
         /// little instead of one a lot (0.4.2: R 30 m, 8 m window: one mouth slid 3.58 m, the box shrank to ~4.4 m and the
-        /// access could end up outside it). Null exit = 0.4.2 behaviour except for the squared cost.
+        /// access could end up outside it). Null exit = 0.4.2 behaviour except for the squared cost. keep (1.9.0,
+        /// JR-T-064f: required, no default): the kerb clearance plus paint spill every side keeps off the kerb (KerbKeep).
         /// </summary>
-        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin, V2? exitPoint, double clearance = 0)
+        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin, V2? exitPoint, KerbKeep keep)
         {
             var fail = new StraightBoxResult();
             if (centre == null || centre.Count < 2) { fail.Failure = "fewer than 2 centre points"; return fail; }
@@ -183,7 +184,7 @@ namespace JunctionRules.Core
                 chains = new List<List<V3>> { left, revRight };
             }
             var hold = exitPoint.HasValue && CarriagewayOutline.IsFinite(exitPoint.Value) ? new List<V2> { exitPoint.Value } : null;
-            return StraightBox.Solve(mouths, chains, markings, margin, hold, false, extraYielding: true, squaredShiftCost: true, clearance: clearance);
+            return StraightBox.Solve(mouths, chains, markings, margin, hold, false, keep, extraYielding: true, squaredShiftCost: true);
         }
 
         /// <summary>Nearest point of the polyline to p: metres along (from 'along') and the distance off the line.</summary>

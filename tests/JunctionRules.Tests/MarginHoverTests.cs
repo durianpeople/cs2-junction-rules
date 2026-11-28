@@ -76,7 +76,7 @@ namespace JunctionRules.Tests
                 // clear 3 m; 0.4.1 drew its hover band over both pavements): priority mouths stay, quad on the kerb lines z = +-5, no pavement.
                 var c = new List<V3>();
                 for (int i = 0; i <= 8; i++) c.Add(new V3(i, 0, 0));
-                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5);
+                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, KerbKeep.At(0));
                 Check(r.Outline != null && r.Rule == BoxShapeRule.PriorityRoad && r.Shift[0] == 0 && r.Shift[1] == 0, "entrance straight: priority-road, no mouth moves (" + r.Failure + ")");
                 if (r.Outline != null)
                 {
@@ -92,7 +92,7 @@ namespace JunctionRules.Tests
                 double R = 60;
                 var c = new List<V3>();
                 for (int i = 0; i <= 16; i++) { double a = (i / 16.0) * (8 / R); c.Add(new V3(R * Math.Sin(a), 0, R - R * Math.Cos(a))); }
-                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5);
+                var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, KerbKeep.At(0));
                 // 1.9.0 (JR-T-064, owner point 3): the inner side follows the inner kerb (a tangent cut, never a chord), so no mouth
                 // has to slide any more (was: fallback-cannot-clear, both road mouths slid in)
                 Check(r.Outline != null && r.Rule == BoxShapeRule.PriorityRoad && r.Shift[0] + r.Shift[1] == 0, $"entrance on a bend: priority-road, the side follows the inner kerb, no mouth slides ({r.RuleText}, {(r.Shift == null ? "-" : string.Join(", ", Array.ConvertAll(r.Shift, s => s.ToString("0.00"))))}) " + r.Failure);

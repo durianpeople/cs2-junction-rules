@@ -22,7 +22,7 @@ namespace JunctionRules.Core
         public int AccessT;
         /// <summary>0.4.4: MergedBoxes.Version the hover was merged against (the merged outline follows the drawn boxes).</summary>
         public int GroupsVersion;
-        /// <summary>1.9.0 (JR-T-064): the kerb clearance the hover was solved for (a slider move solves it again).</summary>
+        /// <summary>1.9.0 (JR-T-064): the kerb keep the hover was solved for (JR-T-064f: clearance + paint spill, KerbKeep.Total; a slider move solves it again).</summary>
         public double Clearance;
 
         public HoverKey(long entity, int kind, double kerbInset, double entranceLength, double markingMargin, long sub = 0, long accessEdge = 0, int accessT = 0)

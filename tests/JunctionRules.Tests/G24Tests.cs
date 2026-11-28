@@ -46,7 +46,7 @@ namespace JunctionRules.Tests
                 zebras.Add(new CrosswalkStrip(c + u.Left * (H - 0.5), c - u.Left * (H - 0.5), 3.0));
             }
             var cps = new List<V2> { new V2(2, 2), new V2(-2, 2), new V2(2, -2), new V2(-2, -2) };
-            var res = CW.BuildStraight(arms, o, zebras, 0.5, cps, false);
+            var res = CW.BuildStraight(arms, o, zebras, 0.5, cps, false, KerbKeep.At(0));
             string notes = string.Join("; ", res.Notes);
             Check(notes.Contains("arm 1: marking (+ margin) ends 2.8 m in, past the kerb lines") || notes.Contains("arm 2: marking (+ margin) ends 2.8 m in, past the kerb lines")
                   || notes.Contains("arm 3: marking (+ margin) ends 2.8 m in, past the kerb lines"), "Capper geometry reproduced: priority-arm zebra ends 2.8 m in, past the kerb lines (" + notes + ")");
@@ -77,7 +77,7 @@ namespace JunctionRules.Tests
                 var u1 = new V2(Math.Cos(a1), Math.Sin(a1));
                 V2 c1 = u1 * (r - 2.3 + 0.15);
                 lines.Add(new CrosswalkStrip(c1 + u1.Left * 7.5, c1 - u1.Left * 7.5, 0.3, true));
-                var rl = CW.BuildStraight(arms, o, lines, 0.5, cps, false);
+                var rl = CW.BuildStraight(arms, o, lines, 0.5, cps, false, KerbKeep.At(0));
                 string nl = string.Join("; ", rl.Notes);
                 Check(nl.Contains("arm 2: marking (+ margin) ends") && nl.Contains("past the kerb lines"), "that give-way line really lies past the kerb lines (the case is exercised)");
                 Check(rl.Outline != null && nl.Contains("would cover a zebra / stop / give-way line") && nl.Contains("0 of them zebra arm(s)"), "a give-way line past the kerb lines forces the hold too (owner list) (" + nl + ")");
@@ -91,10 +91,10 @@ namespace JunctionRules.Tests
             }
             // Lane dashes, arrows, centre lines, prefab text are never shape inputs: only marked crosswalks and stop / give-way lines.
             string bs = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "JunctionRules", "Boxes", "BoxShapes.cs"));
-            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Clearance)") /* 1.9.0 (JR-T-064): + the kerb clearance */,
+            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Keep)") /* 1.9.0 (JR-T-064): + the kerb clearance (JR-T-064f: KerbKeep = clearance + paint spill) */,
                 "shape markings = marked crosswalks + stop / give-way lines (the owner's list): other road markings may lie under a box (hidden by the setting)");
             // A box with no marking past its kerb lines keeps its shape exactly (the 0.4.7 / 0.4.8 shapes stay cm for cm).
-            var plain = CW.BuildStraight(Synth(deg, H, 20, 6, 3, new[] { false, true, false, true }), o, null, 0.5, null, false);
+            var plain = CW.BuildStraight(Synth(deg, H, 20, 6, 3, new[] { false, true, false, true }), o, null, 0.5, null, false, KerbKeep.At(0));
             Check(plain.Outline != null && !string.Join("; ", plain.Notes).Contains("held clear"), "no marking past the kerb lines: built the 0.4.7 way, unchanged");
         }
     }

@@ -60,7 +60,7 @@ namespace JunctionRules.Tests
             // 1. 1.5.0 reproduced: the 0.4.7 one-kerb shape, a ~23 m2 sliver like the live 23.29 m2 box, same merged-kerb notes
             {
                 var arms = JrT046Inputs(false, out var marks);
-                var old = CW.BuildStraight(arms, centre, marks, 0.5, cps, false);
+                var old = CW.BuildStraight(arms, centre, marks, 0.5, cps, false, KerbKeep.At(0));
                 double a = old.Outline == null ? 0 : Math.Abs(G.SignedArea(old.Outline));
                 var lb = LiveFixturesJrT046.BellwoodLiveBox;
                 var live = new List<V3>();
@@ -78,7 +78,7 @@ namespace JunctionRules.Tests
             List<CrosswalkStrip> zb;
             {
                 var arms = JrT046Inputs(true, out zb);
-                res = CW.BuildStraight(arms, centre, zb, 0.5, cps, false);
+                res = CW.BuildStraight(arms, centre, zb, 0.5, cps, false, KerbKeep.At(0));
                 double a = res.Outline == null ? 0 : Math.Abs(G.SignedArea(res.Outline));
                 Check(res.Outline != null && res.GameCorners == 2, $"{tag}: built with 2 corner kerbs the game's way ({res.GameCorners}; {res.Failure})");
                 // 1.9.0: the Alley mouth slides onto the Fernbrook kerb line instead of both Fernbrook mouths (1.6.0: 80-90 m2)

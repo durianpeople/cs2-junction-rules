@@ -34,10 +34,10 @@ namespace JunctionRules.Tests
                 // can only be held inside by an edge over the pavement.
                 var arms = Synth(new double[] { 0, 90, 180, 270 }, 8, 20, 6, 3, null);
                 var cps = new List<V2> { new V2(9.5, 9.5) };
-                var r = CW.BuildStraight(arms, o, null, 0.5, cps, false);
+                var r = CW.BuildStraight(arms, o, null, 0.5, cps, false, KerbKeep.At(0));
                 Check(r.Outline == null && r.Failure != null && r.Failure.StartsWith("no box"), "F2: conflict point only reachable over the pavement: no box (" + r.Failure + ")");
                 Check(r.Failure != null && (r.Failure.Contains("corner") || r.Failure.Contains("conflict point")), "F2: failure names the corner / conflict point");
-                var ok = CW.BuildStraight(Synth(new double[] { 0, 90, 180, 270 }, 8, 20, 6, 3, null), o, null, 0.5, new List<V2> { new V2(1, 1) }, false);
+                var ok = CW.BuildStraight(Synth(new double[] { 0, 90, 180, 270 }, 8, 20, 6, 3, null), o, null, 0.5, new List<V2> { new V2(1, 1) }, false, KerbKeep.At(0));
                 Check(ok.Outline != null && ok.Straight.FailingCorners.Count == 0, "F2: a conflict point on the carriageway still builds (" + ok.Failure + ")");
                 string shapes = Code("Paint", "YellowBoxPaintSystem.cs");
                 Check(shapes.Contains("Mod.log.Warn($\"yellow box paint test: {b.Label}: node {b.Node}: no box: straight-sided outline failed"), "F2: junction shape failure logged at Warn with the node");
@@ -82,7 +82,7 @@ namespace JunctionRules.Tests
                 Check(main.Describe() == "3 lane(s), 1 yielding, through 0/2 yielding", "F4: per-arm counts text: " + main.Describe());
                 // A T whose main arms each carry one yielding turn lane: still priority-road (only the stem slides), as in 0.4.2 without the turn lanes.
                 var t = Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, ArmYield.Classify(new List<ArmLaneCounts> { main, stem, main }));
-                var tr = CW.BuildStraight(t, o, null, 0.5, null, false);
+                var tr = CW.BuildStraight(t, o, null, 0.5, null, false, KerbKeep.At(0));
                 Check(tr.Outline != null && tr.Straight.Rule == BoxShapeRule.PriorityRoad && tr.Straight.Shift[0] == 0 && tr.Straight.Shift[2] == 0, "F4: T with Give Way turn lanes on the main arms: priority-road, main mouths stay");
                 string shapes = Code("Boxes", "BoxShapes.cs");
                 Check(shapes.Contains("CarLaneFlags.Forward") && shapes.Contains("ArmYield.Classify(counts)") && shapes.Contains("counts[k].Describe()"), "F4: BoxShapes counts through lanes, classifies with ArmYield, logs per-arm counts in the arms note");

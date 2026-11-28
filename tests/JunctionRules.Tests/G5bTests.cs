@@ -67,7 +67,7 @@ namespace JunctionRules.Tests
             // 1. 0.4.7 reproduced from the live numbers: same refusal, same merged-kerb notes, same box starts
             {
                 var arms = G5bInputs(false, out var zebras);
-                var old = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false);
+                var old = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false, KerbKeep.At(0));
                 string why047 = old.Notes.Find(s => s.Contains("the 0.4.7 shape was refused ("));
                 Check(why047 != null && why047.Contains("corner arm 3 - arm 1") && why047.Contains("no allowed shift clears it")   /* 1.9.0: corner failure text reworded (kerb-following corners) */, $"{tag}: 0.4.7 refusal reproduced ({why047})");
                 Check(old.Notes.Exists(s => s.Contains("kerb between arm 1A and arm 3B: one kerb, inset 5.00 m (halves were 5.00|1.00)")), $"{tag}: 0.4.7 merged-kerb note reproduced");
@@ -101,7 +101,7 @@ namespace JunctionRules.Tests
             // 3. 0.4.8: a box, straight-sided, on the asphalt, clear of the zebras, every conflict point inside, shape named
             {
                 var arms = G5bInputs(true, out var zebras);
-                var res = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false);
+                var res = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false, KerbKeep.At(0));
                 Check(res.Outline != null, $"{tag}: 0.4.8 builds a box ({res.Failure})");
                 if (res.Outline != null)
                 {
@@ -146,8 +146,8 @@ namespace JunctionRules.Tests
             //    Alleys' 4 m halves (own footway 1 m: the kerb on or near the Alley's centre line), so with the game data the
             //    corners are drawn the game's way: a larger box, still on the asphalt
             {
-                var plain = CW.BuildStraight(G5bInputs(false, out _), centre, null, 0.5, null, false);
-                var withData = CW.BuildStraight(G5bInputs(true, out _), centre, null, 0.5, null, false);
+                var plain = CW.BuildStraight(G5bInputs(false, out _), centre, null, 0.5, null, false, KerbKeep.At(0));
+                var withData = CW.BuildStraight(G5bInputs(true, out _), centre, null, 0.5, null, false, KerbKeep.At(0));
                 Check(plain.Outline != null && plain.GameCorners == 0, $"{tag}, no zebras / conflict points: 0.4.7 box without the game data ({plain.Failure})");
                 double ap = plain.Outline == null ? 0 : Math.Abs(G.SignedArea(plain.Outline)), aw = withData.Outline == null ? 0 : Math.Abs(G.SignedArea(withData.Outline));
                 Check(withData.Outline != null && withData.GameCorners == 4 && aw > ap + 1 && withData.Notes.Exists(n => n.Contains("one-kerb corner inset swallows most of an arm's own carriageway half at 4 corner(s)")),
@@ -186,7 +186,7 @@ namespace JunctionRules.Tests
             const string tag = "Crescent x Eastgate review";
             {
                 var arms = G5bInputs(true, out var zebras);
-                var res = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false);
+                var res = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false, KerbKeep.At(0));
                 string sum = res.ShapeSummary();
                 Check(res.Outline != null && sum != null && sum.Contains("WARNING 3 conflict point(s) left outside"), $"{tag}: the added box's shape line names the 3 skipped conflict points ({sum})");
             }
@@ -198,7 +198,7 @@ namespace JunctionRules.Tests
                     V2 mid = (z.A + z.B) * 0.5, toward = (centre - mid).Normalized;
                     moved.Add(new CrosswalkStrip(z.A + toward * 1.5, z.B + toward * 1.5, z.Width));
                 }
-                var res = CW.BuildStraight(arms, centre, moved, 0.5, cps, false);
+                var res = CW.BuildStraight(arms, centre, moved, 0.5, cps, false, KerbKeep.At(0));
                 // Review G5 F1 reproduction: zebras 1.5 m further in held the W mouth 4.3 m in, past the centre (~3.5 m): accepted before.
                 Check(res.Outline == null, $"{tag}: a mouth that would be held past the junction centre is refused ({res.Failure}; shifts {(res.Straight?.Shift == null ? "-" : string.Join(", ", res.Straight.Shift))})");
             }

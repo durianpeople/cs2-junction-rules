@@ -167,7 +167,7 @@ namespace JunctionRules.Tests
         {
             bool was = StraightBox.ChamferCorners;
             StraightBox.ChamferCorners = chamfer;
-            try { return CW.BuildStraight(arms, new V2(0, 0), zebras, 0.5, cps, false); }
+            try { return CW.BuildStraight(arms, new V2(0, 0), zebras, 0.5, cps, false, KerbKeep.At(0)); }
             finally { StraightBox.ChamferCorners = was; }
         }
 
@@ -221,7 +221,7 @@ namespace JunctionRules.Tests
                         Check(res.Outline != null, $"{tag}: 0.4.7 builds a box ({res.Failure})");
                         if (res.Outline == null) continue;
                         built++;
-                        var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(arms, o, null, 0, null, false).Kerbs, o, 0, out _));
+                        var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(arms, o, null, 0, null, false, KerbKeep.At(0)).Kerbs, o, 0, out _));
                         double worst = WorstOutside(res.Outline, reference);
                         Check(worst <= StraightBox.KerbTolerance + 1e-6, $"{tag}: box on the carriageway (worst {worst:0.000} m over the kerb)");
                         var xz = G.ToXZ(res.Outline);
@@ -257,9 +257,9 @@ namespace JunctionRules.Tests
                     var cps = LiveConflicts(paths);
                     bool was = StraightBox.ChamferCorners;
                     StraightBox.ChamferCorners = false;
-                    var off = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0.5, cps, false);
+                    var off = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0.5, cps, false, KerbKeep.At(0));
                     StraightBox.ChamferCorners = true;
-                    var on = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0.5, cps, false);
+                    var on = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0.5, cps, false, KerbKeep.At(0));
                     StraightBox.ChamferCorners = was;
                     // 1.9.0 (JR-T-064, owner point 3): a curved corner is cut tangent to the inset fillet (never a chord), so the
                     // 0.4.6 shape (chamfers off) no longer exists: off now refuses any corner whose kerb curves between the mouths.
@@ -276,9 +276,9 @@ namespace JunctionRules.Tests
                 foreach (var (deg, y, sig) in synth)
                 {
                     StraightBox.ChamferCorners = false;
-                    var off = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig);
+                    var off = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig, KerbKeep.At(0));
                     StraightBox.ChamferCorners = true;
-                    var on = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig);
+                    var on = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig, KerbKeep.At(0));
                     Check(on.Outline != null && (off.Outline == null || off.Straight.Chamfers.Count == 0), $"synthetic {deg.Length}-arm ({string.Join("/", deg)}): chamfers on builds; off closes its corners without a cut or refuses (1.9.0)");
                 }
             }
@@ -292,7 +292,7 @@ namespace JunctionRules.Tests
                 V2 fc = new V2(14, 14);
                 V2 At(double deg) { double a = deg * Math.PI / 180; return fc + new V2(Math.Cos(a), Math.Sin(a)) * 9.1; }
                 var cps = new List<V2> { new V2(0, 9), At(-110), At(-160) };
-                var res = CW.BuildStraight(arms, o, null, 0.5, cps, false);
+                var res = CW.BuildStraight(arms, o, null, 0.5, cps, false, KerbKeep.At(0));
                 // 1.9.0 (JR-T-064): the side follows the inset kerb and the stem may slide, so this case may now build; then it
                 // must hold every conflict point and stay on the carriageway. Refused = the failure names the corner.
                 if (res.Outline == null) Check(res.Failure != null && res.Failure.Contains("corner"), "no cut fits: refused, failure names the corner (" + res.Failure + ")");
@@ -300,7 +300,7 @@ namespace JunctionRules.Tests
                 {
                     var xz = G.ToXZ(res.Outline);
                     bool allIn = cps.TrueForAll(c => G.Contains(xz, c, 1e-3));
-                    double worst = WorstOutside(res.Outline, G.ToXZ(G.BuildOutline(CW.BuildStraight(arms, o, null, 0, null, false).Kerbs, o, 0, out _)));
+                    double worst = WorstOutside(res.Outline, G.ToXZ(G.BuildOutline(CW.BuildStraight(arms, o, null, 0, null, false, KerbKeep.At(0)).Kerbs, o, 0, out _)));
                     Check(allIn && worst <= 1e-3, $"no cut fits (0.4.7): 1.9.0 builds by following the kerb, every conflict point inside, on the carriageway (worst {worst:0.000} m, {res.ShapeSummary()})");
                 }
             }

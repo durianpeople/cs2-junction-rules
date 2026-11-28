@@ -54,7 +54,7 @@ namespace JunctionRules.Tests
                     $"E2 {side}: insets keep the building's footway {foot} and move the far side to the median - 0.5 m ({iL} | {iR})");
                 // the box itself (straight 40 m edge along x; composition left = +z here as in BoxMergeTests D2)
                 var c = new List<V3>(); for (int i = 0; i <= 20; i++) c.Add(new V3(i * 2, 605.25, 0));
-                var box = EntranceBox.BuildStraight(c, half, iL, iR, null, margin, new V2(20, left ? 2.5 : -2.5));
+                var box = EntranceBox.BuildStraight(c, half, iL, iR, null, margin, new V2(20, left ? 2.5 : -2.5), KerbKeep.At(0));
                 Check(box.Outline != null, $"E2 {side}: exit box builds ({box.Failure})");
                 if (box.Outline == null) continue;
                 double zmin = double.MaxValue, zmax = double.MinValue;
@@ -173,8 +173,8 @@ namespace JunctionRules.Tests
             Check(V2.Distance(mid, new V2(91.01, 413.54)) < 0.45 && Math.Abs(V2.Distance(n4.A, n4.B) - 2) < 0.05 && Math.Abs(n4.Width - 0.6) < 1e-9 && n4.Median && !n4.StopLine,
                 $"J1 1155147 nose: middle {mid} ~0.3 m in from (91.01, 413.54), {V2.Distance(n4.A, n4.B):0.00} m across, 0.6 m long");
             // the box with and without the noses
-            var none = CW.BuildStraight(LiveInputs(la, true), centre, new List<CrosswalkStrip>(), 0.5, new List<V2>(), false);
-            var res = CW.BuildStraight(arms, centre, noses, 0.5, new List<V2>(), false);
+            var none = CW.BuildStraight(LiveInputs(la, true), centre, new List<CrosswalkStrip>(), 0.5, new List<V2>(), false, KerbKeep.At(0));
+            var res = CW.BuildStraight(arms, centre, noses, 0.5, new List<V2>(), false, KerbKeep.At(0));
             Check(res.Outline != null, $"J2 node 621408 builds a box clear of the noses ({res.Failure}; {string.Join("; ", res.Notes)})");
             if (res.Outline == null) return;
             var ring = G.ToXZ(res.Outline);

@@ -245,7 +245,7 @@ namespace JunctionRules.Tests
             Check(Math.Abs(iL - 3) < 1e-9 && Math.Abs(iR - 13) < 1e-9, "D2 insets left side mirror");
             var c = new List<V3>(); for (int i = 0; i <= 8; i++) c.Add(new V3(i * 2, 0, 0));
             MedianSplit.Insets(12, 3, 3, r, false, out iL, out iR);
-            var box = EntranceBox.BuildStraight(c, 12, iL, iR, null, 0.5, new V2(8, -5));
+            var box = EntranceBox.BuildStraight(c, 12, iL, iR, null, 0.5, new V2(8, -5), KerbKeep.At(0));
             Check(box.Outline != null, "D2 divided exit box builds " + box.Failure);
             if (box.Outline != null)
             {

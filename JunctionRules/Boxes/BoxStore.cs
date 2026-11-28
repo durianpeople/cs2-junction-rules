@@ -34,6 +34,8 @@ namespace JunctionRules.Boxes
         internal static double MarkingMargin => Params.MarkingMargin;
         /// <summary>1.9.0 (JR-T-064): the kerb clearance every box shape keeps (Options slider).</summary>
         internal static double Clearance => Params.Clearance;
+        /// <summary>1.9.0 (JR-T-064f): what every box shape keeps off the kerb: the clearance plus the paint list's render expand (spill).</summary>
+        internal static KerbKeep Keep => Params.Keep;
 
         /// <summary>The paint system's list read (its m_Config) is the source from now on.</summary>
         internal static void PublishParams(BoxShapeParams p)

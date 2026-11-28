@@ -101,6 +101,14 @@ namespace JunctionRules.Paint
         private bool m_NeedReload = true;
         private bool m_NeedResolve;
         private bool m_NeedRebuildAll;
+        /// <summary>1.9.0 (JR-T-064f, review finding 3): a shape slider (kerb clearance, marking margin) moved: rebuild every box once it settles.</summary>
+        private bool m_NeedSettledRebuild;
+        /// <summary>1.9.0 (JR-T-064f): every "rebuild all" runs paced (Core/PacedRebuild.cs): after a slider settles, a few boxes per frame.</summary>
+        private readonly PacedRebuild m_Pace = new PacedRebuild();
+        /// <summary>The boxes of the running paced pass (a snapshot: edits may drop boxes from m_Boxes meanwhile).</summary>
+        private List<Box> m_PassBoxes = new List<Box>();
+        private int m_PassFrames;
+        private double m_PassWorstMs, m_PassTotalMs;
         private bool m_NeedMaterial;
         private bool m_AddCameraRequested;
         private bool m_LogCostRequested;
@@ -150,7 +158,7 @@ namespace JunctionRules.Paint
                 {
                     if (Mod.Settings.PaintMode != s.m_Mode) { s.m_Mode = Mod.Settings.PaintMode; s.m_NeedRebuildAll = true; }
                     if (Mod.Settings.PaintLayers != s.m_Layers) { s.m_Layers = Mod.Settings.PaintLayers; s.m_NeedMaterial = true; }
-                    if (s.UpdateShapeParams()) s.m_NeedRebuildAll = true;
+                    if (s.UpdateShapeParams()) s.m_NeedSettledRebuild = true;   // 1.9.0 (JR-T-064f): once the slider settles, paced
                     if (Mod.Settings.HideMarkingsUnderBoxes != s.m_HideMarkings) { s.m_HideMarkings = Mod.Settings.HideMarkingsUnderBoxes; s.m_NeedMarkings = true; }
                 }
             }
@@ -183,7 +191,7 @@ namespace JunctionRules.Paint
             if (Math.Abs(m - m_Margin) < 1e-9 && Math.Abs(p.Clearance - m_Clearance) < 1e-9) return false;
             m_Margin = m;
             m_Clearance = p.Clearance;
-            Mod.log.Info($"yellow boxes: marking margin {m:0.0} m ({p.MarginSource}), kerb clearance {p.Clearance:0.00} m; boxes rebuilt");
+            Mod.log.Info($"yellow boxes: marking margin {m:0.0} m ({p.MarginSource}), kerb clearance {p.Clearance:0.00} m; boxes rebuilt once the slider settles ({PacedRebuild.DefaultSettleSeconds:0.00} s), {PacedRebuild.DefaultBudgetMs:0} ms per frame");
             return true;
         }
 
@@ -397,6 +405,9 @@ namespace JunctionRules.Paint
             m_GroupCache.Clear();
             MergedBoxes.Clear();
             m_Tracked.Clear();
+            m_Pace.Cancel();   // 1.9.0 (JR-T-064f)
+            m_PassBoxes = new List<Box>();
+            m_NeedSettledRebuild = false;
             m_TriangleCount = 0;
             PublishParking();
             s_Status = "off";
@@ -475,23 +486,48 @@ namespace JunctionRules.Paint
                     if (!m_TestOn && !s_SavedPresent) { Deactivate("paint test off and no saved boxes"); return; }
                 }
                 bool changed = false;
-                if (m_NeedRebuildAll)
+                // 1.9.0 (JR-T-064f, review finding 3): "rebuild every box" no longer runs in one frame (1.9.0 shapes take
+                // 15-50 ms each: 1-3 s for a city's boxes, once per slider tick). A slider move waits until the slider
+                // settles; then the pass rebuilds boxes until PacedRebuild.BudgetMs is spent per frame (at least one box),
+                // the old paint staying on screen, and redraws once when the last box is done. Road edits are still
+                // picked up every frame meanwhile (CheckEdits).
+                double paceNow = UnityEngine.Time.realtimeSinceStartup;
+                if (m_NeedSettledRebuild) { m_NeedSettledRebuild = false; m_Pace.Request(paceNow, true); }
+                if (m_NeedRebuildAll) { m_NeedRebuildAll = false; m_Pace.Request(paceNow, false); }
+                if (m_Pace.Begin(paceNow))
+                {
+                    m_PassBoxes = new List<Box>(m_Boxes);
+                    m_PassFrames = 0;
+                    m_PassWorstMs = m_PassTotalMs = 0;
+                }
+                if (m_Pace.Running)
                 {
                     step = "building the boxes";
-                    m_NeedRebuildAll = false;
-                    foreach (Box b in m_Boxes) RebuildBox(b);
-                    if (m_Boxes.RemoveAll(x => x.Dropped) > 0)
+                    long tb = Stopwatch.GetTimestamp();
+                    var live = new HashSet<Box>(m_Boxes);
+                    bool done = m_Pace.Step(m_PassBoxes.Count, () => (Stopwatch.GetTimestamp() - tb) * 1000.0 / Stopwatch.Frequency,
+                        i => { Box b = m_PassBoxes[i]; if (!b.Dropped && live.Contains(b)) RebuildBox(b); });
+                    double ms = (Stopwatch.GetTimestamp() - tb) * 1000.0 / Stopwatch.Frequency;
+                    m_PassFrames++;
+                    m_PassTotalMs += ms;
+                    m_PassWorstMs = Math.Max(m_PassWorstMs, ms);
+                    if (done)
                     {
-                        bool saved = false;
-                        foreach (Box b in m_Boxes) saved |= b.Kind != BoxKind.ListJunction;
-                        s_SavedPresent = saved;
+                        if (m_Boxes.RemoveAll(x => x.Dropped) > 0)
+                        {
+                            bool saved = false;
+                            foreach (Box b in m_Boxes) saved |= b.Kind != BoxKind.ListJunction;
+                            s_SavedPresent = saved;
+                        }
+                        Mod.log.Info($"yellow boxes: {m_PassBoxes.Count} box(es) rebuilt over {m_PassFrames} frame(s), {m_PassTotalMs:0} ms in all, worst frame {m_PassWorstMs:0.0} ms");
+                        m_PassBoxes = new List<Box>();
+                        changed = true;
                     }
-                    changed = true;
                 }
-                else if (m_Tracked.Count != 0)
+                if (m_Tracked.Count != 0)
                 {
                     step = "checking for road edits";
-                    changed = CheckEdits();
+                    changed |= CheckEdits();
                 }
                 if (changed)
                 {

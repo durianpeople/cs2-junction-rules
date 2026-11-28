@@ -18,6 +18,10 @@ namespace JunctionRules.Core
         public string MarginSource = "options";
         /// <summary>1.9.0 (JR-T-064): the kerb clearance in force (Options slider, KerbClearance.Effective).</summary>
         public double Clearance = KerbClearance.Default;
+        /// <summary>1.9.0 (JR-T-064f, review finding 5): the paint list's render expand (the paint's spill past the outline; default 0.0075 m).</summary>
+        public double PaintExpand = StraightBox.PaintSpill;
+        /// <summary>1.9.0 (JR-T-064f): what every box side keeps off the kerb: the clearance plus the spill of the paint in force.</summary>
+        public KerbKeep Keep => KerbKeep.ForPaint(Clearance, PaintExpand);
 
         /// <summary>From a parsed paint list (null = no list file) and the Options margin.</summary>
         public static BoxShapeParams From(PaintTestConfig list, double setting, double clearanceSetting = KerbClearance.Default)
@@ -29,6 +33,7 @@ namespace JunctionRules.Core
                 p.KerbInset = list.Geometry.KerbInset;
                 p.ListMarkingMargin = list.Geometry.MarkingMargin;
             }
+            if (list != null && list.Render != null) p.PaintExpand = list.Render.Expand;
             p.ApplySetting(setting);
             return p;
         }
@@ -40,6 +45,6 @@ namespace JunctionRules.Core
             MarginSource = src;
         }
 
-        public string Describe() => $"kerb inset +{KerbInset:0.00} m, entrance length {EntranceLength:0.0} m, marking margin {MarkingMargin:0.0} m ({MarginSource}), kerb clearance {Clearance:0.00} m";
+        public string Describe() => $"kerb inset +{KerbInset:0.00} m, entrance length {EntranceLength:0.0} m, marking margin {MarkingMargin:0.0} m ({MarginSource}), kerb clearance {Clearance:0.00} m (+ paint spill {Keep.Spill:0.0000} m)";
     }
 }
