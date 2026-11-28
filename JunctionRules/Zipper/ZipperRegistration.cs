@@ -11,7 +11,8 @@ namespace JunctionRules.Zipper
     {
         public static bool On => Mod.Settings != null && Mod.Settings.ZipperOn;
         public static float PlanFrom => ZipperLimits.PlanFrom(Mod.Settings?.ZipperPlanFromMetres ?? ZipperLimits.PlanFromDefault);
-        public static float Gap => ZipperLimits.Gap(Mod.Settings?.ZipperGapSeconds ?? ZipperLimits.GapDefault);
+        public static float MinGap => ZipperLimits.MinGap(Mod.Settings?.ZipperMinGapMetres ?? ZipperLimits.MinGapDefault);
+        public static float EasingRate => ZipperLimits.EasingRate(Mod.Settings?.ZipperEasingRate ?? ZipperLimits.EasingRateDefault);
         public static float TimeoutSeconds => ZipperLimits.Timeout(Mod.Settings?.ZipperTurnTimeoutSeconds ?? ZipperLimits.TimeoutDefault);
         public static bool LogTurns => Mod.Settings != null && Mod.Settings.ZipperLogTurns;
         /// <summary>True while Junction Rules' driving copy drives the cars (the zipper acts only through it).</summary>

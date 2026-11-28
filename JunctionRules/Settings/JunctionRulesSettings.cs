@@ -318,14 +318,15 @@ namespace JunctionRules.Settings
 
         /// <summary>
         /// Master switch of the zipper merge. Default off (a new key: saved settings without it load off). On: at every
-        /// zipper connection placed with the zipper tool, the cars of the source lanes take turns into the target lane
-        /// and are eased to their slot ahead of the merge. Acts only while the Junction Rules copy drives.
+        /// zipper connection placed with the zipper tool, the cars of the source lanes merge in order of their distance to the
+        /// merge point and are eased to the minimum gap behind the car in front (1.10.1). Acts only while the Junction Rules copy drives.
         /// </summary>
         [SettingsUISection(kSection, kZipperGroup)]
         public bool ZipperOn { get; set; }
 
         private float m_ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
-        private float m_ZipperGapSeconds = ZipperLimits.GapDefault;
+        private float m_ZipperMinGapMetres = ZipperLimits.MinGapDefault;
+        private float m_ZipperEasingRate = ZipperLimits.EasingRateDefault;
         private float m_ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
 
         /// <summary>How far before the merge point (m) the zipper plans the cars (default 120, 50-250).</summary>
@@ -337,13 +338,25 @@ namespace JunctionRules.Settings
             set => m_ZipperPlanFromMetres = ZipperLimits.PlanFrom(value);
         }
 
-        /// <summary>Seconds between two merging cars at the merge point (default 1.6, 1.0-3.0).</summary>
-        [SettingsUISlider(min = ZipperLimits.GapMin, max = ZipperLimits.GapMax, step = ZipperLimits.GapStep, unit = "floatSingleFraction")]
+        /// <summary>1.10.1 (JR-T-068): bumper-to-bumper gap (m) a merging car is eased to behind the car in front of it in
+        /// merge order (default 5, 2-15). Replaces 1.10.0's "Gap between merging cars" (s), dropped by
+        /// <see cref="MigrateZipper"/>.</summary>
+        [SettingsUISlider(min = ZipperLimits.MinGapMin, max = ZipperLimits.MinGapMax, step = ZipperLimits.MinGapStep, unit = "floatSingleFraction")]
         [SettingsUISection(kSection, kZipperGroup)]
-        public float ZipperGapSeconds
+        public float ZipperMinGapMetres
         {
-            get => m_ZipperGapSeconds;
-            set => m_ZipperGapSeconds = ZipperLimits.Gap(value);
+            get => m_ZipperMinGapMetres;
+            set => m_ZipperMinGapMetres = ZipperLimits.MinGap(value);
+        }
+
+        /// <summary>1.10.1 (JR-T-068): largest planned slow-down (m/s²) while a merging car is eased to its gap (default 1.2,
+        /// 0.5-3.0).</summary>
+        [SettingsUISlider(min = ZipperLimits.EasingRateMin, max = ZipperLimits.EasingRateMax, step = ZipperLimits.EasingRateStep, unit = "floatSingleFraction")]
+        [SettingsUISection(kSection, kZipperGroup)]
+        public float ZipperEasingRate
+        {
+            get => m_ZipperEasingRate;
+            set => m_ZipperEasingRate = ZipperLimits.EasingRate(value);
         }
 
         /// <summary>Seconds a lane keeps the turn while its car does not come (default 8, 2-30).</summary>
@@ -536,7 +549,8 @@ namespace JunctionRules.Settings
             NoParkingInBoxes = true;
             ZipperOn = false;                                             // JR-T-067: off by default
             ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
-            ZipperGapSeconds = ZipperLimits.GapDefault;
+            ZipperMinGapMetres = ZipperLimits.MinGapDefault;
+            ZipperEasingRate = ZipperLimits.EasingRateDefault;
             ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
             ZipperLogTurns = false;
             DebugTiming = false;   // 1.0.0: developer option, off for players
@@ -547,8 +561,9 @@ namespace JunctionRules.Settings
         /// <summary>
         /// One-time migration after loading the saved settings (0.3.5): a "paint onto" of Roads + Other saved by the
         /// 0.3.0-0.3.4 probe step goes back to the Roads default; any other value is kept. Returns a log line, or null
-        /// when nothing was due. 1.10.0 (JR-T-067): the zipper keys are new and need no migration: saved settings without
-        /// them load at the defaults (zipper off); nothing is read from the Zipper Merge mod's own settings.
+        /// when nothing was due. 1.10.0 (JR-T-067): the zipper keys were new and load at the defaults (zipper off); nothing
+        /// is read from the Zipper Merge mod's own settings. 1.10.1 (JR-T-068): the zipper schema has its own migration,
+        /// <see cref="MigrateZipper"/>.
         /// </summary>
         public string MigrateAfterLoad()
         {
@@ -562,6 +577,28 @@ namespace JunctionRules.Settings
             return changed
                 ? $"settings migrated (schema {from} -> {PaintSettingsMigration.Current}): yellow box paint onto {before} -> {after} (the new default; {before} stays selectable)"
                 : $"settings schema {from} -> {PaintSettingsMigration.Current}: yellow box paint onto {before} kept";
+        }
+
+        /// <summary>
+        /// Hidden: zipper settings schema (Core/ZipperSettingsMigration, 1.10.1 JR-T-068). Deliberately NOT reset in
+        /// SetDefaults (like the other schema versions).
+        /// </summary>
+        [SettingsUIHidden]
+        public int ZipperSettingsVersion { get; set; }
+
+        /// <summary>
+        /// 1.10.1 (JR-T-068): one-time zipper settings migration after loading. 1.10.0's "Gap between merging cars"
+        /// (ZipperSettingsMigration.RemovedKeys) is no longer a setting, so the load ignores its saved value; this saves
+        /// once so the settings file is rewritten without it. "Minimum gap" and "Easing rate" keep their defaults when
+        /// the file has none. Returns a log line, or null when nothing was due.
+        /// </summary>
+        public string MigrateZipper()
+        {
+            if (!ZipperSettingsMigration.Due(ZipperSettingsVersion)) return null;
+            int from = ZipperSettingsVersion;
+            ZipperSettingsVersion = ZipperSettingsMigration.Current;
+            ApplyAndSave();
+            return $"settings: zipper schema {from} -> {ZipperSettingsMigration.Current}: dropped {string.Join(", ", ZipperSettingsMigration.RemovedKeys)} (1.10.0 time gap); minimum gap {ZipperMinGapMetres.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, easing rate {ZipperEasingRate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m/s2";
         }
 
         public static string StatusText()
@@ -680,11 +717,13 @@ namespace JunctionRules.Settings
                     "On (default): no car parks inside a yellow box you placed (junction or building exit box), even where the road has kerbside parking. Every parking space that overlaps a box is closed the way the game closes spaces in front of a driveway: new cars do not choose it and a car arriving there looks for another space. Cars already parked in the box drive off normally when they leave. Removing a box, or turning this off, opens the spaces again. Nothing extra is saved with the city: a save loaded without the mod has all its parking. Off: cars may park in boxes as before." },
                 { m_Setting.GetOptionGroupLocaleID(JunctionRulesSettings.kZipperGroup), "Zipper merge" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Zipper merge" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Off (default): zipper connections stay saved with the city but do nothing; cars merge as the game does. On: where you placed a zipper with the zipper tool (two or more lanes merging into one), the cars of those lanes take turns into the target lane, one from each lane in order, and cars that would arrive together are eased off early so they meet the merge one by one instead of braking at it. Traffic lights at the merge still decide first; between the linked lanes the zip turn replaces their STOP/YIELD sign priority. Works only while Car driving is set to the Junction Rules copy. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Off (default): zipper connections stay saved with the city but do nothing; cars merge as the game does. On: where you placed a zipper with the zipper tool (two or more lanes merging into one), the cars of those lanes go into the target lane in order of how close they are to the merge point (no car overtakes another; cars side by side take turns), and each car is eased off early to keep the minimum gap behind the car in front of it instead of braking at the merge. Traffic lights at the merge still decide first; between the linked lanes the zip turn replaces their STOP/YIELD sign priority. Works only while Car driving is set to the Junction Rules copy. Changes take effect at the next simulation step." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
-                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperGapSeconds)), "Gap between merging cars (s)" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperGapSeconds)), "Time between two cars from different lanes at the merge point. Default 1.6 s. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "Minimum gap (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "The space, bumper to bumper, that a merging car keeps behind the car in front of it in the merge order, also when that car is in the other lane. Default 5 m. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "Easing rate (m/s²)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "How gently a merging car slows down to drop in behind the car in front of it: it never slows faster than this. Default 1.2 m/s². Lower: cars start easing off earlier and more softly; higher: later and firmer." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "Turn timeout (s)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "How long a lane keeps its turn while its next car does not come (stopped, or far away); then the turn passes on. Default 8 s." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperLogTurns)), "Log every turn change" },

@@ -51,7 +51,10 @@ namespace JunctionRules.Zipper
     public static class ZipperLimits
     {
         public const float PlanFromDefault = 120f, PlanFromMin = 50f, PlanFromMax = 250f, PlanFromStep = 10f;
-        public const float GapDefault = 1.6f, GapMin = 1.0f, GapMax = 3.0f, GapStep = 0.1f;
+        /// <summary>JR-T-068 (1.10.1): bumper-to-bumper gap (m) a follower is eased to behind the car ahead in merge order.</summary>
+        public const float MinGapDefault = 5f, MinGapMin = 2f, MinGapMax = 15f, MinGapStep = 0.5f;
+        /// <summary>JR-T-068 (1.10.1): largest planned slow-down (m/s²) while easing a follower to its gap.</summary>
+        public const float EasingRateDefault = 1.2f, EasingRateMin = 0.5f, EasingRateMax = 3.0f, EasingRateStep = 0.1f;
         public const float TimeoutDefault = 8f, TimeoutMin = 2f, TimeoutMax = 30f, TimeoutStep = 1f;
 
         public static float Clamp(float v, float min, float max, float fallback)
@@ -61,7 +64,8 @@ namespace JunctionRules.Zipper
         }
 
         public static float PlanFrom(float v) => Clamp(v, PlanFromMin, PlanFromMax, PlanFromDefault);
-        public static float Gap(float v) => Clamp(v, GapMin, GapMax, GapDefault);
+        public static float MinGap(float v) => Clamp(v, MinGapMin, MinGapMax, MinGapDefault);
+        public static float EasingRate(float v) => Clamp(v, EasingRateMin, EasingRateMax, EasingRateDefault);
         public static float Timeout(float v) => Clamp(v, TimeoutMin, TimeoutMax, TimeoutDefault);
     }
 }

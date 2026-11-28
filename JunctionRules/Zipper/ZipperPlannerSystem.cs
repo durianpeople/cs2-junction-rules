@@ -5,9 +5,11 @@ using Colossal.Serialization.Entities;
 using Game;
 using Game.Common;
 using Game.Net;
+using Game.Prefabs;
 using Game.Simulation;
 using Game.Tools;
 using Game.Vehicles;
+using JunctionRules.Core;
 using Unity.Collections;
 using Unity.Entities;
 using UnityEngine.Scripting;
@@ -15,14 +17,15 @@ using UnityEngine.Scripting;
 namespace JunctionRules.Zipper
 {
     /// <summary>
-    /// JR-T-067 (1.10.0): the zipper planner. The zipper never writes Game.Net.LaneOverlap: the turn-taking and the
-    /// smooth approach act inside its own driving copy only. Every 4 simulation steps, on the main thread, ahead of car
-    /// navigation (the copy runs after CarNavigationSystem.Actions), for every active zipper group it
+    /// JR-T-067 (1.10.0), JR-T-068 (1.10.1): the zipper planner. The zipper never writes Game.Net.LaneOverlap: the
+    /// turn-taking and the smooth approach act inside its own driving copy only. Every 4 simulation steps, on the main
+    /// thread, ahead of car navigation (the copy runs after CarNavigationSystem.Actions), for every active zipper group it
     /// - finds the cars of all source lanes within "Plan from" metres (on the source lane and the lanes upstream of it,
-    ///   MergeGroups.WalkBack), their distances to the merge point and speeds (ScanCars);
-    /// - moves the turn on in zip order (Core/TurnLogic.cs: rounds, strict alternation, timeout, 15 m pass rule; Advance);
-    /// - plans each car's merge slot and, when the slot is later than the car would arrive, a speed cap that brings it
-    ///   there on time instead of braking at the merge (Core/ZipPlanner.cs, "Gap" seconds between merging cars);
+    ///   MergeGroups.WalkBack), their distances to the merge point, speeds, ids and lengths with trailers (ScanCars);
+    /// - builds the merge order and moves the turn on (Core/TurnLogic.cs ZipState.Step: closest to the merge point first,
+    ///   no overtaking between cars both in the zone, ties alternate / round-robin, timeout, 15 m pass rule; Advance);
+    /// - eases every car after the first to "Minimum gap" metres bumper to bumper behind the car in front of it in merge
+    ///   order (either lane) at no more than "Easing rate" (Core/ZipPlanner.cs);
     /// - hands the result to the copy through ZipperBridge (ZipperNative.cs): per car a verdict (the turn lane's front
     ///   car: my turn; cars on the other lanes while 2+ lanes have cars: yield; plus the cap) and the set of source-lane
     ///   pairs. The copy's lane speed iterator swaps the stock merge delta for the zipper's on those pairs (S2-61) and the
@@ -45,7 +48,9 @@ namespace JunctionRules.Zipper
         private const float kPassNear = 15f;
         /// <summary>Below this speed (m/s) the turn lane's front car counts as standing (timeout runs).</summary>
         private const float kStandingSpeed = 1f;
-        /// <summary>Zip order slots written to the turn-change log.</summary>
+        /// <summary>Car length (m) used when a car's prefab geometry cannot be read.</summary>
+        private const float kDefaultCarLength = 4.5f;
+        /// <summary>Merge order slots written to the turn-change log.</summary>
         private const int kLogSlots = 6;
 
         /// <summary>A zipper connection = node + target lane end.</summary>
@@ -67,20 +72,24 @@ namespace JunctionRules.Zipper
             public float[] Length = new float[0];
             public bool Provisional;
             public float ResolvedLookAhead;
-            /// <summary>Per source: approaching cars in driving order (nearest first), their distances and arrival times.</summary>
+            /// <summary>Per source: approaching cars in driving order (nearest first), their distances (m), ids (for the
+            /// no-overtaking lock), speeds (m/s), lengths with trailers (m), caps and gaps behind the car in front.</summary>
             public List<Entity>[] Cars = new List<Entity>[0];
             public List<float>[] Dist = new List<float>[0];
-            public List<float>[] Etas = new List<float>[0];
+            public List<long>[] Ids = new List<long>[0];
             public List<float>[] Speeds = new List<float>[0];
+            public List<float>[] Lengths = new List<float>[0];
             public List<float>[] Caps = new List<float>[0];
+            public List<float>[] Gaps = new List<float>[0];
             /// <summary>Per source: the lane's speed limit (m/s, Game.Net.CarLane.m_SpeedLimit).</summary>
             public float[] Limit = new float[0];
             public float[] FrontSpeed = new float[0];
-            public float[] HeadEta = new float[0];
             public bool[] Present = new bool[0];
             public int[] Rank = new int[0];
             /// <summary>ZipPlanner.Plan's per-lane scratch (reused every pass, JR-T-067f).</summary>
             public int[] PlanWork = new int[0];
+            /// <summary>Cars ZipPlanner.Plan capped in this pass (Advance -> Publish).</summary>
+            public int CappedThisPass;
             public Entity[] PrevFront = new Entity[0];
             public float[] PrevFrontDist = new float[0];
             public readonly ZipState Zip = new ZipState();
@@ -103,7 +112,6 @@ namespace JunctionRules.Zipper
         private bool m_StoreChanged;
         private readonly List<Entity> m_TempLanes = new List<Entity>(16);
         private readonly List<CarAt> m_TempCars = new List<CarAt>(16);
-        private readonly List<int> m_Order = new List<int>(16);
         private SimulationSystem m_Sim;
         private EntityQuery m_Query;
         private uint m_Tick;
@@ -205,7 +213,8 @@ namespace JunctionRules.Zipper
             EntityManager em = EntityManager;
             uint frame = m_Sim.frameIndex;
             float lookAhead = ZipperOptions.PlanFrom;
-            float gap = ZipperOptions.Gap;
+            float minGap = ZipperOptions.MinGap;
+            float rate = ZipperOptions.EasingRate;
             uint timeoutFrames = (uint)(ZipperOptions.TimeoutSeconds * 60f);
             int active = 0, inactive = 0, saved = 0, capped = 0;
             bool storeChanged = m_StoreChanged;
@@ -240,8 +249,8 @@ namespace JunctionRules.Zipper
                             }
                             active++;
                             ScanCars(em, rt, lookAhead);
-                            Advance(key, rt, frame, timeoutFrames);
-                            capped += Publish(rt, gap);
+                            Advance(key, rt, frame, timeoutFrames, minGap, rate);
+                            capped += Publish(rt);
                         }
                     }
                     catch (Exception e)
@@ -306,12 +315,13 @@ namespace JunctionRules.Zipper
                 rt.Length = new float[n];
                 rt.Cars = new List<Entity>[n];
                 rt.Dist = new List<float>[n];
-                rt.Etas = new List<float>[n];
+                rt.Ids = new List<long>[n];
                 rt.Speeds = new List<float>[n];
+                rt.Lengths = new List<float>[n];
                 rt.Caps = new List<float>[n];
+                rt.Gaps = new List<float>[n];
                 rt.Limit = new float[n];
                 rt.FrontSpeed = new float[n];
-                rt.HeadEta = new float[n];
                 rt.Present = new bool[n];
                 rt.Rank = new int[n];
                 rt.PlanWork = new int[n];
@@ -322,9 +332,11 @@ namespace JunctionRules.Zipper
                     rt.Upstream[i] = new List<MergeGroups.ScanLane>(8);
                     rt.Cars[i] = new List<Entity>(8);
                     rt.Dist[i] = new List<float>(8);
-                    rt.Etas[i] = new List<float>(8);
+                    rt.Ids[i] = new List<long>(8);
                     rt.Speeds[i] = new List<float>(8);
+                    rt.Lengths[i] = new List<float>(8);
                     rt.Caps[i] = new List<float>(8);
+                    rt.Gaps[i] = new List<float>(8);
                 }
                 rt.Zip.Reset(n);
             }
@@ -356,8 +368,8 @@ namespace JunctionRules.Zipper
         /// <summary>
         /// Per source: the cars before the merge point within the look-ahead, on the source node lane (its CarCurrentLane
         /// is the node lane and its position is before the merge start) or on a lane upstream of it (its next navigation
-        /// lanes include the node lane), in driving order with projected arrival times (an arrival never earlier than the
-        /// car ahead's). The nearest is the front car.
+        /// lanes include the node lane), in driving order with their ids, speeds and lengths with trailers. The nearest is the
+        /// front car.
         /// </summary>
         private void ScanCars(EntityManager em, GroupRuntime rt, float lookAhead)
         {
@@ -401,26 +413,27 @@ namespace JunctionRules.Zipper
                 }
                 cars.Sort((a, b) => a.Dist.CompareTo(b.Dist));
                 List<Entity> set = rt.Cars[i];
-                List<float> dist = rt.Dist[i], etas = rt.Etas[i], speeds = rt.Speeds[i];
+                List<float> dist = rt.Dist[i], speeds = rt.Speeds[i], lengths = rt.Lengths[i];
+                List<long> ids = rt.Ids[i];
                 Entity prevFront = set.Count > 0 ? set[0] : Entity.Null;
                 rt.PrevFront[i] = prevFront;
                 rt.PrevFrontDist[i] = dist.Count > 0 ? dist[0] : float.MaxValue;
                 set.Clear();
                 dist.Clear();
-                etas.Clear();
+                ids.Clear();
                 speeds.Clear();
-                float last = 0f;
+                lengths.Clear();
                 for (int k = 0; k < cars.Count; k++)
                 {
-                    if (set.Contains(cars[k].Car)) continue;   // seen on two lanes (lane change)
-                    last = Math.Max(last, TurnLogic.Eta(cars[k].Dist, cars[k].Speed));
-                    set.Add(cars[k].Car);
+                    Entity car = cars[k].Car;
+                    if (set.Contains(car)) continue;   // seen on two lanes (lane change)
+                    set.Add(car);
                     dist.Add(cars[k].Dist);
+                    ids.Add(((long)car.Version << 32) | (uint)car.Index);
                     speeds.Add(cars[k].Speed);
-                    etas.Add(last);
+                    lengths.Add(CarLength(em, car));
                 }
                 rt.FrontSpeed[i] = cars.Count > 0 ? cars[0].Speed : 0f;
-                rt.HeadEta[i] = etas.Count > 0 ? etas[0] : TurnLogic.None;
                 rt.Present[i] = set.Count > 0;
             }
         }
@@ -429,6 +442,36 @@ namespace JunctionRules.Zipper
         {
             if (!em.HasComponent<Game.Objects.Moving>(car)) return 0f;
             return Unity.Mathematics.math.length(em.GetComponentData<Game.Objects.Moving>(car).m_Velocity);
+        }
+
+        /// <summary>
+        /// The car's length (m) with its trailers, on the main thread: the same chain as the driving copy's
+        /// Stage2/JRVehicleLength.WithTrailers (controller bounds, then each trailer through CarTractorData /
+        /// CarTrailerData attach points, Core/VehicleLength.cs), read through the EntityManager.
+        /// </summary>
+        private static float CarLength(EntityManager em, Entity car)
+        {
+            if (!em.HasComponent<PrefabRef>(car)) return kDefaultCarLength;
+            Entity prefab = em.GetComponentData<PrefabRef>(car).m_Prefab;
+            if (!em.HasComponent<ObjectGeometryData>(prefab)) return kDefaultCarLength;
+            ObjectGeometryData g0 = em.GetComponentData<ObjectGeometryData>(prefab);
+            CombinedLength c = CombinedLength.Of(g0.m_Bounds.min.z, g0.m_Bounds.max.z);
+            if (em.HasBuffer<LayoutElement>(car))
+            {
+                DynamicBuffer<LayoutElement> layout = em.GetBuffer<LayoutElement>(car, true);
+                for (int i = 1; i < layout.Length; i++)
+                {
+                    Entity puller = layout[i - 1].m_Vehicle, trailerCar = layout[i].m_Vehicle;
+                    if (!em.HasComponent<PrefabRef>(puller) || !em.HasComponent<PrefabRef>(trailerCar)) break;
+                    Entity pp = em.GetComponentData<PrefabRef>(puller).m_Prefab;
+                    Entity tp = em.GetComponentData<PrefabRef>(trailerCar).m_Prefab;
+                    if (!em.HasComponent<CarTractorData>(pp) || !em.HasComponent<CarTrailerData>(tp) || !em.HasComponent<ObjectGeometryData>(tp)) break;
+                    ObjectGeometryData g = em.GetComponentData<ObjectGeometryData>(tp);
+                    c.AddTrailer(em.GetComponentData<CarTractorData>(pp).m_AttachPosition.z, em.GetComponentData<CarTrailerData>(tp).m_AttachPosition.z, g.m_Bounds.min.z, g.m_Bounds.max.z);
+                }
+            }
+            float len = c.Length;
+            return len > 0f && !float.IsNaN(len) ? len : kDefaultCarLength;
         }
 
         private static bool HeadsInto(EntityManager em, Entity car, Entity lane)
@@ -442,7 +485,7 @@ namespace JunctionRules.Zipper
 
         // ------------------------------------------------------------------ turn
 
-        private void Advance(GroupKey key, GroupRuntime rt, uint frame, uint timeoutFrames)
+        private void Advance(GroupKey key, GroupRuntime rt, uint frame, uint timeoutFrames, float minGap, float rate)
         {
             int n = rt.Sources.Count;
             int turn = rt.Zip.Turn;
@@ -458,41 +501,47 @@ namespace JunctionRules.Zipper
                 if (!rt.Present[turn] || !othersWaiting || rt.FrontSpeed[turn] >= kStandingSpeed) rt.TurnSince = frame;
             }
             bool timedOut = timeoutFrames > 0 && turn >= 0 && frame - rt.TurnSince > timeoutFrames;
-            TurnReason reason = rt.Zip.Step(rt.HeadEta, passed, timedOut);
+            TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, passed, timedOut);
             int next = rt.Zip.Turn;
             if (next != turn || passed) rt.TurnSince = frame;
-            TurnLogic.ZipOrder(next, rt.Zip.Prev, rt.Zip.Served, rt.Etas, m_Order, 2 * n + 2);
-            TurnLogic.Ranks(m_Order, rt.Rank);
+            List<int> order = rt.Zip.Order;
+            TurnLogic.Ranks(order, rt.Rank);
+            // the caps and gaps of this order (Publish hands them over; the log shows the gaps)
+            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
             if (next != turn && turn >= 0 && next >= 0) Flips++;
             int present = 0;
             for (int i = 0; i < n; i++) if (rt.Present[i]) present++;
             if (reason != TurnReason.None && ZipperOptions.LogTurns && (next != turn || present >= 2))
             {
                 var sb = new StringBuilder();
-                for (int k = 0; k < m_Order.Count && k < kLogSlots; k++)
+                for (int k = 0; k < order.Count && k < kLogSlots; k++)
                 {
-                    int l = m_Order[k];
+                    int l = order[k];
                     int slot = 0;
-                    for (int q = 0; q < k; q++) if (m_Order[q] == l) slot++;
-                    if (k > 0) sb.Append(' ');
-                    sb.Append(rt.Sources[l].Index).Append('@').Append(rt.Etas[l][slot].ToString("0.0")).Append('s');
+                    for (int q = 0; q < k; q++) if (order[q] == l) slot++;
+                    if (slot >= rt.Cars[l].Count) continue;
+                    if (k > 0) sb.Append(" | ");
+                    sb.Append(rt.Cars[l][slot].Index).Append(" d=").Append(rt.Dist[l][slot].ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+                    float g = slot < rt.Gaps[l].Count ? rt.Gaps[l][slot] : TurnLogic.None;
+                    if (g != TurnLogic.None) sb.Append(" gap=").Append(g.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
                 }
+                if (order.Count > kLogSlots) sb.Append(" | +").Append(order.Count - kLogSlots);
                 string from = turn >= 0 && turn < n ? rt.Sources[turn].Index.ToString() : "-";
                 string to = next >= 0 ? rt.Sources[next].Index.ToString() : "-";
-                Mod.log.Info($"{Name(key)}: turn {from} -> {to} ({reason}); zip order [{sb}] frame {frame}");
+                Mod.log.Info($"{Name(key)}: turn {from} -> {to} ({reason}, {rt.Zip.Pick}); order [{sb}] frame {frame}");
             }
         }
 
         // ------------------------------------------------------------------ hand-over to the driving copy
 
         /// <summary>
-        /// Plans the group's slots and caps (Core/ZipPlanner.cs) and writes the source-lane pairs and the cars' verdicts to
-        /// ZipperBridge (BeginWrite ran this pass). Returns the number of capped cars.
+        /// Writes the source-lane pairs and the cars' verdicts (Advance planned the caps from the merge order,
+        /// Core/ZipPlanner.cs) to ZipperBridge (BeginWrite ran this pass). Returns the number of capped cars.
         /// </summary>
-        private int Publish(GroupRuntime rt, float gap)
+        private int Publish(GroupRuntime rt)
         {
             int n = rt.Sources.Count;
-            int capped = ZipPlanner.Plan(m_Order, rt.Dist, rt.Speeds, rt.Limit, gap, ZipPlanner.NavEvalPeriod, rt.Caps, ref rt.PlanWork);
+            int capped = rt.CappedThisPass;
             for (int i = 0; i < n; i++)
                 for (int j = 0; j < n; j++)
                     if (i != j) ZipperBridge.AddPair(rt.Sources[i], rt.Sources[j]);
