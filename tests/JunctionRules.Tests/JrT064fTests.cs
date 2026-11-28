@@ -508,7 +508,7 @@ namespace JunctionRules.Tests
             Check(tool.Contains("key.GroupsVersion = MergedBoxes.Version;   // 0.4.4: the drawn boxes changed = the merged hover changes") && !tool.Contains("// 1.9.0 (JR-T-064)   // 0.4.4"), "JR-T-064f repo (finding 9): stale comment moved back to its line");
             string readme = File.ReadAllText(Path.Combine(root, "README.md"));
             // 1.10.0 (JR-T-067m): README status moves with the version
-            Check(readme.Contains("Status: 1.10.1,"), "JR-T-064f repo (finding 9): README status 1.10.1");
+            Check(readme.Contains("Status: 1.11.0,"), "JR-T-064f repo (finding 9): README status 1.11.0");
             Check(JrT064fLegacyZero.Length == 5 && JrT064fExceptions.Count == 2, "JR-T-064f: C 0 tests kept and exceptions listed (documented in the digest)");
         }
     }

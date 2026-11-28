@@ -35,6 +35,7 @@ namespace JunctionRules.Zipper
             updateSystem.UpdateAt<ZipperUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateBefore<ZipperOverlaySystem, OverlayRenderSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateAt<ZipperTooltipSystem>(SystemUpdatePhase.UITooltip);
+            updateSystem.UpdateAt<ZipperArrowSystem>(SystemUpdatePhase.PreCulling);
         }
     }
 
