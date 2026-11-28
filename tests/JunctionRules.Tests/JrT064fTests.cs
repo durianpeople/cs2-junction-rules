@@ -507,7 +507,8 @@ namespace JunctionRules.Tests
             // finding 9: the 0.4.4 comment sits on its own line again; README status 1.9.0
             Check(tool.Contains("key.GroupsVersion = MergedBoxes.Version;   // 0.4.4: the drawn boxes changed = the merged hover changes") && !tool.Contains("// 1.9.0 (JR-T-064)   // 0.4.4"), "JR-T-064f repo (finding 9): stale comment moved back to its line");
             string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-            Check(readme.Contains("Status: 1.9.0,"), "JR-T-064f repo (finding 9): README status 1.9.0");
+            // 1.9.1 (JR-T-066): README status moves with the version
+            Check(readme.Contains("Status: 1.9.1,"), "JR-T-064f repo (finding 9): README status 1.9.1");
             Check(JrT064fLegacyZero.Length == 5 && JrT064fExceptions.Count == 2, "JR-T-064f: C 0 tests kept and exceptions listed (documented in the digest)");
         }
     }
