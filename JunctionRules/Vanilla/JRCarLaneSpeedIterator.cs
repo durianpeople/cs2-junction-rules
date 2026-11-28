@@ -6,7 +6,7 @@
 // tools/vanilla_rules.json (and DEVIATIONS.md) and run `python3 tools/vanilla_copy.py generate`.
 // Changes applied: R-01, R-02, R-03, D-01 (see DEVIATIONS.md). Logic is otherwise the game's, unchanged.
 // Exception: hand-written code only inside '// JR-STAGE2 BEGIN <id>' ... '// JR-STAGE2 END' blocks
-// (S2-01, S2-02, S2-03, S2-04, S2-05, S2-06, S2-07, S2-08, S2-08b, S2-09, S2-10, S2-11, S2-11b, S2-12, S2-13, S2-25, S2-27, S2-28, S2-28b, S2-29, S2-37, S2-50, S2-50b, S2-53, S2-54, S2-55, S2-56; see DEVIATIONS.md). `check` proves everything outside them is the above.
+// (S2-01, S2-02, S2-03, S2-04, S2-05, S2-06, S2-07, S2-08, S2-08b, S2-09, S2-10, S2-11, S2-11b, S2-12, S2-13, S2-25, S2-27, S2-28, S2-28b, S2-29, S2-37, S2-50, S2-50b, S2-53, S2-54, S2-55, S2-56, S2-61; see DEVIATIONS.md). `check` proves everything outside them is the above.
 // ==== end of header; the code below is the game's, changed only as listed in DEVIATIONS.md ====
 
 using System;
@@ -116,6 +116,9 @@ public struct JRCarLaneSpeedIterator
 	// JR-T-025: why this car slows (only the tracked car: m_WhyOn, set per car in S2-21)
 	public JunctionRules.Core.WhyTrack m_Why;
 	public bool m_WhyOn;
+	// JR-STAGE2 END
+	// JR-STAGE2 BEGIN S2-61: zipper merge turn-taking (JR-T-067, 1.10.0): this car's zipper verdict and the active groups' source-lane pairs (set per car in S2-62; default = off)
+	public JunctionRules.Zipper.ZipperView m_Zip;
 	// JR-STAGE2 END
 
 	private Entity m_Lane;
@@ -1404,6 +1407,12 @@ public struct JRCarLaneSpeedIterator
 					num6 -= num9;
 					// JR-STAGE2 BEGIN S2-13: turning across oncoming traffic gives way (0.2.4, owner ruling 14 Nov 2026): rule's priority delta for a turn across the oncoming straight
 					num6 = m_JR.TurnAcrossPriority(jrInScope, m_Lane, num6, num8, num9, requestSpace, ref m_CarLaneData, ref m_LaneReservationData);
+					// JR-STAGE2 END
+					// JR-STAGE2 BEGIN S2-61: zipper merge turn-taking: between two source lanes of an active zipper group the stock merge delta is swapped for the zipper's (my turn -1, yield +1; a traffic signal / yield override (num8) wins; sign priority between the two lanes is replaced; Zipper/Core/ZipPriority.cs)
+					if (m_Zip.m_On)
+					{
+						num6 = m_Zip.Priority(lane, m_Lane, num6, num8, num9, requestSpace);
+					}
 					// JR-STAGE2 END
 					// JR-STAGE2 BEGIN S2-12: arrival-time projection (0.2.3): cars on the lanes feeding this conflicting lane as virtual reservations, stock reservation test (0.2.4: minus cars stopping at this lane's red / amber; deciding car only, memo, cap)
 					if (jrInScope && m_JR.Projecting && m_LaneReservationData.HasComponent(m_Lane))

@@ -279,6 +279,14 @@ namespace JunctionRules.Tests
             ("ApiResultShapeTests", ApiResultShapeTests),
             ("ApiMiscTests", ApiMiscTests),
             ("ApiRepoTests", ApiRepoTests),
+            ("ZipperRecordTests", ZipperRecordTests),
+            ("ZipperConnectionTests", ZipperConnectionTests),
+            ("ZipperOrderTests", ZipperOrderTests),
+            ("ZipperStepTests", ZipperStepTests),
+            ("ZipperRankTests", ZipperRankTests),
+            ("ZipPlannerTests", ZipPlannerTests),
+            ("ZipPriorityTests", ZipPriorityTests),
+            ("ZipperRepoTests", ZipperRepoTests),
         };
 
         private static int Main(string[] args)

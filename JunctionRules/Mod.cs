@@ -57,7 +57,7 @@ namespace JunctionRules
             Gate = EvaluateGate(Settings.SkipCodeHashCheck);
             if (Gate.CopyAllowed) log.Info("version check: " + Gate.Verdict + ": " + Gate.Message);
             else log.Warn("version check: " + Gate.Verdict + ": " + Gate.Message);
-            log.Info($"settings: car driving {Settings.CarDriving}, junction gap rule {Settings.GapRule}, waiting spot {Settings.WaitingSpot}, turning across oncoming gives way {(Settings.TurnAcrossGivesWay ? "on" : "off")}, cars never push through people on crossings {(Settings.NoPushThroughPeople ? "on" : "off")}, people pass a car that blocks a crossing after {(PeoplePass.On(Settings.PeoplePassEffectiveSeconds()) ? Settings.PeoplePassEffectiveSeconds().ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s" : "off")}, cars never stop on a zebra {(Settings.ZebraNonBlocking ? "on (room margin " + Settings.ZebraRoomMargin.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " m)" : "off")}, cars obey yellow boxes {(Settings.BoxObey ? "on (look past the car in front " + (Settings.BoxLookPast ? "on" : "off") + ")" : "off")}, {LookTuning.Describe(Settings.LookTuningValue())}, timing log {(Settings.DebugTiming ? "on" : "off")}, yellow box gap to road markings {Settings.YellowBoxMarkingMargin.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, yellow box gap to the kerb {Settings.YellowBoxKerbClearance.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} m, yellow box paint test {(Settings.YellowBoxPaintTest ? "on" : "off")} (paint onto {Settings.PaintLayers}), skip code hash check {(Settings.SkipCodeHashCheck ? "on" : "off")}, no parking in yellow boxes {(Settings.NoParkingInBoxes ? "on" : "off")}, hide road markings under yellow boxes {(Settings.HideMarkingsUnderBoxes ? "on" : "off")}, exit trace {(Settings.ExitTrace ? "on" : "off")}");
+            log.Info($"settings: car driving {Settings.CarDriving}, junction gap rule {Settings.GapRule}, waiting spot {Settings.WaitingSpot}, turning across oncoming gives way {(Settings.TurnAcrossGivesWay ? "on" : "off")}, cars never push through people on crossings {(Settings.NoPushThroughPeople ? "on" : "off")}, people pass a car that blocks a crossing after {(PeoplePass.On(Settings.PeoplePassEffectiveSeconds()) ? Settings.PeoplePassEffectiveSeconds().ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s" : "off")}, cars never stop on a zebra {(Settings.ZebraNonBlocking ? "on (room margin " + Settings.ZebraRoomMargin.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " m)" : "off")}, cars obey yellow boxes {(Settings.BoxObey ? "on (look past the car in front " + (Settings.BoxLookPast ? "on" : "off") + ")" : "off")}, {LookTuning.Describe(Settings.LookTuningValue())}, timing log {(Settings.DebugTiming ? "on" : "off")}, yellow box gap to road markings {Settings.YellowBoxMarkingMargin.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, yellow box gap to the kerb {Settings.YellowBoxKerbClearance.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} m, yellow box paint test {(Settings.YellowBoxPaintTest ? "on" : "off")} (paint onto {Settings.PaintLayers}), skip code hash check {(Settings.SkipCodeHashCheck ? "on" : "off")}, no parking in yellow boxes {(Settings.NoParkingInBoxes ? "on" : "off")}, hide road markings under yellow boxes {(Settings.HideMarkingsUnderBoxes ? "on" : "off")}, exit trace {(Settings.ExitTrace ? "on" : "off")}, zipper merge {(Settings.ZipperOn ? "on (plan from " + Settings.ZipperPlanFromMetres.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " m, gap " + Settings.ZipperGapSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, turn timeout " + Settings.ZipperTurnTimeoutSeconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " s, log turns " + (Settings.ZipperLogTurns ? "on" : "off") + ")" : "off")}");
 
             // The copy pair and the probes are registered only when the gate allows the copy. Their types are named only
             // inside CopyPair (NoInlining), so on another game version, where loading them could throw TypeLoadException,
@@ -196,6 +196,21 @@ namespace JunctionRules
             catch (Exception e)
             {
                 log.Error(e, "registering the yellow box tool failed; the tool is unavailable, the rest of Junction Rules is not affected");
+            }
+
+            // 1.10.0 (JR-T-067): zipper merge module (planner + tool + overlay). It acts through the copy's navigation
+            // (S2-61/S2-62), so it is registered only when the gate allowed the copy. Own try/catch: a failure leaves
+            // everything above in place.
+            if (Gate.CopyAllowed)
+            {
+                try
+                {
+                    Zipper.ZipperRegistration.Register(updateSystem);
+                }
+                catch (Exception e)
+                {
+                    log.Error(e, "registering the zipper merge failed; zippers do nothing, the rest of Junction Rules is not affected");
+                }
             }
         }
 

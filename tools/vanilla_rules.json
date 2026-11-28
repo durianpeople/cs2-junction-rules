@@ -342,6 +342,18 @@
           "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 1
         },
         "reason": "1.8.0 (JR-T-063, owner 27 Nov 2026, yellow-box anticipation): UpdateNavigationTarget at IL_09cd, right before S2-30: the game's look-ahead ends 20 m past the car's stock braking distance, too short to ease off at a comfortable rate; with the box rule (not on-duty emergency vehicles) BoxEaseAhead reads on along the navigation lanes up to the comfortable stop distance (BoxEase.LookAhead, at most MaxLookLanes lanes) and runs the box test on each; a lower limit (the ease cap, or the 1.7.0 hold) sets m_MaxSpeed, the blocker (Continuing) and the why. Look-past off = one bool test, nothing changes."
+      },
+      "S2-61": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarLaneSpeedIterator.cs": 2
+        },
+        "reason": "1.10.0 (JR-T-067, zipper merge as a JR module): a ZipperView field (this car's zipper verdict and the active groups' source-lane pairs, default off) and, in CheckOverlappingLanes right after S2-13, the turn-taking: on an overlap between two source lanes of one active zipper group, for the car's verdict lane, the stock merge delta (num9, LaneOverlap.m_PriorityDelta) is swapped for the zipper's (my turn -1, yield +1, 0 while requestSpace); a signal or sign override (num8 != 0) always wins. Junction Rules never writes LaneOverlap. Off = one bool test."
+      },
+      "S2-62": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 4
+        },
+        "reason": "1.10.0 (JR-T-067, zipper merge): job fields for the planner's containers ([ReadOnly] NativeParallelHashMap of per-car verdicts, NativeParallelHashSet of source-lane pairs, an on flag); per car before the first lane iteration the verdict goes to the iterator (S2-61) and its planned cap lowers the iterator's starting m_MaxSpeed (min, never below speedRange.min); OnUpdate assigns the containers from ZipperBridge and, after scheduling, adds the job handle to ZipperBridge.Readers (the planner completes it before its next write). Off or no zippers = one bool test per car."
       }
     }
   }

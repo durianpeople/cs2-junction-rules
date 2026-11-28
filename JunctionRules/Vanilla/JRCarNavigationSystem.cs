@@ -6,7 +6,7 @@
 // tools/vanilla_rules.json (and DEVIATIONS.md) and run `python3 tools/vanilla_copy.py generate`.
 // Changes applied: R-01, R-02, R-03, D-01 (see DEVIATIONS.md). Logic is otherwise the game's, unchanged.
 // Exception: hand-written code only inside '// JR-STAGE2 BEGIN <id>' ... '// JR-STAGE2 END' blocks
-// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59, S2-60; see DEVIATIONS.md). `check` proves everything outside them is the above.
+// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59, S2-60, S2-62; see DEVIATIONS.md). `check` proves everything outside them is the above.
 // ==== end of header; the code below is the game's, changed only as listed in DEVIATIONS.md ====
 
 using System.Runtime.CompilerServices;
@@ -443,6 +443,15 @@ public class JRCarNavigationSystem : GameSystemBase
 		[NativeDisableParallelForRestriction]
 		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
 		public NativeArray<JunctionRules.Core.WhyTrack> m_JRWhyScratch;
+		// JR-STAGE2 END
+		// JR-STAGE2 BEGIN S2-62: zipper merge (JR-T-067, 1.10.0): the planner's per-car verdicts and the active groups' source-lane pairs (Zipper/ZipperNative.cs, read-only here)
+		[ReadOnly]
+		public NativeParallelHashMap<Entity, JunctionRules.Zipper.ZipVerdict> m_JRZipVerdicts;
+
+		[ReadOnly]
+		public NativeParallelHashSet<JunctionRules.Zipper.LanePair> m_JRZipPairs;
+
+		public bool m_JRZipOn;
 		// JR-STAGE2 END
 
 		public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
@@ -1686,6 +1695,21 @@ public class JRCarNavigationSystem : GameSystemBase
 				if ((m_JRMode & JunctionRules.Core.Stage2Mode.Rule) == 0 && !carLaneSpeedIterator.m_JR.m_ZebraRule && !carLaneSpeedIterator.m_JR.m_BoxRule && m_JRLayoutData.TryGetBuffer(entity, out DynamicBuffer<LayoutElement> jrExitLayout))
 				{
 					carLaneSpeedIterator.m_JR.m_VehicleLength = JunctionRules.Stage2.JRVehicleLength.WithTrailers(prefabObjectGeometryData, jrExitLayout, ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_JRTractorData, ref m_JRTrailerData);
+				}
+			}
+			// JR-STAGE2 END
+			// JR-STAGE2 BEGIN S2-62: zipper merge: this car's verdict to its iterator (turn-taking, S2-61) and its planned cap as an upper bound of its speed (never below the car's own minimum)
+			if (m_JRZipOn && m_JRZipVerdicts.TryGetValue(entity, out JunctionRules.Zipper.ZipVerdict jrZip))
+			{
+				carLaneSpeedIterator.m_Zip = new JunctionRules.Zipper.ZipperView
+				{
+					m_Pairs = m_JRZipPairs,
+					m_Verdict = jrZip,
+					m_On = true
+				};
+				if (jrZip.Cap < float.MaxValue)
+				{
+					carLaneSpeedIterator.m_MaxSpeed = math.min(carLaneSpeedIterator.m_MaxSpeed, math.max(jrZip.Cap, speedRange.min));
 				}
 			}
 			// JR-STAGE2 END
@@ -3400,6 +3424,11 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRWhySlot = JunctionRules.Stage2.JRStage2Bridge.WhySlot;
 		jobData.m_JRWhyScratch = JunctionRules.Stage2.JRStage2Bridge.WhyScratch;
 		// JR-STAGE2 END
+		// JR-STAGE2 BEGIN S2-62: zipper merge: the planner's containers (written on the main thread before this system; read-only in the job)
+		jobData.m_JRZipVerdicts = JunctionRules.Zipper.ZipperBridge.Verdicts;
+		jobData.m_JRZipPairs = JunctionRules.Zipper.ZipperBridge.Pairs;
+		jobData.m_JRZipOn = JunctionRules.Zipper.ZipperBridge.On;
+		// JR-STAGE2 END
 		JobHandle jobHandle = JobChunkExtensions.ScheduleParallel(jobData, m_VehicleQuery, JobUtils.CombineDependencies(base.Dependency, dependencies, dependencies2, dependencies3, dependencies4));
 		m_NetSearchSystem.AddNetSearchTreeReader(jobHandle);
 		m_AreaSearchSystem.AddSearchTreeReader(jobHandle);
@@ -3408,6 +3437,9 @@ public class JRCarNavigationSystem : GameSystemBase
 		m_TerrainSystem.AddCPUHeightReader(jobHandle);
 		m_Actions.m_Dependency = jobHandle;
 		base.Dependency = jobHandle;
+		// JR-STAGE2 BEGIN S2-62: zipper merge: the planner completes this job before it next writes the containers
+		JunctionRules.Zipper.ZipperBridge.Readers = JobHandle.CombineDependencies(JunctionRules.Zipper.ZipperBridge.Readers, jobHandle);
+		// JR-STAGE2 END
 	}
 
 	// JR-STAGE2 BEGIN S2-24: free the debug counters with the system

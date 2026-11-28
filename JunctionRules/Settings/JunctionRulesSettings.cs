@@ -8,13 +8,15 @@ using JunctionRules.Boxes;
 using JunctionRules.Core;
 using JunctionRules.Paint;
 using JunctionRules.Systems;
+using JunctionRules.Zipper;
 
 namespace JunctionRules.Settings
 {
     [FileLocation(nameof(JunctionRules))]
-    [SettingsUIGroupOrder(kDrivingGroup, kBoxesGroup, kPaintGroup, kDebugGroup)]
-    [SettingsUIShowGroupName(kDrivingGroup, kBoxesGroup, kPaintGroup, kDebugGroup)]
+    [SettingsUIGroupOrder(kDrivingGroup, kBoxesGroup, kZipperGroup, kPaintGroup, kDebugGroup)]
+    [SettingsUIShowGroupName(kDrivingGroup, kBoxesGroup, kZipperGroup, kPaintGroup, kDebugGroup)]
     [SettingsUIKeyboardAction(kToggleBoxToolAction, ActionType.Button, usages: new[] { "DefaultTool", "Editor", "Tool" })]
+    [SettingsUIKeyboardAction(kToggleZipperToolAction, ActionType.Button, usages: new[] { "DefaultTool", "Editor", "Tool" })]
     public class JunctionRulesSettings : ModSetting
     {
         public const string kSection = "Main";
@@ -23,6 +25,8 @@ namespace JunctionRules.Settings
         public const string kPaintGroup = "PaintTest";
         public const string kBoxesGroup = "YellowBoxes";
         public const string kToggleBoxToolAction = "ToggleYellowBoxTool";
+        public const string kZipperGroup = "ZipperMerge";            // JR-T-067
+        public const string kToggleZipperToolAction = "ToggleZipperTool";
 
         public JunctionRulesSettings(IMod mod) : base(mod)
         {
@@ -310,6 +314,65 @@ namespace JunctionRules.Settings
         [SettingsUISection(kSection, kBoxesGroup)]
         public bool NoParkingInBoxes { get; set; }
 
+        // ---- 1.10.0 (JR-T-067): zipper merge (the Zipper Merge mod as a Junction Rules module) ----
+
+        /// <summary>
+        /// Master switch of the zipper merge. Default off (a new key: saved settings without it load off). On: at every
+        /// zipper connection placed with the zipper tool, the cars of the source lanes take turns into the target lane
+        /// and are eased to their slot ahead of the merge. Acts only while the Junction Rules copy drives.
+        /// </summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        public bool ZipperOn { get; set; }
+
+        private float m_ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
+        private float m_ZipperGapSeconds = ZipperLimits.GapDefault;
+        private float m_ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
+
+        /// <summary>How far before the merge point (m) the zipper plans the cars (default 120, 50-250).</summary>
+        [SettingsUISlider(min = ZipperLimits.PlanFromMin, max = ZipperLimits.PlanFromMax, step = ZipperLimits.PlanFromStep, unit = "integer")]
+        [SettingsUISection(kSection, kZipperGroup)]
+        public float ZipperPlanFromMetres
+        {
+            get => m_ZipperPlanFromMetres;
+            set => m_ZipperPlanFromMetres = ZipperLimits.PlanFrom(value);
+        }
+
+        /// <summary>Seconds between two merging cars at the merge point (default 1.6, 1.0-3.0).</summary>
+        [SettingsUISlider(min = ZipperLimits.GapMin, max = ZipperLimits.GapMax, step = ZipperLimits.GapStep, unit = "floatSingleFraction")]
+        [SettingsUISection(kSection, kZipperGroup)]
+        public float ZipperGapSeconds
+        {
+            get => m_ZipperGapSeconds;
+            set => m_ZipperGapSeconds = ZipperLimits.Gap(value);
+        }
+
+        /// <summary>Seconds a lane keeps the turn while its car does not come (default 8, 2-30).</summary>
+        [SettingsUISlider(min = ZipperLimits.TimeoutMin, max = ZipperLimits.TimeoutMax, step = ZipperLimits.TimeoutStep, unit = "integer")]
+        [SettingsUISection(kSection, kZipperGroup)]
+        public float ZipperTurnTimeoutSeconds
+        {
+            get => m_ZipperTurnTimeoutSeconds;
+            set => m_ZipperTurnTimeoutSeconds = ZipperLimits.Timeout(value);
+        }
+
+        /// <summary>Writes the zipper's turn changes to the mod log (throttled). Default off.</summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        public bool ZipperLogTurns { get; set; }
+
+        /// <summary>Read-only: what the zipper does now.</summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        public string ZipperStatus => ZipperToolControl.Status();
+
+        /// <summary>Keyboard shortcut that opens / closes the zipper tool (rebindable; default Ctrl+M).</summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.M, kToggleZipperToolAction, ctrl: true)]
+        public ProxyBinding ToggleZipperToolBinding { get; set; }
+
+        /// <summary>Opens / closes the zipper tool (same as the toolbar button and the shortcut).</summary>
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kZipperGroup)]
+        public bool OpenZipperTool { set { ZipperToolControl.Toggle(); } }
+
         // ---- stage 3 probe (0.3.0-probe): yellow box paint test, draw-only, default off; 1.0.0: developer options ----
 
         private bool m_YellowBoxPaintTest;
@@ -471,6 +534,11 @@ namespace JunctionRules.Settings
             PaintMode = BoxPaintMode.Hatch;
             PaintLayers = PaintSettingsMigration.Default;
             NoParkingInBoxes = true;
+            ZipperOn = false;                                             // JR-T-067: off by default
+            ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
+            ZipperGapSeconds = ZipperLimits.GapDefault;
+            ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
+            ZipperLogTurns = false;
             DebugTiming = false;   // 1.0.0: developer option, off for players
             ExitTrace = false;     // 1.0.0: developer option, off for players
             SkipCodeHashCheck = false;
@@ -479,7 +547,8 @@ namespace JunctionRules.Settings
         /// <summary>
         /// One-time migration after loading the saved settings (0.3.5): a "paint onto" of Roads + Other saved by the
         /// 0.3.0-0.3.4 probe step goes back to the Roads default; any other value is kept. Returns a log line, or null
-        /// when nothing was due.
+        /// when nothing was due. 1.10.0 (JR-T-067): the zipper keys are new and need no migration: saved settings without
+        /// them load at the defaults (zipper off); nothing is read from the Zipper Merge mod's own settings.
         /// </summary>
         public string MigrateAfterLoad()
         {
@@ -609,6 +678,24 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)), "No parking in yellow boxes" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.NoParkingInBoxes)),
                     "On (default): no car parks inside a yellow box you placed (junction or building exit box), even where the road has kerbside parking. Every parking space that overlaps a box is closed the way the game closes spaces in front of a driveway: new cars do not choose it and a car arriving there looks for another space. Cars already parked in the box drive off normally when they leave. Removing a box, or turning this off, opens the spaces again. Nothing extra is saved with the city: a save loaded without the mod has all its parking. Off: cars may park in boxes as before." },
+                { m_Setting.GetOptionGroupLocaleID(JunctionRulesSettings.kZipperGroup), "Zipper merge" },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Zipper merge" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Off (default): zipper connections stay saved with the city but do nothing; cars merge as the game does. On: where you placed a zipper with the zipper tool (two or more lanes merging into one), the cars of those lanes take turns into the target lane, one from each lane in order, and cars that would arrive together are eased off early so they meet the merge one by one instead of braking at it. Traffic lights at the merge still decide first; between the linked lanes the zip turn replaces their STOP/YIELD sign priority. Works only while Car driving is set to the Junction Rules copy. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperGapSeconds)), "Gap between merging cars (s)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperGapSeconds)), "Time between two cars from different lanes at the merge point. Default 1.6 s. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "Turn timeout (s)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "How long a lane keeps its turn while its next car does not come (stopped, or far away); then the turn passes on. Default 8 s." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperLogTurns)), "Log every turn change" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperLogTurns)), "Writes each zipper's turn changes and lane scans to the mod log (throttled). Default off." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperStatus)), "Zipper status" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperStatus)), "Off or on, how many zippers are saved and active, turn changes and cars eased. Reopen the options page to refresh." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ToggleZipperToolBinding)), "Zipper tool shortcut" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ToggleZipperToolBinding)), "Keyboard shortcut that opens and closes the zipper tool (default Ctrl+M)." },
+                { m_Setting.GetBindingKeyLocaleID(JunctionRulesSettings.kToggleZipperToolAction), "Zipper merge tool" },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.OpenZipperTool)), "Open the zipper tool" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.OpenZipperTool)), "Same as the zipper button at the top left of the screen and the shortcut. In the tool, click a junction: blue dots mark the lanes coming in, orange dots the lanes going out. Click a blue dot, then an orange dot to link them (a magenta line follows the mouse); click the same pair again to remove the link (shown red first). Right click steps back; Esc leaves the tool. Two or more lanes linked into one lane make a zipper; a single link is drawn thin and dashed and does nothing. The tool never adds or changes lanes and is separate from the Traffic mod. Zippers are saved with the city; a link whose lanes are gone is kept and drawn dim red dashed, never deleted." },
                 { m_Setting.GetOptionGroupLocaleID(JunctionRulesSettings.kPaintGroup), "Yellow box paint test (stage 3 probe)" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.YellowBoxPaintTest)), "Yellow box paint test" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.YellowBoxPaintTest)),

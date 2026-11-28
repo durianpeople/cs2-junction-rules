@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../JunctionRules/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <Compile Include="../../JunctionRules/Zipper/Core/*.cs" Link="Zipper/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
