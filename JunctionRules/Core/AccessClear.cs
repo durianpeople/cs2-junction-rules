@@ -934,7 +934,9 @@ namespace JunctionRules.Core
         public const int FallbackStartNode = 63;
         public const int FallbackStartOther = 64;
         public const int FallbackWayIn = 65;
-        public const int Count = 66;
+        /// <summary>JR-T-065b step 3: mouth corridors reused from the previous update (built 1 frame earlier, AccessCorridor.ReuseFrames) instead of rebuilt; not in "built".</summary>
+        public const int ReuseHits = 66;
+        public const int Count = 67;
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
@@ -984,6 +986,7 @@ namespace JunctionRules.Core
                 + ", fallback lanes " + d[FallbackLanes].ToString(ci) + " (start lost " + d[FallbackStartLost].ToString(ci) + ", access before " + d[FallbackAccessBefore].ToString(ci)
                 + ", non-car before " + d[FallbackNonCarBefore].ToString(ci) + ", start edge " + d[FallbackStartEdge].ToString(ci) + ", start node " + d[FallbackStartNode].ToString(ci)
                 + ", start other " + d[FallbackStartOther].ToString(ci) + "; way in " + d[FallbackWayIn].ToString(ci) + ")"
+                + ", reused " + d[ReuseHits].ToString(ci)
                 + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
         }
 

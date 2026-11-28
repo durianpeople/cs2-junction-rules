@@ -65,7 +65,7 @@ namespace JunctionRules.Tests
             string tx = AccessClearCounts.Format(d, true);
             Check(tx.Contains("static: hits 900, misses 12, invalidations 3, dynamic rebuilds 912, lane cache 400/20"), "B2 line: static cache counters: " + tx);
             Check(!AccessClearCounts.Any(d), "cache counters alone make no log line");
-            Check(AccessClearCounts.Count == 66 && AccessClearCounts.LaneCacheMisses == 43, "66 counters (JR-T-059's 6 then JR-T-061's 9, JR-T-061f's 1 and JR-T-065a's 12 at the end: the slots of 1.6.8 unchanged)");
+            Check(AccessClearCounts.Count == 67 && AccessClearCounts.LaneCacheMisses == 43, "67 counters (JR-T-059's 6 then JR-T-061's 9, JR-T-061f's 1, JR-T-065a's 12 and JR-T-065b's 1 at the end: the slots of 1.6.8 unchanged)");
         }
 
         /// <summary>

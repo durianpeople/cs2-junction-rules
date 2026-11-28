@@ -56,7 +56,7 @@ namespace JunctionRules.Tests
                 && CorridorReach.Classify(true, false, false, false, true) == CorridorReach.FallbackKind.StartNode && CorridorReach.Classify(true, false, false, false, false) == CorridorReach.FallbackKind.StartOther,
                 "fallback kinds: start lost, fed by access lanes, by non-car lanes, start edge / node / other");
             Check(CorridorReach.Slot(CorridorReach.FallbackKind.StartLost) == AccessClearCounts.FallbackStartLost && CorridorReach.Slot(CorridorReach.FallbackKind.StartOther) == AccessClearCounts.FallbackStartOther
-                && AccessClearCounts.FallbackStartOther + 1 == AccessClearCounts.FallbackWayIn && AccessClearCounts.FallbackWayIn + 1 == AccessClearCounts.Count,
+                && AccessClearCounts.FallbackStartOther + 1 == AccessClearCounts.FallbackWayIn && AccessClearCounts.FallbackWayIn + 1 == AccessClearCounts.ReuseHits && AccessClearCounts.ReuseHits + 1 == AccessClearCounts.Count,
                 "fallback slots in kind order, appended last");
             var cc = new long[AccessClearCounts.Count];
             cc[AccessClearCounts.PlannedWalkers] = 4; cc[AccessClearCounts.PlannedKeys] = 10; cc[AccessClearCounts.KeysClosed] = 2; cc[AccessClearCounts.PrefilterDropped] = 7;

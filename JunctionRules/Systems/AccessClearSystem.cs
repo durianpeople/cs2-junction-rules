@@ -91,6 +91,12 @@ namespace JunctionRules.Systems
         private NativeList<Corridor> m_Built;
         /// <summary>JR-T-065a (step 2): per key, the corridor payload (points, the car's lanes), written only when sampled.</summary>
         private NativeList<CorridorBody> m_Bodies;
+        /// <summary>JR-T-065b (step 3, owner 28 Nov: the one behaviour change of 1.8.1): the LAST update's key index, headers and
+        /// payloads (swapped with the current ones every update): a mouth corridor built at frame F is reused at F + 1 instead of
+        /// rebuilt (Core CorridorPlan.Reusable, AccessCorridor.ReuseFrames), never across a net change, a load or the sweep.</summary>
+        private NativeParallelHashMap<Entity, int> m_PrevKeyIndex;
+        private NativeList<Corridor> m_PrevBuilt;
+        private NativeList<CorridorBody> m_PrevBodies;
         /// <summary>JR-T-065a (step 1): the reach prefilter's per-update inputs: every car's blocker (a walker some car is stopped
         /// for keeps its stop-span keys) and the largest car prefab half width (the corridor's widest point), with their queries.</summary>
         private NativeParallelHashSet<Entity> m_Blocked;
@@ -235,6 +241,7 @@ namespace JunctionRules.Systems
                     Dy = float.IsNaN(c.CarY) ? float.NaN : c.CarY - rec.Position.y, Reason = (PavementRoute.Reason)c.Reason,
                     Walk = (PavementRoute.Walk)c.Walk, RouteLanes = c.RouteLanes, NextLanes = c.NextLanes,
                     CarsTruncated = c.WhySeen > c.WhyRows, CarsSeen = c.WhySeen,
+                    BuiltFrame = c.Built, Reused = PavementRoute.ReusedRow(c.Built, rec.Frame),   // JR-T-065b
                 };
                 if (c.Access != Entity.Null && m_WhyCars.IsCreated && m_WhyCars.TryGetFirstValue(c.Access, out WhyCar wc, out var it))
                 {
@@ -290,6 +297,9 @@ namespace JunctionRules.Systems
             m_KeyIndex = new NativeParallelHashMap<Entity, int>(256, Allocator.Persistent);
             m_Built = new NativeList<Corridor>(256, Allocator.Persistent);
             m_Bodies = new NativeList<CorridorBody>(256, Allocator.Persistent);
+            m_PrevKeyIndex = new NativeParallelHashMap<Entity, int>(256, Allocator.Persistent);
+            m_PrevBuilt = new NativeList<Corridor>(256, Allocator.Persistent);
+            m_PrevBodies = new NativeList<CorridorBody>(256, Allocator.Persistent);
             m_Blocked = new NativeParallelHashSet<Entity>(1024, Allocator.Persistent);
             m_PaveRes = new NativeList<PaveRes>(256, Allocator.Persistent);
             m_PaveClaim = new NativeParallelHashMap<Entity, byte>(256, Allocator.Persistent);
@@ -342,6 +352,9 @@ namespace JunctionRules.Systems
             if (m_KeyIndex.IsCreated) m_KeyIndex.Dispose();
             if (m_Built.IsCreated) m_Built.Dispose();
             if (m_Bodies.IsCreated) m_Bodies.Dispose();
+            if (m_PrevKeyIndex.IsCreated) m_PrevKeyIndex.Dispose();
+            if (m_PrevBuilt.IsCreated) m_PrevBuilt.Dispose();
+            if (m_PrevBodies.IsCreated) m_PrevBodies.Dispose();
             if (m_Blocked.IsCreated) m_Blocked.Dispose();
             if (m_PaveRes.IsCreated) m_PaveRes.Dispose();
             if (m_PaveClaim.IsCreated) m_PaveClaim.Dispose();
@@ -408,6 +421,12 @@ namespace JunctionRules.Systems
             m_DropNext = moved;
             m_SeenGeneration = generation;
             m_Loaded = false;
+            // JR-T-065b (step 3): last update's build lists become the reuse source, the older pair is refilled this update
+            // (PrepareJob clears it); reuse only while the static caches are kept (same invalidation: net change, load, sweep)
+            (m_KeyIndex, m_PrevKeyIndex) = (m_PrevKeyIndex, m_KeyIndex);
+            (m_Built, m_PrevBuilt) = (m_PrevBuilt, m_Built);
+            (m_Bodies, m_PrevBodies) = (m_PrevBodies, m_Bodies);
+            bool reuse = CorridorPlan.ReuseAllowed(drop);
             long whyKey = s_WhyWalker;
             Entity whyWalker = whyKey != 0 ? new Entity { Index = JunctionWatch.KeyIndex(whyKey), Version = JunctionWatch.KeyVersion(whyKey) } : Entity.Null;
             var slice = new UpdateFrame(frame % 16);
@@ -470,7 +489,7 @@ namespace JunctionRules.Systems
                 m_LaneClaim = m_LaneClaim, m_LaneRes = m_LaneRes, m_NearClaim = m_NearClaim, m_NearRes = m_NearRes,
                 m_Static = m_Static, m_LaneAccs = m_LaneAccs, m_PaveAccs = m_PaveAccs,
                 m_Counts = s_Counts, m_Drop = drop, m_CountDrop = useStatic, m_Count = walkers,
-            }.Schedule(JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps));
+            }.Schedule(JobHandle.CombineDependencies(JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps), m_Last));   // JR-T-065b: the last chain read the lists swapped above
             // 1. PRE (worker threads, read-only walker handles): every walker of the slice read once into its slot
             h = new PreJob
             {
@@ -538,6 +557,7 @@ namespace JunctionRules.Systems
                 m_Keys = m_Keys.AsDeferredJobArray(), m_Kinds = m_Kinds.AsDeferredJobArray(), m_Static = m_Static,
                 m_Fresh = m_Fresh.AsDeferredJobArray(), m_FreshFlag = m_FreshFlag.AsDeferredJobArray(),
                 m_Built = m_Built.AsDeferredJobArray(), m_Bodies = m_Bodies.AsDeferredJobArray(), m_Frame = frame, m_UseStatic = useStatic,
+                m_Reuse = reuse, m_PrevKeyIndex = m_PrevKeyIndex, m_PrevBuilt = m_PrevBuilt.AsDeferredJobArray(), m_PrevBodies = m_PrevBodies.AsDeferredJobArray(),
                 m_Track = whyWalker != Entity.Null, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars.AsParallelWriter(),
             }.Schedule(m_Keys, kBuildBatch, h);
             // the mouth statics read this update into the cache (serial, per miss; off the critical path)
@@ -698,6 +718,8 @@ namespace JunctionRules.Systems
             public byte Walk, RouteLanes, NextLanes;
             public float Gap, Speed, Lead, CarY;
             public int WhySeen, WhyRows;
+            /// <summary>JR-T-065b: the frame the corridor was built (an earlier frame = reused, AccessCorridor.ReuseFrames).</summary>
+            public uint Built;
         }
 
         /// <summary>JR-T-061: the walker readout's record (one walker; JUDGE writes the corridors, APPLY the verdict).</summary>
@@ -2149,6 +2171,7 @@ namespace JunctionRules.Systems
                     Building = cor.Building, Kind = (byte)kind, Closed = cor.Closed, Reason = (byte)reason,
                     Gap = cor.Closed != 0 ? cor.Gap : cor.NearGap, Speed = cor.CarSpeed, Lead = cor.CarLead, CarY = cor.CarY,
                     Walk = cor.Route != 0 ? (byte)0 : cor.Walk, RouteLanes = cor.RouteLanes, NextLanes = cor.NextLanes, WhySeen = cor.WhySeen, WhyRows = cor.WhyRows,
+                    Built = cor.Frame,   // JR-T-065b: the build frame (earlier than the walker's update = reused)
                 });
                 why[0] = rec;
             }
@@ -3312,6 +3335,11 @@ namespace JunctionRules.Systems
             public NativeArray<CorridorBody> m_Bodies;
             public uint m_Frame;
             public bool m_UseStatic;
+            /// <summary>JR-T-065b (step 3): reuse is allowed this update (CorridorPlan.ReuseAllowed); the last update's key index, headers and payloads.</summary>
+            public bool m_Reuse;
+            [ReadOnly] public NativeParallelHashMap<Entity, int> m_PrevKeyIndex;
+            [ReadOnly] public NativeArray<Corridor> m_PrevBuilt;
+            [ReadOnly] public NativeArray<CorridorBody> m_PrevBodies;
             /// <summary>JR-T-061 readout: a walker is tracked; its keys (written in KEYS) get car rows.</summary>
             public bool m_Track;
             [ReadOnly] public NativeParallelHashSet<Entity> m_WhyKeys;
@@ -3326,15 +3354,13 @@ namespace JunctionRules.Systems
                 ref Corridor cor = ref Body.At(m_Built, i);
                 ref CorridorBody body = ref Body.At(m_Bodies, i);
                 m_FreshFlag[i] = 0;
-                // JR-T-065a (step 6): KEYS' per-key counters, here (sums: order-free)
-                m_B.Add(AccessClearCounts.CorridorsBuilt, 1);
                 if (kind == CorridorPlan.Mouth)
                 {
-                    m_B.Add(AccessClearCounts.DynamicBuilds, 1);
                     bool hasCurve = m_B.m_CurveData.TryGetComponent(key, out Curve ac);
-                    if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)
-                        && CorridorPlan.StaticFresh(s.HasCurve != 0, hasCurve, hasCurve && Body.SameCurve(s.Curve, ac)))
-                        m_B.Add(AccessClearCounts.StaticHits, 1);
+                    MouthStatic s = default;
+                    bool hit = m_UseStatic && m_Static.TryGetValue(key, out s)
+                        && CorridorPlan.StaticFresh(s.HasCurve != 0, hasCurve, hasCurve && Body.SameCurve(s.Curve, ac));
+                    if (hit) m_B.Add(AccessClearCounts.StaticHits, 1);
                     else
                     {
                         m_B.Add(AccessClearCounts.StaticMisses, 1);
@@ -3342,13 +3368,44 @@ namespace JunctionRules.Systems
                         m_Fresh[i] = s;
                         m_FreshFlag[i] = 1;
                     }
+                    // JR-T-065b (step 3): the last update's corridor of this key, reused when it was built 1 frame ago (age below
+                    // AccessCorridor.ReuseFrames; 1 = never), the net unchanged since (reuse allowed, the cached static still fresh)
+                    // and its closing car still there; it keeps its build frame (the readout states it)
+                    if (hit && m_Reuse && Reused(key, ref cor, ref body)) return;
+                    // JR-T-065a (step 6): KEYS' per-key counters, here (sums: order-free); JR-T-065b: built = really built
+                    m_B.Add(AccessClearCounts.CorridorsBuilt, 1);
+                    m_B.Add(AccessClearCounts.DynamicBuilds, 1);
                     var sink = new WhySink { W = m_WhyCars };
                     m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);
                 }
-                else if (kind == CorridorPlan.Route) m_B.BuildRoute(key, ref cor, ref body);
-                else { cor = default; cor.Route = 1; m_B.Add(AccessClearCounts.RouteCapHits, 1); }   // over the route cap: open this update
+                else if (kind == CorridorPlan.Route) { m_B.Add(AccessClearCounts.CorridorsBuilt, 1); m_B.BuildRoute(key, ref cor, ref body); }
+                else { m_B.Add(AccessClearCounts.CorridorsBuilt, 1); cor = default; cor.Route = 1; m_B.Add(AccessClearCounts.RouteCapHits, 1); }   // over the route cap: open this update
                 cor.Frame = m_Frame;
                 if (cor.Closed != 0) m_B.Add(AccessClearCounts.KeysClosed, 1);
+            }
+
+            /// <summary>
+            /// JR-T-065b (step 3): the last update's corridor of this mouth key into this slot (header; payload only when closed) when
+            /// Core CorridorPlan.Reusable says so (it was a mouth then, built at least 1 and fewer than AccessCorridor.ReuseFrames frames
+            /// ago) and its closing car still exists (CorridorPlan.CarGone: one lookup, for a candidate only). Its verdict, car, points
+            /// and lanes are the build's; its Frame stays the build frame; the readout's car-row counts are the build's own walker's.
+            /// </summary>
+            private bool Reused(Entity key, ref Corridor cor, ref CorridorBody body)
+            {
+                if (!m_PrevKeyIndex.TryGetValue(key, out int px)) return false;
+                ref Corridor prev = ref Body.At(m_PrevBuilt, px);
+                if (!CorridorPlan.Reusable(true, prev.Route == 0, true, m_Frame, prev.Frame, AccessCorridor.ReuseFrames)) return false;
+                if (CorridorPlan.CarGone(prev.Closed != 0, prev.Closed == 0 || m_B.m_CarData.HasComponent(prev.Car))) return false;
+                cor = prev;
+                cor.WhySeen = 0;
+                cor.WhyRows = 0;
+                if (cor.Closed != 0)
+                {
+                    body = Body.At(m_PrevBodies, px);
+                    m_B.Add(AccessClearCounts.KeysClosed, 1);
+                }
+                m_B.Add(AccessClearCounts.ReuseHits, 1);
+                return true;
             }
         }
 
