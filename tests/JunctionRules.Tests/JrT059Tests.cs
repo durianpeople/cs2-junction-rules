@@ -65,7 +65,7 @@ namespace JunctionRules.Tests
             string tx = AccessClearCounts.Format(d, true);
             Check(tx.Contains("static: hits 900, misses 12, invalidations 3, dynamic rebuilds 912, lane cache 400/20"), "B2 line: static cache counters: " + tx);
             Check(!AccessClearCounts.Any(d), "cache counters alone make no log line");
-            Check(AccessClearCounts.Count == 54 && AccessClearCounts.LaneCacheMisses == 43, "54 counters (JR-T-059's 6 then JR-T-061's 9 and JR-T-061f's 1 at the end: the slots of 1.6.8 unchanged)");
+            Check(AccessClearCounts.Count == 66 && AccessClearCounts.LaneCacheMisses == 43, "66 counters (JR-T-059's 6 then JR-T-061's 9, JR-T-061f's 1 and JR-T-065a's 12 at the end: the slots of 1.6.8 unchanged)");
         }
 
         /// <summary>
@@ -159,23 +159,23 @@ namespace JunctionRules.Tests
                 "build and judge scheduled in parallel over the collected keys / walkers");
             int iChain = sys.IndexOf("JobHandle h = new PrepareJob", StringComparison.Ordinal);
             int iTree = sys.IndexOf("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);", StringComparison.Ordinal);
-            int iClear = sys.IndexOf("h = job.Schedule(h);", StringComparison.Ordinal);
+            int iClear = sys.IndexOf("h = job.Schedule(JobHandle.CombineDependencies(h, pave));", StringComparison.Ordinal);
             int iSweep = sys.IndexOf("if (sweep) h = new SweepJob", StringComparison.Ordinal);
             Check(iChain > 0 && iClear > iChain && iTree > iClear && iSweep > iTree && sys.Contains("JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps)"),
                 "one chain: the moving tree reader handle = the end of every phase that reads it; the sweep after it");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_B.m_CarLaneData.HasComponent(key), ref routeBuilds);") && sys.Contains("for (int slot = 0; slot < m_HasPlan.Length; slot++)")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("for (int slot = 0; slot < m_HasPlan.Length; slot++)")
                 && sys.Contains("for (int k = 0; k < accs.Length; k++)"),
                 "the route build cap is applied in KEYS on each key's first encounter, walker x key order (1.6.8's serial semantics)");
             Check(!sys.Contains("GetCorridor(") && !sys.Contains("m_Corridors") && !sys.Contains("cor.Frame == m_Frame"),
                 "no per-frame corridor map: each key is built once per update into the build list");
-            Check(sys.Contains("public Judgement Judge(in WalkerPlan w, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built, bool track, NativeArray<WhyRec> why)")
+            Check(sys.Contains("public Judgement Judge(ref WalkerPlan w, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built, in NativeArray<CorridorBody> bodies, bool track, NativeArray<WhyRec> why)")
                 && sys.Contains("if (m_HasPlan[i] != 0) cj = m_Judged[i];"),
                 "the judgement is made in JUDGE and applied in walker order in ClearJob");
             Check(sys.Contains("System.Threading.Interlocked.Add(ref p[slot], v);") && !sys.Contains("m_Counts[slot] = m_Counts[slot] + v"), "counters added atomically (threads)");
             // static cache + invalidation
-            Check(sys.Contains("public Corridor BuildCorridor(Entity access, in MouthStatic s, bool track,") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
-                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("cor = m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink);"), "the mouth corridor is built from the cached static part (only cars read per update)");
-            int iBc = sys.IndexOf("public Corridor BuildCorridor(Entity access, in MouthStatic s", StringComparison.Ordinal);
+            Check(sys.Contains("public void BuildCorridor(Entity access, in MouthStatic s, bool track,") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
+                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);"), "the mouth corridor is built from the cached static part (only cars read per update)");
+            int iBc = sys.IndexOf("public void BuildCorridor(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iFc = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iEnd = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);
             string dyn = iBc > 0 && iEnd > iBc ? sys.Substring(iBc, iEnd - iBc) : "";

@@ -89,6 +89,18 @@ namespace JunctionRules.Systems
         private NativeList<byte> m_Kinds;
         private NativeParallelHashMap<Entity, int> m_KeyIndex;
         private NativeList<Corridor> m_Built;
+        /// <summary>JR-T-065a (step 2): per key, the corridor payload (points, the car's lanes), written only when sampled.</summary>
+        private NativeList<CorridorBody> m_Bodies;
+        /// <summary>JR-T-065a (step 1): the reach prefilter's per-update inputs: every car's blocker (a walker some car is stopped
+        /// for keeps its stop-span keys) and the largest car prefab half width (the corridor's widest point), with their queries.</summary>
+        private NativeParallelHashSet<Entity> m_Blocked;
+        private NativeReference<float> m_MaxHalf;
+        /// <summary>JR-T-065a (step 6): per walker slot, B2's pavement spans (PAVE); per pavement lane met with a cache miss, the claim and the new entry (written to m_PaveAccs after).</summary>
+        private NativeList<PaveRes> m_PaveRes;
+        private NativeParallelHashMap<Entity, byte> m_PaveClaim;
+        private NativeParallelHashMap<Entity, PaveAccs> m_PaveNew;
+        private EntityQuery m_CarBlockerQuery;
+        private EntityQuery m_CarPrefabQuery;
         /// <summary>JR-T-062: per key, a mouth static read this update (the cache missed) and its flag: written to m_Static after BUILD.</summary>
         private NativeList<MouthStatic> m_Fresh;
         private NativeList<byte> m_FreshFlag;
@@ -277,6 +289,22 @@ namespace JunctionRules.Systems
             m_Kinds = new NativeList<byte>(256, Allocator.Persistent);
             m_KeyIndex = new NativeParallelHashMap<Entity, int>(256, Allocator.Persistent);
             m_Built = new NativeList<Corridor>(256, Allocator.Persistent);
+            m_Bodies = new NativeList<CorridorBody>(256, Allocator.Persistent);
+            m_Blocked = new NativeParallelHashSet<Entity>(1024, Allocator.Persistent);
+            m_PaveRes = new NativeList<PaveRes>(256, Allocator.Persistent);
+            m_PaveClaim = new NativeParallelHashMap<Entity, byte>(256, Allocator.Persistent);
+            m_PaveNew = new NativeParallelHashMap<Entity, PaveAccs>(256, Allocator.Persistent);
+            m_MaxHalf = new NativeReference<float>(0f, Allocator.Persistent);
+            m_CarBlockerQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Car>(), ComponentType.ReadOnly<Blocker>() },
+                Options = EntityQueryOptions.IncludeDisabledEntities,
+            });
+            m_CarPrefabQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectGeometryData>() },
+                Options = EntityQueryOptions.IncludePrefab | EntityQueryOptions.IncludeDisabledEntities,
+            });
             m_Fresh = new NativeList<MouthStatic>(256, Allocator.Persistent);
             m_FreshFlag = new NativeList<byte>(256, Allocator.Persistent);
             m_Pre = new NativeList<WalkerPre>(256, Allocator.Persistent);
@@ -313,6 +341,12 @@ namespace JunctionRules.Systems
             if (m_Kinds.IsCreated) m_Kinds.Dispose();
             if (m_KeyIndex.IsCreated) m_KeyIndex.Dispose();
             if (m_Built.IsCreated) m_Built.Dispose();
+            if (m_Bodies.IsCreated) m_Bodies.Dispose();
+            if (m_Blocked.IsCreated) m_Blocked.Dispose();
+            if (m_PaveRes.IsCreated) m_PaveRes.Dispose();
+            if (m_PaveClaim.IsCreated) m_PaveClaim.Dispose();
+            if (m_PaveNew.IsCreated) m_PaveNew.Dispose();
+            if (m_MaxHalf.IsCreated) m_MaxHalf.Dispose();
             if (m_Fresh.IsCreated) m_Fresh.Dispose();
             if (m_FreshFlag.IsCreated) m_FreshFlag.Dispose();
             if (m_Pre.IsCreated) m_Pre.Dispose();
@@ -425,10 +459,13 @@ namespace JunctionRules.Systems
             // only walkers with work; every per-walker read, per-lane read and corridor build runs on the worker threads.
             // The walker slots: the slice's walkers in the query's chunk order (the order 1.6.9's serial jobs walked them).
             int walkers = m_HumanQuery.CalculateEntityCount();
+            int cars = m_CarBlockerQuery.CalculateEntityCount();   // JR-T-065a: room for every car's blocker
             NativeArray<int> baseIndex = m_HumanQuery.CalculateBaseEntityIndexArrayAsync(Allocator.TempJob, Dependency, out JobHandle baseDeps);
             JobHandle h = new PrepareJob
             {
-                m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
+                m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
+                m_Blocked = m_Blocked, m_MaxHalf = m_MaxHalf, m_CarCount = cars,
+                m_PaveRes = m_PaveRes, m_PaveClaim = m_PaveClaim, m_PaveNew = m_PaveNew,
                 m_Pre = m_Pre, m_Navs = m_Navs, m_Blockers = m_Blockers, m_Plans = m_Plans, m_HasPlan = m_HasPlan, m_Judged = m_Judged,
                 m_LaneClaim = m_LaneClaim, m_LaneRes = m_LaneRes, m_NearClaim = m_NearClaim, m_NearRes = m_NearRes,
                 m_Static = m_Static, m_LaneAccs = m_LaneAccs, m_PaveAccs = m_PaveAccs,
@@ -452,6 +489,18 @@ namespace JunctionRules.Systems
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_Frame = frame,
             }.ScheduleParallel(m_HumanQuery, h);
             baseIndex.Dispose(h);
+            // JR-T-065a (step 1): the prefilter's inputs, beside PRE / LANES (they read only cars and car prefabs; ASSEMBLE waits)
+            JobHandle prepared = h;
+            JobHandle reach = new MaxHalfJob { m_GeometryType = GetComponentTypeHandle<ObjectGeometryData>(true), m_MaxHalf = m_MaxHalf }.Schedule(m_CarPrefabQuery, prepared);
+            reach = new BlockedJob { m_BlockerType = GetComponentTypeHandle<Blocker>(true), m_Blocked = m_Blocked.AsParallelWriter() }.ScheduleParallel(m_CarBlockerQuery, reach);
+            // JR-T-065a (step 6): B2's pavement spans for APPLY, read on the worker threads beside the corridor phases (off the
+            // serial path); the new cache entries written after (nothing later this update reads the cache)
+            JobHandle pave = new PaveJob
+            {
+                m_B = body, m_Pre = m_Pre.AsDeferredJobArray(), m_PaveRes = m_PaveRes.AsDeferredJobArray(), m_PaveAccs = m_PaveAccs,
+                m_PaveClaim = m_PaveClaim.AsParallelWriter(), m_PaveNew = m_PaveNew.AsParallelWriter(), m_UseStatic = useStatic,
+            }.Schedule(m_Pre, kBatch, h);
+            JobHandle paveCache = new PaveCacheJob { m_PaveNew = m_PaveNew, m_PaveAccs = m_PaveAccs }.Schedule(pave);
             // 2. LANES (worker threads): each walking lane met once: its access lanes (lane cache) and, for a current lane, its
             //    proximity result (m_Near: pre-gate, 16-frame search); the caches are only read here (written in CACHES)
             h = new LaneJob
@@ -470,7 +519,8 @@ namespace JunctionRules.Systems
                 m_Pre = m_Pre.AsDeferredJobArray(), m_LaneRes = m_LaneRes, m_NearRes = m_NearRes,
                 m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(),
                 m_UseStatic = useStatic,
-            }.Schedule(m_Pre, kBatch, h);
+                m_Blocked = m_Blocked, m_MaxHalf = m_MaxHalf, m_WhyWalker = whyWalker,
+            }.Schedule(m_Pre, kBatch, JobHandle.CombineDependencies(h, reach));
             // the lane results into the caches (serial, once per lane met; off the critical path: nothing later this update reads them)
             JobHandle caches = new CacheJob { m_LaneRes = m_LaneRes, m_NearRes = m_NearRes, m_LaneAccs = m_LaneAccs, m_Near = m_Near }.Schedule(h);
             // 4. KEYS (serial, walker slot order = 1.6.8's): every key once, classified on its first encounter (the route cap)
@@ -478,7 +528,7 @@ namespace JunctionRules.Systems
             {
                 m_B = body,
                 m_Plans = m_Plans, m_HasPlan = m_HasPlan,
-                m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
+                m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars, m_Frame = frame,
             }.Schedule(h);
             // 5. BUILD every key once, on the worker threads (a corridor reads the net and the cars, never a walker this system writes)
@@ -487,7 +537,7 @@ namespace JunctionRules.Systems
                 m_B = body,
                 m_Keys = m_Keys.AsDeferredJobArray(), m_Kinds = m_Kinds.AsDeferredJobArray(), m_Static = m_Static,
                 m_Fresh = m_Fresh.AsDeferredJobArray(), m_FreshFlag = m_FreshFlag.AsDeferredJobArray(),
-                m_Built = m_Built.AsDeferredJobArray(), m_Frame = frame, m_UseStatic = useStatic,
+                m_Built = m_Built.AsDeferredJobArray(), m_Bodies = m_Bodies.AsDeferredJobArray(), m_Frame = frame, m_UseStatic = useStatic,
                 m_Track = whyWalker != Entity.Null, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars.AsParallelWriter(),
             }.Schedule(m_Keys, kBuildBatch, h);
             // the mouth statics read this update into the cache (serial, per miss; off the critical path)
@@ -497,6 +547,7 @@ namespace JunctionRules.Systems
             {
                 m_B = body,
                 m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(), m_KeyIndex = m_KeyIndex, m_Built = m_Built.AsDeferredJobArray(),
+                m_Bodies = m_Bodies.AsDeferredJobArray(),
                 m_Judged = m_Judged.AsDeferredJobArray(),
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec,
             }.Schedule(m_Plans, kBatch, h);
@@ -513,7 +564,7 @@ namespace JunctionRules.Systems
                 m_Pre = m_Pre, m_Navs = m_Navs, m_Blockers = m_Blockers,
                 m_States = m_States,
                 m_CorrStates = m_CorrStates,
-                m_PaveAccs = m_PaveAccs,
+                m_PaveRes = m_PaveRes,
                 m_HasPlan = m_HasPlan,
                 m_Judged = m_Judged,
                 m_Frame = frame,
@@ -522,9 +573,10 @@ namespace JunctionRules.Systems
                 m_WhyWalker = whyWalker,
                 m_WhyRec = m_WhyRec,
             };
-            h = job.Schedule(h);
+            h = job.Schedule(JobHandle.CombineDependencies(h, pave));
             m_ObjectSearchSystem.AddMovingSearchTreeReader(h);
             h = JobHandle.CombineDependencies(h, caches, statics);
+            h = JobHandle.CombineDependencies(h, paveCache);
             if (sweep) h = new SweepJob { m_States = m_States, m_CorrStates = m_CorrStates, m_Near = m_Near, m_Frame = frame }.Schedule(h);
             Dependency = h;
             m_Last = h;
@@ -660,6 +712,21 @@ namespace JunctionRules.Systems
         }
 
         /// <summary>
+        /// JR-T-065a (step 2): a corridor's PAYLOAD, the car's path points and its own lanes (about 1.15 KB): written only when the
+        /// corridor is sampled (a closed mouth corridor; a route corridor once its car is read), read only for a closed corridor.
+        /// Kept apart from the small <see cref="Corridor"/> header so an open corridor is never copied or zeroed in full.
+        /// </summary>
+        private struct CorridorBody
+        {
+            public CorridorPts Pts;
+            /// <summary>JR-T-053c (re-review R1): the car's own lanes (current + navigation, at most 15): its pedestrian test stops it for walkers in their overlap ranges.</summary>
+            public FixedList128Bytes<Entity> Lanes;
+
+            /// <summary>Empty points and lanes (lengths only: what default did for every read).</summary>
+            public void Clear() { Pts.P.Clear(); Pts.Ys.Clear(); Lanes.Clear(); }
+        }
+
+        /// <summary>
         /// JR-T-053: one access lane's corridor this frame: closed by Car or open. JR-T-053b: ForWalkers = the car stands for
         /// walkers (its blocker is a walker: review F3 caps waiters otherwise; F7 replaces the unread Waiting field);
         /// CarBlocker = the car's own blocker (a walker it is stopped for is never held: review F1).
@@ -682,9 +749,7 @@ namespace JunctionRules.Systems
             public uint Key;
             /// <summary>JR-T-058b (review F1): the building the corridor belongs to (Core AccessCorridor.BuildingFamily; 0 = the mouth key: no building read): holds at its keys are one episode.</summary>
             public uint Family;
-            public CorridorPts Pts;
-            /// <summary>JR-T-053c (re-review R1): the car's own lanes (current + navigation, at most 15): its pedestrian test stops it for walkers in their overlap ranges.</summary>
-            public FixedList128Bytes<Entity> Lanes;
+            // JR-T-065a (step 2): the points and the car's lanes are the CorridorBody payload (same key index), filled only when sampled
             /// <summary>JR-T-061: 1 = closed by a car found on a pavement route lane (Core PavementRoute; not the access lane itself): the "pavement route" counters.</summary>
             public byte Pave;
             /// <summary>JR-T-061 (readout): the closing car's lane, along-route gap to the crossing, speed, lead and height; the access lane's building.</summary>
@@ -799,6 +864,8 @@ namespace JunctionRules.Systems
             public Curve Curve;
             public int First, NextLanes;
             public FixedList512Bytes<Entity> Accs;
+            /// <summary>JR-T-065a (step 6): bit k = Accs[k] is an access lane (a mouth key; the CarLane read moved from KEYS to ASSEMBLE).</summary>
+            public ulong Mouth;
         }
 
         /// <summary>
@@ -918,8 +985,48 @@ namespace JunctionRules.Systems
                     }
                 }
                 // JR-T-061: the pavement route lanes (static: the lane graph backwards from the access lane's start)
-                if (m_LaneData.TryGetComponent(access, out Lane al2)) RouteLanesOf(access, in al2, lo * ac.m_Length, ref s);
+                bool hasLane = m_LaneData.TryGetComponent(access, out Lane al2);
+                if (hasLane) RouteLanesOf(access, in al2, lo * ac.m_Length, ref s);
+                if (s.Route.Length == 0) CountFallback(access, hasLane, in al2, in s);   // JR-T-065a step 0: which lanes fall back
                 return s;
+            }
+
+            /// <summary>
+            /// JR-T-065a step 0: an access lane whose route walk found no lane (once per static read: distinct lanes), classified by
+            /// what is at its start node (Core CorridorReach.FallbackKind) and whether it has a road lane to turn in from.
+            /// </summary>
+            private void CountFallback(Entity access, bool hasLane, in Lane al, in MouthStatic s)
+            {
+                Add(AccessClearCounts.FallbackLanes, 1);
+                if (s.Road != Entity.Null) Add(AccessClearCounts.FallbackWayIn, 1);
+                Entity accessOwner = m_OwnerData.TryGetComponent(access, out Owner ao) ? ao.m_Owner : Entity.Null;
+                Entity o = hasLane ? NodeOwner(al.m_StartNode, accessOwner) : Entity.Null;
+                bool accessEnds = false, nonCarEnds = false;
+                if (o != Entity.Null)
+                {
+                    ScanEnds(o, al.m_StartNode, access, ref accessEnds, ref nonCarEnds);
+                    if (m_EdgeData.TryGetComponent(o, out Game.Net.Edge e))
+                    {
+                        ScanEnds(e.m_Start, al.m_StartNode, access, ref accessEnds, ref nonCarEnds);
+                        ScanEnds(e.m_End, al.m_StartNode, access, ref accessEnds, ref nonCarEnds);
+                    }
+                }
+                CorridorReach.FallbackKind k = CorridorReach.Classify(o != Entity.Null, accessEnds, nonCarEnds, o != Entity.Null && m_EdgeData.HasComponent(o), o != Entity.Null && m_ConnectedEdges.HasBuffer(o));
+                Add(CorridorReach.Slot(k), 1);
+            }
+
+            /// <summary>JR-T-065a step 0: the lanes of an owner ending (or branching off) at p, by kind: an access lane, a non-car lane.</summary>
+            private void ScanEnds(Entity owner, PathNode p, Entity from, ref bool accessEnds, ref bool nonCarEnds)
+            {
+                if (owner == Entity.Null || !m_SubLanes.TryGetBuffer(owner, out DynamicBuffer<Game.Net.SubLane> subs)) return;
+                for (int k = 0; k < subs.Length; k++)
+                {
+                    Entity l = subs[k].m_SubLane;
+                    if (l == from || !m_LaneData.TryGetComponent(l, out Lane ln)) continue;
+                    if (!ln.m_EndNode.Equals(p) && !ln.m_MiddleNode.EqualsIgnoreCurvePos(p)) continue;
+                    if (m_CarLaneData.TryGetComponent(l, out Game.Net.CarLane cl)) { if (AccessCrossing.IsAccessLane((uint)cl.m_Flags)) accessEnds = true; }
+                    else nonCarEnds = true;
+                }
             }
 
             /// <summary>
@@ -1094,25 +1201,26 @@ namespace JunctionRules.Systems
             /// <see cref="AccessCorridor.Reach"/> of the crossing, widened by the car's half width + margin + off-tracking.
             /// JR-T-059: only the DYNAMIC part is read here (the cars); the static part comes from <paramref name="s"/>.
             /// </summary>
-            public Corridor BuildCorridor(Entity access, in MouthStatic s, bool track, ref WhySink why)
+            public void BuildCorridor(Entity access, in MouthStatic s, bool track, ref WhySink why, ref Corridor cor, ref CorridorBody body)
             {
-                var cor = default(Corridor);
+                cor = default;   // JR-T-065a: the header only (the payload is written once the corridor is closed)
                 cor.Building = s.Building;
                 cor.NearGap = float.PositiveInfinity;
                 cor.Walk = s.Walk;
                 cor.RouteLanes = (byte)s.Route.Length;
                 cor.NextLanes = (byte)s.Next.Length;
-                if (s.Valid == 0) return cor;
+                if (s.Valid == 0) return;
                 Curve ac = s.Curve;
                 bool any = FindCorridorCar(access, in s, out CarFound found, track, ref why);
                 cor.WhySeen = why.Seen;
                 cor.WhyRows = why.Rows;
                 cor.NearCar = found.Near;
                 cor.NearGap = found.NearGap;
-                if (!any) return cor;
+                if (!any) return;
                 Entity car = found.Car;
                 cor.Car = car;
                 cor.Closed = 1;
+                body.Clear();   // JR-T-065a: the payload of a closed corridor (empty points and lanes, as default)
                 // JR-T-061: the closing car (readout) and whether the pavement route found it (counters)
                 cor.Pave = found.Pave;
                 cor.CarLane = found.Lane;
@@ -1145,14 +1253,14 @@ namespace JunctionRules.Systems
                 Entity accM = Entity.Null, bldM = Entity.Null;
                 bool curSampled = hasCl && AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM));
                 if (m_TransformData.TryGetComponent(car, out Game.Objects.Transform ct) && curSampled)
-                    AddPoint(ref cor.Pts, ct.m_Position + math.forward(ct.m_Rotation) * back, at);
+                    AddPoint(ref body.Pts, ct.m_Position + math.forward(ct.m_Rotation) * back, at);
                 bool passed = false;
                 float tail = 0f;
                 if (hasCl)
                 {
-                    if (curSampled) SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, ref cor.Pts, at, passed, ref tail);
+                    if (curSampled) SampleLane(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, ref body.Pts, at, passed, ref tail);
                     passed = cl.m_Lane == access;
-                    if (curSampled) AddCarLane(ref cor.Lanes, cl.m_Lane);   // JR-T-058: on a pedestrian street the stop span only on route lanes
+                    if (curSampled) AddCarLane(ref body.Lanes, cl.m_Lane);   // JR-T-058: on a pedestrian street the stop span only on route lanes
                 }
                 if (m_NavigationLanes.TryGetBuffer(car, out DynamicBuffer<CarNavigationLane> nav))
                 {
@@ -1162,31 +1270,31 @@ namespace JunctionRules.Systems
                         bool prk = true;   // JR-T-059: as pr0
                         if (AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM)))
                         {
-                            SampleLane(nav[k].m_Lane, nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y, ref cor.Pts, at, passed, ref tail);
-                            AddCarLane(ref cor.Lanes, nav[k].m_Lane);
+                            SampleLane(nav[k].m_Lane, nav[k].m_CurvePosition.x, nav[k].m_CurvePosition.y, ref body.Pts, at, passed, ref tail);
+                            AddCarLane(ref body.Lanes, nav[k].m_Lane);
                         }
                         if (nav[k].m_Lane == access) passed = true;
                     }
                 }
                 // JR-T-061: a pavement-route car far back (the access lane beyond its navigation lanes): the crossing itself is sampled
-                if (!passed && cor.Pts.Count >= 2)
+                if (!passed && body.Pts.Count >= 2)
                 {
                     float tailP = 0f;
-                    SampleLane(access, 0f, 1f, ref cor.Pts, at, false, ref tailP);
+                    SampleLane(access, 0f, 1f, ref body.Pts, at, false, ref tailP);
                 }
-                AddCarLane(ref cor.Lanes, access);
+                AddCarLane(ref body.Lanes, access);
                 // JR-T-058n (merge review F1): no building lane among the lanes read: the access lane's own building (its building end)
                 if (bldM == Entity.Null) bldM = s.Building;
                 if (bldM != Entity.Null) cor.Family = AccessCorridor.BuildingFamily(bldM.Index, bldM.Version);
                 // fallback: the path was not read (no lanes): the access lane itself
-                if (cor.Pts.Count < 2)
+                if (body.Pts.Count < 2)
                 {
-                    cor.Pts = default;
+                    body.Pts.P.Clear();
+                    body.Pts.Ys.Clear();
                     float tailA = 0f;
-                    SampleLane(access, 0f, 1f, ref cor.Pts, at, false, ref tailA);
+                    SampleLane(access, 0f, 1f, ref body.Pts, at, false, ref tailA);
                 }
-                AccessCorridor.Finish(ref cor.Pts, carHalf);
-                return cor;
+                AccessCorridor.Finish(ref body.Pts, carHalf);
             }
 
             /// <summary>
@@ -1452,49 +1560,32 @@ namespace JunctionRules.Systems
                 return la;
             }
 
-            /// <summary>JR-T-059: the corridor of a key built this update (1.6.8 GetCorridor: every key of a walker is built before the judgement).</summary>
-            private static bool Get(Entity key, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built, out Corridor cor)
-            {
-                if (keyIndex.TryGetValue(key, out int x)) { cor = built[x]; return true; }
-                cor = default;
-                return false;
-            }
+            /// <summary>JR-T-065a (step 2): element x of a list built this update, by reference (no copy; JUDGE only reads it).</summary>
+            public static unsafe ref T At<T>(NativeArray<T> a, int x) where T : struct =>
+                ref UnsafeUtility.ArrayElementAsRef<T>(NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(a), x);
 
             /// <summary>
-            /// The second half of 1.6.8's JudgeCorridor (the walker's route against the closed corridors on their way; inside a closed
-            /// corridor wins, never held; else the nearest edge ahead is where they are held). JR-T-059: the first half (the walker's
-            /// keys) ran in COLLECT; this reads only the walker's own lane / path / position and the corridors built this update, so
-            /// walkers are judged in parallel.
+            /// JR-T-065a (step 1 seam, step 3 reuse): the walker's route samples as Judge reads them: where they stand, then their
+            /// current lane every <see cref="AccessCorridor.RouteStep"/> m up to <see cref="AccessCorridor.LookAhead"/>, then the
+            /// path lanes ahead (1.8.0 Judge's code, moved here unchanged); tp = their curve position, endRun = route metres to
+            /// the current lane's end.
             /// </summary>
-            public Judgement Judge(in WalkerPlan w, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built, bool track, NativeArray<WhyRec> why)
+            public void RouteOf(ref WalkerPlan w, out RoutePts r, out float tp, out float endRun)
             {
-                var j = default(Judgement);
                 Entity person = w.Person;
                 HumanCurrentLane lane = w.Lane;
                 Game.Objects.Transform t = w.Transform;
                 Curve c = w.Curve;
                 bool ended = (lane.m_Flags & CreatureLaneFlags.EndReached) != 0;
-                FixedList512Bytes<Entity> accs = w.Accs;
                 int nextLanes = w.NextLanes, first = w.First;
                 DynamicBuffer<PathElement> path = default;
                 if (nextLanes > 0) path = m_PathElements[person];
-                // JR-T-053b (review F4): the corridors first; the walker's route is sampled only when one of them is closed
-                bool anyClosed = false;
-                for (int k = 0; k < accs.Length; k++)
-                    if (Get(accs[k], keyIndex, built, out Corridor ck) && ck.Closed != 0) anyClosed = true;
-                if (!anyClosed)
-                {
-                    // JR-T-061 readout (the tracked walker only): every corridor open
-                    if (track) for (int k = 0; k < accs.Length; k++) if (Get(accs[k], keyIndex, built, out Corridor co)) WhyAdd(why, accs[k], in co, PavementRoute.Reason.None);
-                    return j;
-                }
-
                 float len = c.m_Length;
-                MathUtils.Distance(c.m_Bezier.xz, t.m_Position.xz, out float tp);
+                MathUtils.Distance(c.m_Bezier.xz, t.m_Position.xz, out tp);
                 float y = lane.m_CurvePosition.y;
                 // the walker's offset from the lane centre (kept along the current lane: parallel lanes beside a drive matter)
                 float2 off = t.m_Position.xz - MathUtils.Position(c.m_Bezier, tp).xz;
-                var r = default(RoutePts);
+                r = default;
                 r.Add(new float4(t.m_Position.xz, 0f, tp), t.m_Position.y);   // JR-T-061: heights (the floor filter)
                 float remain = ended ? 0f : math.abs(y - tp) * len;
                 float dir = y >= tp ? 1f : -1f;
@@ -1506,7 +1597,7 @@ namespace JunctionRules.Systems
                     float3 cp = MathUtils.Position(c.m_Bezier, d);
                     r.Add(new float4(cp.xz + off, 0f, d), cp.y);
                 }
-                float endRun = remain;   // route metres to the current lane's end
+                endRun = remain;   // route metres to the current lane's end
                 float total = run;
                 if (remain < AccessCorridor.LookAhead && nextLanes > 0)
                 {
@@ -1532,30 +1623,67 @@ namespace JunctionRules.Systems
                         }
                     }
                 }
+            }
+
+            /// <summary>
+            /// The second half of 1.6.8's JudgeCorridor (the walker's route against the closed corridors on their way; inside a closed
+            /// corridor wins, never held; else the nearest edge ahead is where they are held). JR-T-059: the first half (the walker's
+            /// keys) ran in COLLECT; this reads only the walker's own lane / path / position and the corridors built this update, so
+            /// walkers are judged in parallel.
+            /// </summary>
+            public Judgement Judge(ref WalkerPlan w, in NativeParallelHashMap<Entity, int> keyIndex, in NativeArray<Corridor> built, in NativeArray<CorridorBody> bodies, bool track, NativeArray<WhyRec> why)
+            {
+                var j = default(Judgement);
+                Entity person = w.Person;
+                HumanCurrentLane lane = w.Lane;
+                int nk = w.Accs.Length;
+                // JR-T-065a (step 2): each key's index looked up once; the corridors read by reference (1.8.0 copied each twice)
+                var idx = default(FixedList512Bytes<int>);
+                // JR-T-053b (review F4): the corridors first; the walker's route is sampled only when one of them is closed
+                bool anyClosed = false;
+                for (int k = 0; k < nk; k++)
+                {
+                    int x = keyIndex.TryGetValue(w.Accs[k], out int xi) ? xi : -1;
+                    idx.Add(x);
+                    if (x >= 0 && At(built, x).Closed != 0) anyClosed = true;
+                }
+                if (!anyClosed)
+                {
+                    // JR-T-061 readout (the tracked walker only): every corridor open
+                    if (track) for (int k = 0; k < nk; k++) if (idx[k] >= 0) WhyAdd(why, w.Accs[k], in At(built, idx[k]), PavementRoute.Reason.None);
+                    return j;
+                }
+
+                float len = w.Curve.m_Length;
+                float y = lane.m_CurvePosition.y;
+                RouteOf(ref w, out RoutePts r, out float tp, out float endRun);
                 // every closed corridor on the way (review F5: inside one corridor's margin, another's edge still holds them); the
                 // car's path (core, or the car's own blocker) wins and ends the search: they clear it, never held
                 AccessCorridor.Verdict best = AccessCorridor.Verdict.None;
                 float bestD = float.MaxValue;
-                for (int k = 0; k < accs.Length; k++)
+                for (int k = 0; k < nk; k++)
                 {
-                    Entity access = accs[k];
-                    if (!Get(access, keyIndex, built, out Corridor cor)) continue;
+                    Entity access = w.Accs[k];
+                    int x = idx[k];
+                    if (x < 0) continue;
+                    ref Corridor cor = ref At(built, x);
                     if (cor.Closed == 0)
                     {
                         if (track) WhyAdd(why, access, in cor, PavementRoute.Reason.None);
                         continue;
                     }
-                    bool enters = AccessCorridor.Entry(ref cor.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _);
+                    ref CorridorBody body = ref At(bodies, x);
+                    bool enters = AccessCorridor.Entry(ref body.Pts, ref r, out bool insideNow, out bool inCore, out float coreD, out int e, out float f, out float entryD, out _);
                     // JR-T-053c (re-review R1): the span the car's own pedestrian test stops it for on this lane: a walker in it is never
                     // held (the car waits for them), and nobody steps into it (held at its edge when that comes first)
-                    float wayD = CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref cor, out bool inWayNow, out float wayLimit);
+                    float wayD = CarStopSpan(lane.m_Lane, lane.m_CurvePosition.x, y, len, ref body, out bool inWayNow, out float wayLimit);
                     if (!enters && !(wayD < float.PositiveInfinity))
                     {
-                        if (track) WhyAdd(why, access, in cor, HeightOnly(ref cor, in r) ? PavementRoute.Reason.Height : PavementRoute.Reason.NotOnWay);
+                        if (track) WhyAdd(why, access, in cor, HeightOnly(ref body, in r) ? PavementRoute.Reason.Height : PavementRoute.Reason.NotOnWay);
                         continue;
                     }
                     // JR-T-058: a route corridor is closed per walker: their crossing point measured along the car's route
-                    if (cor.Route != 0 && !RouteClosed(ref cor, ref r, enters, insideNow, e, f, entryD, wayD))
+                    if (cor.Route != 0 && !RouteClosed(ref cor, ref body, ref r, enters, insideNow, e, f, entryD, wayD))
                     {
                         if (track) WhyAdd(why, access, in cor, PavementRoute.Reason.RouteNotClosing);
                         continue;
@@ -1856,14 +1984,15 @@ namespace JunctionRules.Systems
             /// CalculateParkingSpaceTarget, off the lane curve). A road lane after the route (the car left) ends it. Closed = it has
             /// points; closing is judged per walker (RouteClosed).
             /// </summary>
-            public Corridor BuildRoute(Entity car)
+            public void BuildRoute(Entity car, ref Corridor cor, ref CorridorBody body)
             {
-                var cor = default(Corridor);
+                cor = default;   // JR-T-065a: the header only (the payload is written once the car is read)
                 cor.Route = 1;
                 cor.Zone = (byte)AccessCorridor.Zone.Lot;
                 if (!Candidate(car, out CarData data, out float front, out float back) || !m_CarLaneObjData.TryGetComponent(car, out CarCurrentLane cl)
-                    || !m_TransformData.TryGetComponent(car, out Game.Objects.Transform ct)) return cor;
+                    || !m_TransformData.TryGetComponent(car, out Game.Objects.Transform ct)) return;
                 cor.Car = car;
+                body.Clear();   // JR-T-065a: the payload starts empty (as default) before the route is sampled
                 if (m_BlockerData.TryGetComponent(car, out Blocker cb)) cor.CarBlocker = cb.m_Blocker;
                 cor.ForWalkers = (byte)(WalkerBound(car) ? 1 : 0);
                 cor.Length = front - back;
@@ -1883,14 +2012,14 @@ namespace JunctionRules.Systems
                 // the car's stop span is read only on its ROUTE lanes (a pedestrian street's length stays walker space)
                 if (IsRouteLane(cl.m_Lane, ref ped, ref accessLane, ref building))
                 {
-                    AddCarLane(ref cor.Lanes, cl.m_Lane);
+                    AddCarLane(ref body.Lanes, cl.m_Lane);
                     // on the route: from the car's rear (its body is car space too)
                     started = true;
                     lead = AccessCorridor.RearLead(back, front);
-                    AddRoutePoint(ref cor.Pts, ct.m_Position + fwd * back, ref sampled);
-                    SampleRoute(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, ref cor.Pts, lead, ref sampled);
+                    AddRoutePoint(ref body.Pts, ct.m_Position + fwd * back, ref sampled);
+                    SampleRoute(cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, ref body.Pts, lead, ref sampled);
                     // the car is in its final manoeuvre (no lanes ahead, its lane is the spot): the bay pose
-                    if (n == 0 && AccessCorridor.RouteEnd((uint)cl.m_LaneFlags)) { BayPose(cl.m_Lane, cl.m_CurvePosition.z, g, ref cor.Pts, ref sampled); ended = true; }
+                    if (n == 0 && AccessCorridor.RouteEnd((uint)cl.m_LaneFlags)) { BayPose(cl.m_Lane, cl.m_CurvePosition.z, g, ref body.Pts, ref sampled); ended = true; }
                 }
                 else if (m_CurveData.TryGetComponent(cl.m_Lane, out Curve cc))
                     lead = math.abs(cl.m_CurvePosition.z - cl.m_CurvePosition.x) * cc.m_Length - front;
@@ -1908,15 +2037,15 @@ namespace JunctionRules.Systems
                         continue;
                     }
                     started = true;
-                    AddCarLane(ref cor.Lanes, nl.m_Lane);
-                    if (!SampleRoute(nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, ref cor.Pts, lead, ref sampled)) break;
+                    AddCarLane(ref body.Lanes, nl.m_Lane);
+                    if (!SampleRoute(nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, ref body.Pts, lead, ref sampled)) break;
                     if (AccessCorridor.RouteEnd((uint)nl.m_Flags))
                     {
-                        if ((nl.m_Flags & Game.Vehicles.CarLaneFlags.ParkingSpace) != 0) BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref cor.Pts, ref sampled);
+                        if ((nl.m_Flags & Game.Vehicles.CarLaneFlags.ParkingSpace) != 0) BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref body.Pts, ref sampled);
                         ended = true;
                     }
                 }
-                if (cor.Pts.Count >= AccessCorridor.MaxPoints) Add(AccessClearCounts.RouteCapHits, 1);
+                if (body.Pts.Count >= AccessCorridor.MaxPoints) Add(AccessClearCounts.RouteCapHits, 1);
                 cor.Lead = lead;
                 cor.Zone = (byte)AccessCorridor.ZoneOf(true, ped);
                 // JR-T-058b (review F1): keyed by the route's BUILDING (every car on it shares the key, also a car already past the
@@ -1932,12 +2061,11 @@ namespace JunctionRules.Systems
                     cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);
                     cor.Family = AccessCorridor.Key(accessLane.Index, accessLane.Version);
                 }
-                if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }
+                if (body.Pts.Count < 2 || cor.Key == 0) { body.Pts.P.Clear(); body.Pts.Ys.Clear(); return; }
                 cor.Closed = 1;
-                AccessCorridor.Finish(ref cor.Pts, carHalf);
+                AccessCorridor.Finish(ref body.Pts, carHalf);
                 Add(AccessClearCounts.RouteBuilt, 1);
-                Add(AccessClearCounts.RoutePoints, cor.Pts.Count);
-                return cor;
+                Add(AccessClearCounts.RoutePoints, body.Pts.Count);
             }
 
             /// <summary>JR-T-058: samples a route lane from curve delta a to b (<see cref="AccessCorridor.RouteSampleStep"/>); false = the route is full (past RouteAhead or MaxPoints).</summary>
@@ -1986,22 +2114,22 @@ namespace JunctionRules.Systems
             /// JR-T-058: a route corridor closes for THIS walker (Core AccessCorridor.RouteCloses): their crossing point (where they
             /// stand when inside, their entry point, else where they stand) measured along the car's route.
             /// </summary>
-            public static bool RouteClosed(ref Corridor cor, ref RoutePts r, bool enters, bool insideNow, int e, float f, float entryD, float wayD)
+            public static bool RouteClosed(ref Corridor cor, ref CorridorBody body, ref RoutePts r, bool enters, bool insideNow, int e, float f, float entryD, float wayD)
             {
                 float2 q = r.P[0].xy;
                 float qy = r.Y(0);
                 if (!insideNow && enters && e > 0) { q = math.lerp(r.P[e - 1].xy, r.P[e].xy, f); qy = PavementRoute.Lerp(r.Y(e - 1), r.Y(e), f); }
                 // JR-T-061: the car's route segments on another floor are not measured (Core PavementRoute.HeightBand)
-                float along = AccessCorridor.AlongRoute(ref cor.Pts, q.x, qy, q.y);
+                float along = AccessCorridor.AlongRoute(ref body.Pts, q.x, qy, q.y);
                 return AccessCorridor.RouteCloses(cor.Lead, along, cor.Speed, cor.Braking, AccessCorridor.ClearSeconds, cor.ForWalkers != 0, cor.Length, out _, out _);
             }
 
             /// <summary>JR-T-061 readout: the corridor would be entered if heights were ignored (its segments on the way are on another level).</summary>
-            private static bool HeightOnly(ref Corridor cor, in RoutePts r)
+            private static bool HeightOnly(ref CorridorBody body, in RoutePts r)
             {
                 RoutePts flat = r;
                 flat.Ys.Clear();   // unknown heights: never filtered
-                CorridorPts pts = cor.Pts;
+                CorridorPts pts = body.Pts;
                 pts.Ys.Clear();
                 return AccessCorridor.Entry(ref pts, ref flat, out _, out _, out _, out _, out _, out _, out _);
             }
@@ -2039,7 +2167,7 @@ namespace JunctionRules.Systems
             /// inWayNow = the walker stands in the span the car stops for; returns the route metres to that span's near edge when it
             /// lies ahead on this lane (+infinity otherwise) and wayLimit = where to hold them before it (curve delta).
             /// </summary>
-            public float CarStopSpan(Entity walkLane, float x, float y, float len, ref Corridor cor, out bool inWayNow, out float wayLimit)
+            public float CarStopSpan(Entity walkLane, float x, float y, float len, ref CorridorBody cor, out bool inWayNow, out float wayLimit)
             {
                 inWayNow = false;
                 wayLimit = x;
@@ -2062,6 +2190,39 @@ namespace JunctionRules.Systems
                     }
                 }
                 return best;
+            }
+
+            /// <summary>
+            /// JR-T-065a (step 1): <see cref="CarStopSpan"/> over EVERY overlap of the walker's current lane (a superset of any car's
+            /// lanes): no corridor's stop span can decide (Core CorridorReach.WayClear). Same inputs and arithmetic as CarStopSpan.
+            /// </summary>
+            public bool WayClearOf(Entity walkLane, float x, float y, float len, bool walkerIsBlocker)
+            {
+                if (!m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov)) return true;
+                float p = x * len, target = y * len;
+                float nearest = float.PositiveInfinity;
+                for (int k = 0; k < ov.Length; k++)
+                {
+                    Entity other = ov[k].m_Other;
+                    bool access = m_CarLaneData.TryGetComponent(other, out Game.Net.CarLane ocl) && AccessCrossing.IsAccessLane((uint)ocl.m_Flags);
+                    AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);
+                    float d = AccessCorridor.WayAhead(p, target, lo, hi, out bool inNow);
+                    if (inNow) return false;
+                    if (d < nearest) nearest = d;
+                }
+                return CorridorReach.WayClear(false, nearest, walkerIsBlocker);
+            }
+
+            /// <summary>JR-T-065a (step 1): every route sample lies farther than radius from the 2-D box of the curve's control points (which holds the corridor centre).</summary>
+            public static bool Beyond(in Curve ac, ref RoutePts r, float radius)
+            {
+                float2 a = ac.m_Bezier.a.xz, b = ac.m_Bezier.b.xz, c = ac.m_Bezier.c.xz, d = ac.m_Bezier.d.xz;
+                // a NaN / infinite control point: the centre may be NaN and AddPoint's reach test never drops a point then: no bound
+                if (!math.all(math.isfinite(a)) || !math.all(math.isfinite(b)) || !math.all(math.isfinite(c)) || !math.all(math.isfinite(d))) return false;
+                float2 mn = math.min(math.min(a, b), math.min(c, d)), mx = math.max(math.max(a, b), math.max(c, d));
+                for (int i = 0; i < r.P.Length; i++)
+                    if (!CorridorReach.Outside(mn.x, mn.y, mx.x, mx.y, r.P[i].x, r.P[i].y, radius)) return false;
+                return true;
             }
 
             /// <summary>Samples a car lane from curve delta a to b every <see cref="AccessCorridor.SampleStep"/> m (within reach of the crossing); after the access lane (passed) only <see cref="AccessCorridor.Tail"/> m.</summary>
@@ -2559,6 +2720,14 @@ namespace JunctionRules.Systems
             public byte Candidate;
         }
 
+        /// <summary>JR-T-065a (step 6): one candidate walker's pavement access spans, read in PAVE (parallel) for APPLY (B2 ReadAccesses / its cache).</summary>
+        private struct PaveRes
+        {
+            public Accesses Acc;
+            /// <summary>1 = APPLY reads the spans (a pavement lane with overlaps and a curve longer than 0.01 m); Any = it has an access span.</summary>
+            public byte Has, Any;
+        }
+
         /// <summary>JR-T-062: one walking lane's access lanes this update (the lane cache read once; Miss = read now, written to the cache in CACHES).</summary>
         private struct LaneRes
         {
@@ -2576,6 +2745,45 @@ namespace JunctionRules.Systems
             public byte Dirty;
         }
 
+        /// <summary>
+        /// JR-T-065a (step 1): the largest half width (geometry bounds width / 2) of any car prefab, the bound BuildCorridor's car
+        /// half width never exceeds (a closing car is always a Candidate: its prefab has CarData). Serial over the few prefab chunks;
+        /// a NaN stays NaN (Core CorridorReach.MaxHalf: no drop).
+        /// </summary>
+        [BurstCompile]
+        private struct MaxHalfJob : IJobChunk
+        {
+            [ReadOnly] public ComponentTypeHandle<ObjectGeometryData> m_GeometryType;
+            public NativeReference<float> m_MaxHalf;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<ObjectGeometryData> g = chunk.GetNativeArray(ref m_GeometryType);
+                float m = m_MaxHalf.Value;
+                for (int i = 0; i < g.Length; i++)
+                {
+                    float h = (g[i].m_Bounds.max.x - g[i].m_Bounds.min.x) * 0.5f;
+                    if (math.isnan(h) || math.isnan(m)) m = float.NaN;
+                    else if (h > m) m = h;
+                }
+                m_MaxHalf.Value = m;
+            }
+        }
+
+        /// <summary>JR-T-065a (step 1): every car's blocker (a corridor's CarBlocker is its car's Blocker.m_Blocker; a walker in this set keeps its stop-span keys).</summary>
+        [BurstCompile]
+        private struct BlockedJob : IJobChunk
+        {
+            [ReadOnly] public ComponentTypeHandle<Blocker> m_BlockerType;
+            public NativeParallelHashSet<Entity>.ParallelWriter m_Blocked;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<Blocker> b = chunk.GetNativeArray(ref m_BlockerType);
+                for (int i = 0; i < b.Length; i++) if (b[i].m_Blocker != Entity.Null) m_Blocked.Add(b[i].m_Blocker);
+            }
+        }
+
         /// <summary>JR-T-059/062 phase 0: empties and sizes the update's lists and maps; drops the static caches when <see cref="CorridorPlan.Invalidate"/> says so.</summary>
         [BurstCompile]
         private struct PrepareJob : IJob
@@ -2584,8 +2792,16 @@ namespace JunctionRules.Systems
             public NativeList<byte> m_Kinds;
             public NativeParallelHashMap<Entity, int> m_KeyIndex;
             public NativeList<Corridor> m_Built;
+            public NativeList<CorridorBody> m_Bodies;
             public NativeList<MouthStatic> m_Fresh;
             public NativeList<byte> m_FreshFlag;
+            /// <summary>JR-T-065a (step 1): the cars' blockers (filled by BlockedJob) and the largest car prefab half width (MaxHalfJob).</summary>
+            public NativeParallelHashSet<Entity> m_Blocked;
+            public NativeReference<float> m_MaxHalf;
+            public int m_CarCount;
+            public NativeList<PaveRes> m_PaveRes;
+            public NativeParallelHashMap<Entity, byte> m_PaveClaim;
+            public NativeParallelHashMap<Entity, PaveAccs> m_PaveNew;
             public NativeList<WalkerPre> m_Pre;
             public NativeList<HumanNavigation> m_Navs;
             public NativeList<Blocker> m_Blockers;
@@ -2612,8 +2828,12 @@ namespace JunctionRules.Systems
                 m_Kinds.Clear();
                 m_KeyIndex.Clear();
                 m_Built.Clear();
+                m_Bodies.Clear();
                 m_Fresh.Clear();
                 m_FreshFlag.Clear();
+                m_Blocked.Clear();
+                if (m_Blocked.Capacity < m_CarCount + 16) m_Blocked.Capacity = m_CarCount + 16;
+                m_MaxHalf.Value = 0f;
                 int n = m_Count;
                 m_Pre.ResizeUninitialized(n);
                 m_Navs.ResizeUninitialized(n);
@@ -2621,6 +2841,9 @@ namespace JunctionRules.Systems
                 m_Plans.ResizeUninitialized(n);
                 m_HasPlan.ResizeUninitialized(n);
                 m_Judged.ResizeUninitialized(n);
+                m_PaveRes.ResizeUninitialized(n);   // JR-T-065a: every slot written in PAVE
+                Reset(ref m_PaveClaim, n + 16);
+                Reset(ref m_PaveNew, n + 16);
                 // the parallel writers cannot grow: room for every lane a walker can meet (current + 2 ahead)
                 int lanes = n * AccessCorridor.MaxRouteLanes + 16;
                 Reset(ref m_LaneClaim, lanes);
@@ -2761,7 +2984,7 @@ namespace JunctionRules.Systems
 
             public void Execute(int slot)
             {
-                WalkerPre w = m_Pre[slot];
+                ref WalkerPre w = ref Body.At(m_Pre, slot);   // JR-T-065a: by reference (no copy)
                 if (w.Valid == 0) return;
                 if (m_UseStatic)
                 {
@@ -2879,11 +3102,15 @@ namespace JunctionRules.Systems
             public NativeArray<WalkerPlan> m_Plans;
             public NativeArray<byte> m_HasPlan;
             public bool m_UseStatic;
+            /// <summary>JR-T-065a (step 1): the reach prefilter's inputs: the cars' blockers, the largest car prefab half width, the tracked walker (keeps every key).</summary>
+            [ReadOnly] public NativeParallelHashSet<Entity> m_Blocked;
+            [ReadOnly] public NativeReference<float> m_MaxHalf;
+            public Entity m_WhyWalker;
 
             public void Execute(int slot)
             {
                 m_HasPlan[slot] = 0;
-                WalkerPre w = m_Pre[slot];
+                ref WalkerPre w = ref Body.At(m_Pre, slot);   // JR-T-065a: by reference (no copy)
                 if (w.Valid == 0) return;
                 // JR-T-058b (review F4): overlap accesses (15) + near accesses (15) + route cars (24 per search) fit (63)
                 var accs = default(FixedList512Bytes<Entity>);
@@ -2897,8 +3124,58 @@ namespace JunctionRules.Systems
                     if (!hadAccs && accs.Length > 0) m_B.Add(AccessClearCounts.CorridorNearFound, 1);
                 }
                 if (accs.Length == 0) return;
-                m_Plans[slot] = new WalkerPlan { Person = w.Person, Lane = w.Lane, Transform = w.Transform, Curve = w.Curve, First = w.First, NextLanes = w.NextLanes, Accs = accs };
+                // JR-T-065a: the plan written in place (no temporary); the mouth bits (step 6: KEYS reads no lookup); the counters
+                ref WalkerPlan p = ref Body.At(m_Plans, slot);
+                p.Person = w.Person; p.Lane = w.Lane; p.Transform = w.Transform; p.Curve = w.Curve; p.First = w.First; p.NextLanes = w.NextLanes;
+                p.Accs = accs;
+                ulong mouth = 0;
+                for (int k = 0; k < accs.Length; k++) if (m_B.m_CarLaneData.HasComponent(accs[k])) mouth |= 1ul << k;
+                p.Mouth = mouth;
+                m_B.Add(AccessClearCounts.PlannedWalkers, 1);
+                m_B.Add(AccessClearCounts.PlannedKeys, accs.Length);
+                if (mouth != 0 && w.Person != m_WhyWalker) Prefilter(ref p);
+                if (p.Accs.Length == 0) return;   // every key left out: as a plan whose corridors all stay open (no judgement)
                 m_HasPlan[slot] = 1;
+            }
+
+            /// <summary>
+            /// JR-T-065a (step 1): the REACH PREFILTER (Core CorridorReach; the argument is there): a mouth key whose corridor cannot
+            /// decide this walker's judgement is left out, the other keys keep their order. Open for sure (no curve), or every route
+            /// sample (Body.RouteOf = Judge's samples) beyond Reach + the largest half width + slack of the access curve's box with no
+            /// stop span on the walker's lane able to decide (Body.WayClearOf). Route keys are never left out (the route cap order).
+            /// </summary>
+            private void Prefilter(ref WalkerPlan p)
+            {
+                bool way = m_B.WayClearOf(p.Lane.m_Lane, p.Lane.m_CurvePosition.x, p.Lane.m_CurvePosition.y, p.Curve.m_Length, m_Blocked.Contains(p.Person));
+                float radius = CorridorReach.Radius(m_MaxHalf.Value);
+                bool routeRead = false;
+                RoutePts r = default;
+                var kept = default(FixedList512Bytes<Entity>);
+                ulong keptMouth = 0;
+                int dropped = 0;
+                for (int k = 0; k < p.Accs.Length; k++)
+                {
+                    Entity a = p.Accs[k];
+                    bool isMouth = ((p.Mouth >> k) & 1ul) != 0;
+                    if (isMouth)
+                    {
+                        bool hasCurve = m_B.m_CurveData.TryGetComponent(a, out Curve ac);
+                        bool open = !hasCurve || !(ac.m_Length > 0.01f);   // BuildCorridor: MouthStatic.Valid 0 = open
+                        bool beyond = false;
+                        if (!open && way)
+                        {
+                            if (!routeRead) { m_B.RouteOf(ref p, out r, out _, out _); routeRead = true; }
+                            beyond = Body.Beyond(in ac, ref r, radius);
+                        }
+                        if (CorridorReach.Drop(true, false, open, way, beyond)) { dropped++; continue; }
+                        keptMouth |= 1ul << kept.Length;
+                    }
+                    kept.Add(a);
+                }
+                if (dropped == 0) return;
+                p.Accs = kept;
+                p.Mouth = keptMouth;
+                m_B.Add(AccessClearCounts.PrefilterDropped, dropped);
             }
 
             /// <summary>1.6.9 LaneAccesses: the lane's cached list replayed (more than 15, or no cache: read directly).</summary>
@@ -2959,6 +3236,7 @@ namespace JunctionRules.Systems
             public NativeList<byte> m_Kinds;
             public NativeParallelHashMap<Entity, int> m_KeyIndex;
             public NativeList<Corridor> m_Built;
+            public NativeList<CorridorBody> m_Bodies;
             public NativeList<MouthStatic> m_Fresh;
             public NativeList<byte> m_FreshFlag;
             /// <summary>JR-T-061 readout: the tracked walker (Null = nobody), its record (PRE wrote a fresh one when the walker is in
@@ -2979,37 +3257,40 @@ namespace JunctionRules.Systems
                     track = m_WhyRec[0].Walker == m_WhyWalker && m_WhyRec[0].Frame == (m_Frame == 0 ? 1u : m_Frame);
                     if (track) m_WhyCars.Clear();
                 }
+                NativeArray<WalkerPlan> plans = m_Plans.AsArray();
                 for (int slot = 0; slot < m_HasPlan.Length; slot++)
                 {
                     if (m_HasPlan[slot] == 0) continue;
                     // 1.6.8 built every key of the walker (the anyClosed loop) before judging: same keys, same first-encounter order
-                    FixedList512Bytes<Entity> accs = m_Plans[slot].Accs;
-                    if (track && m_Plans[slot].Person == m_WhyWalker)
+                    // JR-T-065a: the plan by reference (1.8.0 copied its 512-byte key list per walker)
+                    ref WalkerPlan p = ref Body.At(plans, slot);
+                    if (track && p.Person == m_WhyWalker)
                     {
                         // JR-T-061 readout: this walker's keys get car rows in BUILD (room for every car a key may check)
-                        for (int k = 0; k < accs.Length; k++) m_WhyKeys.Add(accs[k]);
-                        int rows = accs.Length * PavementRoute.MaxWhyRowsPerKey + 16;   // JR-T-061f (F4): WhyRow keeps at most this many per key
+                        for (int k = 0; k < p.Accs.Length; k++) m_WhyKeys.Add(p.Accs[k]);
+                        int rows = p.Accs.Length * PavementRoute.MaxWhyRowsPerKey + 16;   // JR-T-061f (F4): WhyRow keeps at most this many per key
                         if (m_WhyCars.Capacity < rows) m_WhyCars.Capacity = rows;
                         WhyRec rec = m_WhyRec[0];
                         rec.Judged = 1;
                         m_WhyRec[0] = rec;
                     }
-                    for (int k = 0; k < accs.Length; k++)
+                    // JR-T-065a (step 6): per key only the first-encounter test (one hash probe), the classification (the route cap
+                    // order) and the two list adds; the access-lane read came from ASSEMBLE (Mouth bits), the counters moved to BUILD
+                    // (sums), the per-key zeroing of the corridor / static lists is gone (sized once below, every slot written in BUILD)
+                    for (int k = 0; k < p.Accs.Length; k++)
                     {
-                        Entity key = accs[k];
-                        if (m_KeyIndex.ContainsKey(key)) continue;
-                        byte kind = CorridorPlan.Classify(m_B.m_CarLaneData.HasComponent(key), ref routeBuilds);
-                        if (kind == CorridorPlan.RouteCapped) m_B.Add(AccessClearCounts.RouteCapHits, 1);
-                        else if (kind == CorridorPlan.Mouth) m_B.Add(AccessClearCounts.DynamicBuilds, 1);
-                        m_B.Add(AccessClearCounts.CorridorsBuilt, 1);
-                        m_KeyIndex.TryAdd(key, m_Keys.Length);
+                        Entity key = p.Accs[k];
+                        if (!m_KeyIndex.TryAdd(key, m_Keys.Length)) continue;
+                        byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);
                         m_Keys.Add(key);
                         m_Kinds.Add(kind);
-                        m_Built.Add(default);
-                        m_Fresh.Add(default);
-                        m_FreshFlag.Add(0);
                     }
                 }
+                int n = m_Keys.Length;
+                m_Built.ResizeUninitialized(n);
+                m_Bodies.ResizeUninitialized(n);
+                m_Fresh.ResizeUninitialized(n);
+                m_FreshFlag.ResizeUninitialized(n);
             }
         }
 
@@ -3028,6 +3309,7 @@ namespace JunctionRules.Systems
             public NativeArray<MouthStatic> m_Fresh;
             public NativeArray<byte> m_FreshFlag;
             public NativeArray<Corridor> m_Built;
+            public NativeArray<CorridorBody> m_Bodies;
             public uint m_Frame;
             public bool m_UseStatic;
             /// <summary>JR-T-061 readout: a walker is tracked; its keys (written in KEYS) get car rows.</summary>
@@ -3039,9 +3321,16 @@ namespace JunctionRules.Systems
             {
                 Entity key = m_Keys[i];
                 byte kind = m_Kinds[i];
-                Corridor cor;
+                // JR-T-065a (step 2): the header and payload written in place (1.8.0 built a 1.4 KB corridor and copied it in);
+                // every slot's header and fresh flag is written here (KEYS sized the lists uninitialised), the payload only when sampled
+                ref Corridor cor = ref Body.At(m_Built, i);
+                ref CorridorBody body = ref Body.At(m_Bodies, i);
+                m_FreshFlag[i] = 0;
+                // JR-T-065a (step 6): KEYS' per-key counters, here (sums: order-free)
+                m_B.Add(AccessClearCounts.CorridorsBuilt, 1);
                 if (kind == CorridorPlan.Mouth)
                 {
+                    m_B.Add(AccessClearCounts.DynamicBuilds, 1);
                     bool hasCurve = m_B.m_CurveData.TryGetComponent(key, out Curve ac);
                     if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)
                         && CorridorPlan.StaticFresh(s.HasCurve != 0, hasCurve, hasCurve && Body.SameCurve(s.Curve, ac)))
@@ -3054,12 +3343,12 @@ namespace JunctionRules.Systems
                         m_FreshFlag[i] = 1;
                     }
                     var sink = new WhySink { W = m_WhyCars };
-                    cor = m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink);
+                    m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);
                 }
-                else if (kind == CorridorPlan.Route) cor = m_B.BuildRoute(key);
-                else { cor = default; cor.Route = 1; }   // over the route cap: open this update (counted in KEYS)
+                else if (kind == CorridorPlan.Route) m_B.BuildRoute(key, ref cor, ref body);
+                else { cor = default; cor.Route = 1; m_B.Add(AccessClearCounts.RouteCapHits, 1); }   // over the route cap: open this update
                 cor.Frame = m_Frame;
-                m_Built[i] = cor;
+                if (cor.Closed != 0) m_B.Add(AccessClearCounts.KeysClosed, 1);
             }
         }
 
@@ -3087,6 +3376,7 @@ namespace JunctionRules.Systems
             [ReadOnly] public NativeArray<byte> m_HasPlan;
             [ReadOnly] public NativeParallelHashMap<Entity, int> m_KeyIndex;
             [ReadOnly] public NativeArray<Corridor> m_Built;
+            [ReadOnly] public NativeArray<CorridorBody> m_Bodies;
             public NativeArray<Judgement> m_Judged;
             /// <summary>JR-T-061 readout: only the tracked walker's judgement writes the record.</summary>
             public Entity m_WhyWalker;
@@ -3095,8 +3385,73 @@ namespace JunctionRules.Systems
             public void Execute(int i)
             {
                 if (m_HasPlan[i] == 0) return;
-                WalkerPlan w = m_Plans[i];
-                m_Judged[i] = m_B.Judge(in w, in m_KeyIndex, in m_Built, m_WhyWalker != Entity.Null && w.Person == m_WhyWalker, m_WhyRec);
+                ref WalkerPlan w = ref Body.At(m_Plans, i);   // JR-T-065a: by reference (no copy)
+                m_Judged[i] = m_B.Judge(ref w, in m_KeyIndex, in m_Built, in m_Bodies, m_WhyWalker != Entity.Null && w.Person == m_WhyWalker, m_WhyRec);
+            }
+        }
+
+        /// <summary>
+        /// JR-T-065a (step 6), PAVE (worker threads): each candidate walker's B2 pavement access spans, 1.8.0 APPLY's PaveAccesses
+        /// moved off the serial path. The spans are a pure function of the lane's overlaps and length (ReadAccesses), and in 1.8.0 the
+        /// first walker on a lane with no fresh cache entry read them and wrote the cache while every later walker that update read
+        /// that same entry: here the first claim counts the miss and keeps the entry for the cache (PaveCacheJob), the others count a
+        /// hit; the same values and the same counter sums in any order.
+        /// </summary>
+        [BurstCompile]
+        private struct PaveJob : IJobParallelForDefer
+        {
+            public Body m_B;
+            [ReadOnly] public NativeArray<WalkerPre> m_Pre;
+            public NativeArray<PaveRes> m_PaveRes;
+            [ReadOnly] public NativeParallelHashMap<Entity, PaveAccs> m_PaveAccs;
+            public NativeParallelHashMap<Entity, byte>.ParallelWriter m_PaveClaim;
+            public NativeParallelHashMap<Entity, PaveAccs>.ParallelWriter m_PaveNew;
+            public bool m_UseStatic;
+
+            public void Execute(int slot)
+            {
+                ref WalkerPre w = ref Body.At(m_Pre, slot);
+                ref PaveRes r = ref Body.At(m_PaveRes, slot);
+                r.Has = 0;
+                r.Any = 0;
+                if (w.Candidate == 0 || !AccessClear.PavementLane(w.PedFlags)) return;
+                Entity pave = w.Lane.m_Lane;
+                if (!m_B.m_LaneOverlaps.TryGetBuffer(pave, out DynamicBuffer<LaneOverlap> ov) || ov.Length == 0) return;
+                if (!m_B.m_CurveData.TryGetComponent(pave, out Curve curve) || !(curve.m_Length > 0.01f)) return;
+                float len = curve.m_Length;
+                r.Has = 1;
+                if (m_UseStatic && m_PaveAccs.TryGetValue(pave, out PaveAccs pa) && CorridorPlan.PaveFresh(pa.Overlaps, ov.Length, pa.Length, len))
+                {
+                    m_B.Add(AccessClearCounts.LaneCacheHits, 1);
+                    r.Acc = pa.Acc;
+                    r.Any = pa.Any;
+                    return;
+                }
+                bool any = m_B.ReadAccesses(ov, len, out r.Acc);
+                r.Any = (byte)(any ? 1 : 0);
+                if (!m_UseStatic) return;
+                if (m_PaveClaim.TryAdd(pave, 1))
+                {
+                    m_B.Add(AccessClearCounts.LaneCacheMisses, 1);
+                    m_PaveNew.TryAdd(pave, new PaveAccs { Acc = r.Acc, Overlaps = ov.Length, Length = len, Any = r.Any });
+                }
+                else m_B.Add(AccessClearCounts.LaneCacheHits, 1);   // 1.8.0: a later walker on the lane read the entry just written
+            }
+        }
+
+        /// <summary>JR-T-065a (step 6): PAVE's new pavement span entries into the cache (serial, once per lane; nothing later this update reads it).</summary>
+        [BurstCompile]
+        private struct PaveCacheJob : IJob
+        {
+            [ReadOnly] public NativeParallelHashMap<Entity, PaveAccs> m_PaveNew;
+            public NativeParallelHashMap<Entity, PaveAccs> m_PaveAccs;
+
+            public void Execute()
+            {
+                if (m_PaveNew.IsEmpty) return;
+                NativeKeyValueArrays<Entity, PaveAccs> kv = m_PaveNew.GetKeyValueArrays(Allocator.Temp);
+                for (int i = 0; i < kv.Length; i++) m_PaveAccs[kv.Keys[i]] = kv.Values[i];
+                kv.Dispose();
             }
         }
 
@@ -3120,7 +3475,7 @@ namespace JunctionRules.Systems
             public NativeList<Blocker> m_Blockers;
             public NativeParallelHashMap<Entity, AccessClear.State> m_States;
             public NativeParallelHashMap<Entity, AccessCorridor.WalkerState> m_CorrStates;
-            public NativeParallelHashMap<Entity, PaveAccs> m_PaveAccs;
+            [ReadOnly] public NativeList<PaveRes> m_PaveRes;
             [ReadOnly] public NativeList<byte> m_HasPlan;
             [ReadOnly] public NativeList<Judgement> m_Judged;
             public uint m_Frame;
@@ -3150,7 +3505,7 @@ namespace JunctionRules.Systems
                 for (int s = 0; s < pre.Length; s++)
                 {
                     if (pre[s].Candidate == 0) continue;
-                    WalkerPre w = pre[s];
+                    ref WalkerPre w = ref Body.At(pre, s);   // JR-T-065a: by reference (no copy)
                     if (w.Chunk != chunk) { Flush(ref pending, pre, navs); chunk = w.Chunk; }
                     HumanCurrentLane lane = w.Lane;
                     m_Held = false;
@@ -3208,7 +3563,8 @@ namespace JunctionRules.Systems
                 if (AccessClear.PavementLane(w.PedFlags) && m_B.m_LaneOverlaps.TryGetBuffer(lane.m_Lane, out DynamicBuffer<LaneOverlap> ov) && ov.Length > 0)
                 {
                     m_B.Add(AccessClearCounts.OverlapReads, 1);
-                    if (m_B.m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) && curve.m_Length > 0.01f && PaveAccesses(lane.m_Lane, ov, curve.m_Length, out Accesses acc))
+                    // JR-T-065a (step 6): the spans were read in PAVE (the same lane, overlaps and length; 1.8.0's PaveAccesses)
+                    if (m_B.m_CurveData.TryGetComponent(lane.m_Lane, out Curve curve) && curve.m_Length > 0.01f && PaveOf(i, out Accesses acc))
                     {
                         m_B.Add(AccessClearCounts.PeopleOnAccessLanes, 1);
                         changed = Person(w.Person, ref lane, navs, blockers, i, w.Transform, w.Prefab, acc, ov, curve, corridorDecides);
@@ -3257,22 +3613,12 @@ namespace JunctionRules.Systems
                 m_WhyRec[0] = rec;
             }
 
-            /// <summary>JR-T-059: 1.6.8 ReadAccesses through the per-pavement-lane cache (same overlap count and length: Core CorridorPlan.PaveFresh).</summary>
-            private bool PaveAccesses(Entity pave, DynamicBuffer<LaneOverlap> ov, float len, out Accesses acc)
+            /// <summary>JR-T-065a (step 6): this walker's pavement spans as PAVE read them (1.8.0 PaveAccesses: the cache or ReadAccesses).</summary>
+            private bool PaveOf(int i, out Accesses acc)
             {
-                if (m_UseStatic && m_PaveAccs.TryGetValue(pave, out PaveAccs pa) && CorridorPlan.PaveFresh(pa.Overlaps, ov.Length, pa.Length, len))
-                {
-                    m_B.Add(AccessClearCounts.LaneCacheHits, 1);
-                    acc = pa.Acc;
-                    return pa.Any != 0;
-                }
-                bool any = m_B.ReadAccesses(ov, len, out acc);
-                if (m_UseStatic)
-                {
-                    m_B.Add(AccessClearCounts.LaneCacheMisses, 1);
-                    m_PaveAccs[pave] = new PaveAccs { Acc = acc, Overlaps = ov.Length, Length = len, Any = (byte)(any ? 1 : 0) };
-                }
-                return any;
+                PaveRes r = m_PaveRes[i];
+                acc = r.Acc;
+                return r.Has != 0 && r.Any != 0;
             }
 
             /// <summary>Counters, spot move, hold. Returns whether the lane was changed.</summary>

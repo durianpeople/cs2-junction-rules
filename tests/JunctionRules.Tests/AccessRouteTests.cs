@@ -336,20 +336,20 @@ namespace JunctionRules.Tests
             int iK = sys.IndexOf("// JR-T-058b (review F1): keyed by the route's BUILDING");
             string kb = iK > 0 ? sys.Substring(iK, Math.Min(1200, sys.Length - iK)) : "";
             Check(kb.Contains("cor.Key = AccessCorridor.RouteKey(building.Index, building.Version);") && kb.Contains("cor.Family = AccessCorridor.BuildingFamily(building.Index, building.Version);")
-                && kb.Contains("cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);") && kb.Contains("if (cor.Pts.Count < 2 || cor.Key == 0) { cor.Pts = default; return cor; }")
+                && kb.Contains("cor.Key = AccessCorridor.RouteKey(accessLane.Index, accessLane.Version);") && kb.Contains("if (body.Pts.Count < 2 || cor.Key == 0) { body.Pts.P.Clear(); body.Pts.Ys.Clear(); return; }")
                 && !sys.Contains("RouteKey(car.Index"), "JR-T-058b (review F1): route corridors keyed by the building, else the access lane, never the car");
-            int iB = sys.IndexOf("Corridor BuildRoute(Entity car)");
+            int iB = sys.IndexOf("void BuildRoute(Entity car, ref Corridor cor, ref CorridorBody body)");
             string b = iB > 0 ? sys.Substring(iB, Math.Min(6000, sys.Length - iB)) : "";
             Check(b.Contains("AccessCorridor.NextRouteStep(IsRouteLane(nl.m_Lane, ref ped, ref accessLane, ref building), started, ended)") && b.Contains("AccessCorridor.RouteEnd((uint)nl.m_Flags)")
-                && b.Contains("BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref cor.Pts, ref sampled)") && b.Contains("lead = AccessCorridor.RearLead(back, front);"),
+                && b.Contains("BayPose(nl.m_Lane, nl.m_CurvePosition.y, g, ref body.Pts, ref sampled)") && b.Contains("lead = AccessCorridor.RearLead(back, front);"),
                 "route corridor: the car's own navigation lanes from its rear (or the route start) to the first spot element, the bay pose swept");
             Check(sys.Contains("VehicleUtils.CalculateParkingSpaceTarget(pl, pld, g, c, owner, curvePos, out float3 pos, out float3 f, out _);"), "bay pose = the game's own parking target (off the lane curve)");
-            Check(b.Contains("AccessCorridor.Finish(ref cor.Pts, carHalf);") && b.Contains("Add(AccessClearCounts.RouteBuilt, 1);") && b.Contains("Add(AccessClearCounts.RoutePoints, cor.Pts.Count);"),
+            Check(b.Contains("AccessCorridor.Finish(ref body.Pts, carHalf);") && b.Contains("Add(AccessClearCounts.RouteBuilt, 1);") && b.Contains("Add(AccessClearCounts.RoutePoints, body.Pts.Count);"),
                 "route corridor keeps JR-T-053's width model; built / points counted");
-            Check(sys.Contains("if (cor.Route != 0 && !RouteClosed(ref cor, ref r, enters, insideNow, e, f, entryD, wayD))")
+            Check(sys.Contains("if (cor.Route != 0 && !RouteClosed(ref cor, ref body, ref r, enters, insideNow, e, f, entryD, wayD))")
                 && sys.Contains("AccessCorridor.RouteCloses(cor.Lead, along, cor.Speed, cor.Braking, AccessCorridor.ClearSeconds, cor.ForWalkers != 0, cor.Length, out _, out _)"),
                 "route corridors close per walker: their crossing point along the car's route (coming / waiting / standing for walkers)");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(m_CarLaneData.HasComponent(key), ref routeBuilds);") && sys.Contains("if (kind == CorridorPlan.RouteCapped) Add(AccessClearCounts.RouteCapHits, 1);")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("else { cor = default; cor.Route = 1; Add(AccessClearCounts.RouteCapHits, 1); }")
                 && sys.Contains("Add(AccessClearCounts.RouteCapHits, 1); }") && sys.Contains("m_Cap = AccessCorridor.MaxRouteCars"),
                 "bounded: route builds per frame and cars per search capped, cap hits counted");
             Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM))"),
@@ -620,6 +620,10 @@ namespace JunctionRules.Tests
             public double Steps, Built, RouteBuilt, RoutePts, Judged, Searches;
             /// <summary>JR-T-059 (ModeSerialLazy / ModePhased only): keys built (mouth / route / route capped), as the system counts them.</summary>
             public double KeysBuilt, MouthBuilds, RouteBuilds, RouteCapped;
+            /// <summary>JR-T-065a (ModePhased / ModePhasedFiltered): walkers planned, their keys (after the reach prefilter), mouth keys the
+            /// prefilter dropped, and the Stopwatch ticks of the collect / build / judge phases (the model's cost per update).</summary>
+            public double PlannedWalkers, PlannedKeys, Dropped;
+            public long PhaseTicks;
             /// <summary>JR-T-061: walker-updates let on in a closing car's stop span (the system's CorridorStopSpanFree), walkers done,
             /// mouth corridor builds, cars the finder checked, height-only skips (the 1.7.0 model's corridors on another level).</summary>
             public double StopSpanFree, WalkersDone, MouthCalls, CarsChecked, MouthClosed;
@@ -637,6 +641,7 @@ namespace JunctionRules.Tests
                 BuildingHoldMax = Math.Max(BuildingHoldMax, o.BuildingHoldMax); HeldAgainAtB += o.HeldAgainAtB; HeldAtBAfterA += o.HeldAtBAfterA;
                 Steps += o.Steps; Built += o.Built; RouteBuilt += o.RouteBuilt; RoutePts += o.RoutePts; Judged += o.Judged; Searches += o.Searches;
                 KeysBuilt += o.KeysBuilt; MouthBuilds += o.MouthBuilds; RouteBuilds += o.RouteBuilds; RouteCapped += o.RouteCapped;
+                PlannedWalkers += o.PlannedWalkers; PlannedKeys += o.PlannedKeys; Dropped += o.Dropped; PhaseTicks += o.PhaseTicks;
             }
 
             public int EnteredAll => Entered[0] + Entered[1] + Entered[2];
@@ -647,6 +652,8 @@ namespace JunctionRules.Tests
         /// <summary>JR-T-059: RouteRun corridor modes: eager (the 2-D model, every corridor built up front), serial lazy (1.6.8: built
         /// the first time a walker needs it, in walker order) and phased (1.6.9: collect, parallel build, parallel judge, serial apply).</summary>
         internal const int ModeEager = 0, ModeSerialLazy = 1, ModePhased = 2;
+        /// <summary>JR-T-065a: ModePhased with the system's reach prefilter (Core CorridorReach) on each walker's mouth keys.</summary>
+        internal const int ModePhasedFiltered = 3;
         /// <summary>JR-T-059: route keys = this + the car id (mouth keys = the access index).</summary>
         private const long RouteKeyBase = 1000000;
         /// <summary>JR-T-059: a walker needs a mouth when it stands within this box of the access point (a superset of the judge's box
@@ -1105,9 +1112,55 @@ namespace JunctionRules.Tests
                         foreach (var c in cars) if (!c.Done) ks.Add(RouteKeyBase + c.Id);
                     return ks;
                 }
+                // JR-T-065a: the system's reach prefilter (AssembleJob.Prefilter) in the model: a mouth key is dropped when, over every
+                // live car's stop span on the walker's samples, the way is clear (Core CorridorReach.WayClear: the system reads every
+                // overlap of the walker's lane, a superset of any one car's lanes) and every route sample lies farther than
+                // CorridorReach.Radius (the scene's largest car half) from the corridor centre (the access point: MouthCor keeps points
+                // within Reach of it)
+                List<long> Reach(RWalker w, List<long> ks)
+                {
+                    var p0 = w.Path.At(w.S);
+                    float remain = w.Path.Len - w.S;
+                    var smp = new List<(float x, float z)> { p0 };
+                    for (float d = AccessCorridor.RouteStep; d <= Math.Min(AccessCorridor.LookAhead, remain) + 1e-3f; d += AccessCorridor.RouteStep) smp.Add(w.Path.At(w.S + d));
+                    float maxHalf = 0f;
+                    foreach (var tc in sc.Cars) maxHalf = Math.Max(maxHalf, tc.Half);
+                    float radius = CorridorReach.Radius(maxHalf);
+                    // beyond first (cheap); the stop spans only when some mouth key is beyond (the same result in either order)
+                    var beyond = new bool[ks.Count];
+                    bool anyBeyond = false;
+                    for (int j = 0; j < ks.Count; j++)
+                    {
+                        if (ks[j] >= RouteKeyBase) continue;
+                        var a = sc.Accesses[(int)ks[j]];
+                        beyond[j] = smp.All(q => CorridorReach.Outside(a.X, a.Z, a.X, a.Z, q.x, q.z, radius));
+                        anyBeyond |= beyond[j];
+                    }
+                    if (!anyBeyond) return ks;
+                    bool inNow = false, blocker = false;
+                    float nearest = float.PositiveInfinity;
+                    foreach (var c in cars)
+                    {
+                        if (c.Blocker == w) blocker = true;
+                        if (c.Done || !Level(c.Y, w.Y)) continue;
+                        if (InStop(c, p0.x, p0.z, out _)) inNow = true;
+                        for (int i = 1; i < smp.Count; i++)
+                            if (InStop(c, smp[i].x, smp[i].z, out _)) { nearest = Math.Min(nearest, Math.Max(0f, (i - 0.5f) * AccessCorridor.RouteStep)); break; }
+                    }
+                    bool way = CorridorReach.WayClear(inNow, nearest, blocker);
+                    var kept = new List<long>();
+                    for (int j = 0; j < ks.Count; j++)
+                    {
+                        if (CorridorReach.Drop(ks[j] < RouteKeyBase, false, false, way, beyond[j])) { res.Dropped++; continue; }
+                        kept.Add(ks[j]);
+                    }
+                    return kept;
+                }
                 RJudge[] judged = null;
                 var walkerIndex = new Dictionary<RWalker, int>();
-                if (mode == ModePhased)
+                bool phased = mode == ModePhased || mode == ModePhasedFiltered;
+                var phaseClock = phased ? System.Diagnostics.Stopwatch.StartNew() : null;
+                if (phased)
                 {
                     // 1. collect (serial, walker order): keys classified on first encounter (the route cap keeps 1.6.8's order)
                     var live = walkers.Where(x => !x.Done).ToList();
@@ -1116,6 +1169,10 @@ namespace JunctionRules.Tests
                     {
                         walkerIndex[live[wi]] = wi;
                         needs[wi] = Needs(live[wi]);
+                        // JR-T-065a: planned walkers / keys counted before the prefilter (as the system's PlannedWalkers / PlannedKeys)
+                        if (needs[wi].Count > 0) { res.PlannedWalkers++; res.PlannedKeys += needs[wi].Count; }
+                        // the reach prefilter (mouth keys only; route keys and their order untouched)
+                        if (mode == ModePhasedFiltered) needs[wi] = Reach(live[wi], needs[wi]);
                     }
                     CorridorPlan.Plan(needs, k => k < RouteKeyBase, routeCap, plannedKeys, plannedKinds);
                     // 2. build every key once (parallel; a corridor reads only the cars, never a walker)
@@ -1126,6 +1183,7 @@ namespace JunctionRules.Tests
                     judged = new RJudge[live.Count];
                     Parallel.For(0, live.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, wi =>
                         judged[wi] = JudgeWalker(live[wi], needs[wi].Select(k => built[k]).Where(m => m != null)));
+                    res.PhaseTicks += phaseClock.ElapsedTicks;
                 }
                 IEnumerable<MCor> Lazy(RWalker w)
                 {
@@ -1151,7 +1209,7 @@ namespace JunctionRules.Tests
                     if (w.Done) continue;
                     var p0 = w.Path.At(w.S);
                     float remain = w.Path.Len - w.S;
-                    RJudge jw = mode == ModePhased ? judged[walkerIndex[w]] : JudgeWalker(w, mode == ModeSerialLazy ? Lazy(w) : cors);
+                    RJudge jw = phased ? judged[walkerIndex[w]] : JudgeWalker(w, mode == ModeSerialLazy ? Lazy(w) : cors);
                     if (jw.RouteSeen) lanesSearched.Add(w.Lane);
                     res.StopSpanFree += jw.StopFree;
                     AccessCorridor.Verdict best = jw.Best;

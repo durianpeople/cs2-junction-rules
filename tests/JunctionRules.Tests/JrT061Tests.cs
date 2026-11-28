@@ -140,7 +140,7 @@ namespace JunctionRules.Tests
             string tx = AccessClearCounts.Format(d, true);
             Check(tx.Contains("pavement route 5)") && tx.Contains("pavement route 1)") && tx.Contains("pavement route: built 40, holds 5 (lanes 300, lanes read 120, cars checked 90, cap hits 0, fallbacks 0, partial walks 0)") && tx.Contains("height skips 3"),
                 "log line: holds / entered split adds pavement route; pavement route built, holds and cost; height skips: " + tx);
-            Check(AccessClearCounts.Count == 54 && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52 && AccessClearCounts.PaveRoutePartial == 53, "54 counters (JR-T-061's 9, then JR-T-061f's partial walks at the end)");
+            Check(AccessClearCounts.Count == 66 && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52 && AccessClearCounts.PaveRoutePartial == 53, "66 counters (JR-T-061's 9, then JR-T-061f's partial walks, then JR-T-065a's 12 at the end)");
             JrT061fCore();
         }
 
@@ -329,7 +329,7 @@ namespace JunctionRules.Tests
             string core = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "PavementRoute.cs"));
             string api = File.ReadAllText(Path.Combine(root, "JunctionRules", "Api", "JunctionRulesApi.cs"));
             Check(!core.Contains("using Unity") && !core.Contains("unsafe"), "Core PavementRoute: pure C#, no Unity");
-            Check(sys.Contains("if (m_LaneData.TryGetComponent(access, out Lane al2)) RouteLanesOf(access, in al2, lo * ac.m_Length, ref s);") && sys.Contains("public FixedList512Bytes<RouteLane> Route;"),
+            Check(sys.Contains("bool hasLane = m_LaneData.TryGetComponent(access, out Lane al2);") && sys.Contains("if (hasLane) RouteLanesOf(access, in al2, lo * ac.m_Length, ref s);") && sys.Contains("public FixedList512Bytes<RouteLane> Route;"),
                 "per access: the pavement route lanes are part of the cached mouth static (built on a static miss only, JR-T-059 invalidation)");
             int iF = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iE = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);
@@ -359,13 +359,13 @@ namespace JunctionRules.Tests
                 "F2: the walk records owners not found, caps (incl. next lanes), the road lane missing, no next / route lanes; partial walks counted per corridor built");
             Check(sys.Contains("Walk = (PavementRoute.Walk)c.Walk, RouteLanes = c.RouteLanes, NextLanes = c.NextLanes,") && sys.Contains("notes.AddRange(PavementRoute.Notes(r));"),
                 "F2: the readout carries each mouth's walk and notes partial / fallback walks");
-            Check(sys.Contains("if (why.Rows >= PavementRoute.MaxWhyRowsPerKey) return;") && sys.Contains("int rows = accs.Length * PavementRoute.MaxWhyRowsPerKey + 16;")
+            Check(sys.Contains("if (why.Rows >= PavementRoute.MaxWhyRowsPerKey) return;") && sys.Contains("int rows = p.Accs.Length * PavementRoute.MaxWhyRowsPerKey + 16;")
                 && sys.Contains("CarsTruncated = c.WhySeen > c.WhyRows, CarsSeen = c.WhySeen,") && !sys.Contains("why.Add(access, new WhyCar"),
                 "F4: car rows capped per key in WhyRow and the map sized for exactly that (never past capacity); truncation shown");
             Check(sys.Contains("j.Limit = PavementRoute.DriveEdge(tp, j.Limit, in drives.Spans);"), "held at the drive's edge (never on the other access lane of the same drive)");
             Check(sys.Contains("if (cj.Pave != 0) m_B.Add(AccessClearCounts.PaveRouteHolds, 1);") || sys.Contains("if (cj.Pave != 0) Add(AccessClearCounts.PaveRouteHolds, 1);"), "pavement-route holds counted");
             // the readout: opt-in, bounded, read-only
-            Check(sys.Contains("if (m_WhyWalker != Entity.Null && entities[i] == m_WhyWalker) WhyStart(lanes[i], transforms[i]);") && sys.Contains("if (track && m_Plans[slot].Person == m_WhyWalker)")
+            Check(sys.Contains("if (m_WhyWalker != Entity.Null && entities[i] == m_WhyWalker) WhyStart(lanes[i], transforms[i]);") && sys.Contains("if (track && p.Person == m_WhyWalker)")
                 && sys.Contains("m_Track = whyWalker != Entity.Null") && sys.Contains("public static string WhyWalkerJson(string argsJson, out string bad)") && sys.Contains("m_Last.Complete();"),
                 "walker readout: one tracked walker (no work when none), keys in KEYS, car rows in BUILD, corridors in JUDGE, verdict in APPLY; the API completes the last update before reading");
             Check(api.Contains("public static string WhyWalker(string argsJson) => Run(\"why_walker\", argsJson, WhyWalkerCore);"), "API: JunctionRulesApi.WhyWalker (why_walker), main thread, JSON in / out");
