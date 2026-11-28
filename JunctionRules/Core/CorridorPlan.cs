@@ -94,6 +94,42 @@ namespace JunctionRules.Core
         /// <summary>JR-T-065b: reuse is allowed this update exactly when the static caches are kept (<see cref="Invalidate"/> false and the watcher runs).</summary>
         public static bool ReuseAllowed(bool drop) => !drop;
 
+        /// <summary>JR-T-078 step 2 (live-access gate): the gate is off (every mouth key built in full, 1.11.2), on (a key no car can
+        /// close gets the open header without the car search) or shadow (built in full; the gate's verdict only counted).</summary>
+        public const byte GateOff = 0, GateOn = 1, GateShadow = 2;
+
+        /// <summary>JR-T-078 step 2: the gate setting from its text (JR_B2_GATE: "off", "shadow", anything else or nothing = on).</summary>
+        public static byte GateModeOf(string text)
+        {
+            string t = text == null ? "" : text.Trim().ToLowerInvariant();
+            if (t == "off" || t == "0") return GateOff;
+            if (t == "shadow") return GateShadow;
+            return GateOn;
+        }
+
+        /// <summary>The gate mode's name for the log.</summary>
+        public static string GateName(byte mode) => mode == GateOff ? "off" : mode == GateShadow ? "shadow (full build too, mismatches counted)" : "on";
+
+        /// <summary>
+        /// JR-T-078 step 2: a car on a lane the access lane leads onto is in FindPullingOut's window (its curve position
+        /// <paramref name="past"/> metres past the join, 0 to 2 * OnCrossingSlack + 12): it may still span the crossing.
+        /// </summary>
+        public static bool PullOutWindow(float past) => past >= 0f && past <= 2f * AccessCorridor.OnCrossingSlack + 12f;
+
+        /// <summary>
+        /// JR-T-078 step 2: a mouth key may skip its car search (the corridor is open, no near car) exactly when none of the
+        /// finder's paths can find a car: the key is not the tracked walker's (its rows are read even for cars that do not take
+        /// the access), the static has pavement route lanes (the fallback finder keeps its own counters), no car on the access
+        /// lane itself (a), none in the pull-out window of a next lane (n), and no car's current lane, first navigation lanes or
+        /// next path elements name the access lane (every car the route (r) or fallback finder can count takes it). A superset
+        /// test: a key the full build would leave open may still be built; one it could close never skips.
+        /// </summary>
+        public static bool GateOpen(bool tracked, bool valid, bool hasRoute, bool taken, bool accessHasObjects, bool pullOut) =>
+            !tracked && valid && hasRoute && !taken && !accessHasObjects && !pullOut;
+
+        /// <summary>JR-T-078 step 2 (shadow): the full build disagrees with an open gate (it closed the corridor or found a near car).</summary>
+        public static bool GateMismatch(bool gateOpen, bool closed, bool nearCar) => gateOpen && (closed || nearCar);
+
         /// <summary>B2's cached access spans of a pavement lane are used only for the same overlap count and lane length (belt).</summary>
         public static bool PaveFresh(int cachedOverlaps, int overlaps, float cachedLength, float length) => cachedOverlaps == overlaps && cachedLength == length;
     }

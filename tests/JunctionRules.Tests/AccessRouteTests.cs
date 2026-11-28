@@ -636,9 +636,12 @@ namespace JunctionRules.Tests
             public int EnteredReleased;
             /// <summary>JR-T-065b: mouth keys served from the previous update's build (not in KeysBuilt / Built), of them closed.</summary>
             public double ReuseHits, ReusedClosed;
+            /// <summary>JR-T-078 step 2 (ModePhasedGated): mouth keys the live-access gate answered open without a car search.</summary>
+            public double GateSkipped;
 
             public void Add(RouteResult o)
             {
+                GateSkipped += o.GateSkipped;
                 StopSpanFree += o.StopSpanFree; EnteredReleased += o.EnteredReleased; WalkersDone += o.WalkersDone; MouthCalls += o.MouthCalls; CarsChecked += o.CarsChecked; MouthClosed += o.MouthClosed;
                 for (int i = 0; i < 3; i++) { Entered[i] += o.Entered[i]; Holds[i] += o.Holds[i]; }
                 Cars += o.Cars; CarHeldSteps += o.CarHeldSteps; Stuck += o.Stuck; MaxWaits += o.MaxWaits; Walkers += o.Walkers; Pets += o.Pets; Trapped += o.Trapped; InBody += o.InBody;
@@ -662,6 +665,9 @@ namespace JunctionRules.Tests
         internal const int ModeEager = 0, ModeSerialLazy = 1, ModePhased = 2;
         /// <summary>JR-T-065a: ModePhased with the system's reach prefilter (Core CorridorReach) on each walker's mouth keys.</summary>
         internal const int ModePhasedFiltered = 3;
+        /// <summary>JR-T-078 step 2: ModePhasedFiltered with the live-access gate (Core CorridorPlan.GateOpen): a mouth key no live car
+        /// takes (no car with the access bit, the model's "the access is on its lanes") is answered open without MouthCor's car search.</summary>
+        internal const int ModePhasedGated = 4;
         /// <summary>JR-T-059: route keys = this + the car id (mouth keys = the access index).</summary>
         private const long RouteKeyBase = 1000000;
         /// <summary>JR-T-059: a walker needs a mouth when it stands within this box of the access point (a superset of the judge's box
@@ -1112,7 +1118,16 @@ namespace JunctionRules.Tests
                 var plannedKinds = new List<byte>();
                 int routeBuilds = 0;
                 MCor BuildKey(long k, byte kind) =>
-                    kind == CorridorPlan.Mouth ? MouthCor((int)k) : kind == CorridorPlan.Route ? RouteCor(KeyCar(k), true) : null;
+                    kind == CorridorPlan.Mouth ? (mode == ModePhasedGated && GateOpenModel((int)k) ? null : MouthCor((int)k)) : kind == CorridorPlan.Route ? RouteCor(KeyCar(k), true) : null;
+                // JR-T-078 step 2: the gate on the model's car pass (taken = some live car has the access on its path)
+                bool GateOpenModel(int ai)
+                {
+                    bool taken = false;
+                    foreach (var c in cars) if (!c.Done && (c.Access & (1 << ai)) != 0) { taken = true; break; }
+                    bool open = CorridorPlan.GateOpen(false, true, true, taken, false, false);
+                    if (open) lock (res) res.GateSkipped++;
+                    return open;
+                }
                 RCar KeyCar(long k) { foreach (var c in cars) if (c.Id == (int)(k - RouteKeyBase)) return c; return null; }
                 void CountBuild(byte kind, MCor m)
                 {
@@ -1180,7 +1195,7 @@ namespace JunctionRules.Tests
                 }
                 RJudge[] judged = null;
                 var walkerIndex = new Dictionary<RWalker, int>();
-                bool phased = mode == ModePhased || mode == ModePhasedFiltered;
+                bool phased = mode == ModePhased || mode == ModePhasedFiltered || mode == ModePhasedGated;
                 var phaseClock = phased ? System.Diagnostics.Stopwatch.StartNew() : null;
                 if (phased)
                 {
@@ -1194,7 +1209,7 @@ namespace JunctionRules.Tests
                         // JR-T-065a: planned walkers / keys counted before the prefilter (as the system's PlannedWalkers / PlannedKeys)
                         if (needs[wi].Count > 0) { res.PlannedWalkers++; res.PlannedKeys += needs[wi].Count; }
                         // the reach prefilter (mouth keys only; route keys and their order untouched)
-                        if (mode == ModePhasedFiltered) needs[wi] = Reach(live[wi], needs[wi]);
+                        if (mode == ModePhasedFiltered || mode == ModePhasedGated) needs[wi] = Reach(live[wi], needs[wi]);
                     }
                     CorridorPlan.Plan(needs, k => k < RouteKeyBase, routeCap, plannedKeys, plannedKinds);
                     // 2. build every key once (parallel; a corridor reads only the cars, never a walker)

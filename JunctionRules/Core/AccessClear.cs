@@ -953,7 +953,12 @@ namespace JunctionRules.Core
         public const int TimeApply = 76;
         public const int TimePave = 77;
         public const int TimeTotal = 78;
-        public const int Count = 79;
+        /// <summary>JR-T-078 step 2: mouth keys the live-access gate let skip the car search (gate on), would have let skip
+        /// (shadow), and shadow keys whose full build closed or found a near car although the gate was open (must stay 0).</summary>
+        public const int GateSkipped = 79;
+        public const int GateWould = 80;
+        public const int GateMismatch = 81;
+        public const int Count = 82;
 
         /// <summary>JR-T-078 step 0: the setting over the interval, from the update counts (the live setting when none were counted).</summary>
         public static string RuleLabel(long[] d, bool ruleOn)
@@ -1039,6 +1044,8 @@ namespace JunctionRules.Core
                 + ", non-car before " + d[FallbackNonCarBefore].ToString(ci) + ", start edge " + d[FallbackStartEdge].ToString(ci) + ", start node " + d[FallbackStartNode].ToString(ci)
                 + ", start other " + d[FallbackStartOther].ToString(ci) + "; way in " + d[FallbackWayIn].ToString(ci) + ")"
                 + ", reused " + d[ReuseHits].ToString(ci)
+                + (d[GateSkipped] + d[GateWould] + d[GateMismatch] > 0
+                    ? ", gate skipped/would/mismatch " + d[GateSkipped].ToString(ci) + "/" + d[GateWould].ToString(ci) + "/" + d[GateMismatch].ToString(ci) : "")
                 + Perf(d, frames)
                 + RuleLabel(d, ruleOn);
         }
@@ -1053,7 +1060,7 @@ namespace JunctionRules.Core
                 || d[CorridorMarginHolds] != 0 || d[CorridorNearFound] != 0 || d[CorridorCapHits] != 0 || d[CorridorStopSpanFree] != 0
                 || d[CorridorHoldsLot] != 0 || d[CorridorHoldsPedStreet] != 0 || d[CorridorEnteredLot] != 0 || d[CorridorEnteredPedStreet] != 0 || d[RouteCapHits] != 0
                 || d[PaveRouteBuilt] != 0 || d[PaveRouteHolds] != 0 || d[PaveRouteEntered] != 0 || d[PaveRouteCapHits] != 0 || d[HeightSkips] != 0
-                || d[PaveRouteFallbacks] != 0 || d[PaveRoutePartial] != 0;
+                || d[PaveRouteFallbacks] != 0 || d[PaveRoutePartial] != 0 || d[GateMismatch] != 0;
         }
     }
 }
