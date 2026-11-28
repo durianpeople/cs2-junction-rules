@@ -15,8 +15,10 @@ namespace JunctionRules.Zipper
     /// - gap &lt; G: cap = max(0, v_leader - sqrt(2 a (G - gap))): the car drops back gently until the gap is G;
     /// - the cap never asks for more than a: it is at least v - a * period (<see cref="NavEvalPeriod"/>: the game
     ///   re-evaluates a car's speed limit only every <see cref="NavEvalFrames"/> frames and the car holds it until then);
-    /// - no cap when the cap would not slow the car (cap &gt;= its current speed) or is at or above its lane's limit, so
-    ///   a far-behind or slower car is untouched.
+    /// - no cap when the cap is at or above its lane's limit, or at least <see cref="ReleaseMargin"/> above the car's
+    ///   current speed (JR-T-068f): more than the car can gain before its next evaluation, so a far-behind or slower car
+    ///   is untouched while a stopped, crawling or accelerating car stays on the curve. (The 1.10.1 test cap &gt;= v freed a
+    ///   stopped car behind a stopped or crawling leader, cap 0 &gt;= v 0, and it crept up in a sawtooth below G.)
     /// The first car in the order and cars alone (only one lane has cars) are never capped; a car whose leader is on its
     /// own lane is left to the game's own following. No time gap and no arrival slots. Caps only ever lower the game's
     /// own speed (the caller takes the minimum).
@@ -35,6 +37,21 @@ namespace JunctionRules.Zipper
 
         /// <summary>The decel period (s) the caller passes to <see cref="Plan"/>: NavEvalFrames / 60 = 0.267 s.</summary>
         public const float NavEvalPeriod = NavEvalFrames / FramesPerSecond;
+
+        /// <summary>Smallest release margin (m/s): a cap less than this above the car's speed is kept (JR-T-068f).</summary>
+        public const float ReleaseMarginMin = 1f;
+
+        /// <summary>
+        /// Assumed upper bound (m/s²) of a car's own acceleration at merge speeds (the copy accelerates at
+        /// InverseSmoothStep(maxSpeed, 0, v) * m_Acceleration, highest from standstill). With <see cref="NavEvalPeriod"/>
+        /// it gives the speed a released car can gain before its next evaluation (JR-T-068f).
+        /// </summary>
+        public const float ReleaseAccel = 4f;
+
+        /// <summary>How far (m/s) above the car's current speed a cap must be before the car is released (no cap):
+        /// max(<see cref="ReleaseMarginMin"/>, <see cref="ReleaseAccel"/> * period) = 1.07 m/s at the game's period. A
+        /// released car cannot gain more than this before its next evaluation, so it cannot overtake the curve.</summary>
+        public static float ReleaseMargin(float period) => Math.Max(ReleaseMarginMin, ReleaseAccel * Math.Max(0f, period));
 
         /// <summary>
         /// Plans one group. order = lane per slot (<see cref="ZipState.Order"/>); dist[i][k], speed[i][k], length[i][k] =
@@ -104,7 +121,8 @@ namespace JunctionRules.Zipper
         }
 
         /// <summary>The cap for a car at <paramref name="v"/> m/s, limited as described on the class;
-        /// <see cref="TurnLogic.None"/> when it would not slow the car or is at or above <paramref name="limit"/>.</summary>
+        /// <see cref="TurnLogic.None"/> when it is at or above <paramref name="limit"/> or at least
+        /// <see cref="ReleaseMargin"/> above <paramref name="v"/>.</summary>
         public static float Cap(float gap, float vLeader, float v, float limit, float minGap, float rate, float period)
         {
             // the car holds the cap until its next evaluation: judge it by the gap at that moment, so the car is never
@@ -112,7 +130,8 @@ namespace JunctionRules.Zipper
             float cap = Target(GapAhead(gap, vLeader, v, period), vLeader, minGap, rate);
             cap = Math.Max(cap, v - Math.Max(0f, rate) * Math.Max(0f, period));
             cap = Math.Max(cap, 0f);
-            return cap >= v || cap >= limit ? TurnLogic.None : cap;
+            // release only with room to spare: cap >= v alone freed a stopped car behind a stopped leader (0 >= 0)
+            return cap >= limit || cap >= v + ReleaseMargin(period) ? TurnLogic.None : cap;
         }
 
         /// <summary>The gap (m) at the car's next speed evaluation, <paramref name="period"/> s from now, if both cars keep

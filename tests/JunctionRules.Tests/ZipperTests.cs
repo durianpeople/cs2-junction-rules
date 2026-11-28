@@ -348,7 +348,9 @@ namespace JunctionRules.Tests
             float v60 = 60f / 3.6f, v40 = 40f / 3.6f;
             Check(Math.Abs(ZipPlanner.EasingStart(v60, v40, 1.2f, 0f) - 12.86f) < 0.01f, "easing: 60 behind 40 km/h, the formula's (dv)^2/2a = 12.86 m");
             Check(Math.Abs(ZipPlanner.EasingStart(v60, v40, 1.2f, ZP) - 14.34f) < 0.01f, "easing: with the 16/60 s look-ahead it starts 14.34 m above G");
-            Check(ZipPlanner.Cap(ZG + 14.5f, v40, v60, 20f, ZG, 1.2f, ZP) == N && ZipPlanner.Cap(ZG + 14.2f, v40, v60, 20f, ZG, 1.2f, ZP) != N, "easing: uncapped at G + 14.5 m, capped at G + 14.2 m");
+            // JR-T-068f: a cap that does not slow the car may now be held (release margin), so easing = the cap slowing it
+            float e145 = ZipPlanner.Cap(ZG + 14.5f, v40, v60, 20f, ZG, 1.2f, ZP), e142 = ZipPlanner.Cap(ZG + 14.2f, v40, v60, 20f, ZG, 1.2f, ZP);
+            Check((e145 == N || e145 >= v60) && e142 != N && e142 < v60, "easing: not slowed at G + 14.5 m, slowed at G + 14.2 m");
             Check(Near(ZipPlanner.GapAhead(10f, 10f, 16f, ZP), 10f - 6f * ZP) && ZipPlanner.GapAhead(10f, 12f, 8f, ZP) == 10f, "easing: look-ahead gap closes by (v - vL) * period, an opening gap is not credited");
             Check(ZipPlanner.EasingStart(10f, 12f, 1.2f, ZP) == 0f, "easing: a slower car never starts easing");
             // test 4: a slower or far-behind car is not capped
@@ -395,6 +397,83 @@ namespace JunctionRules.Tests
                 new IList<float>[] { new float[0], new float[0] }, new[] { 20f, 20f }, ZG, ZA, ZP, caps, gaps, ref work);
             Check(capped == 0 && caps[0].Count == 0, "planner: empty group");
             Check(ZipPlanner.NavEvalFrames == 16 && Near(ZipPlanner.NavEvalPeriod, 16f / 60f), "decel: period pinned to 16 frames = 0.267 s (the car's navigation evaluation interval)");
+            ZipReleaseTests();
+        }
+
+        /// <summary>Two cars in two lanes over <paramref name="seconds"/>: the leader at vL(t); the follower starts at
+        /// <paramref name="v0"/> and wants <paramref name="vWant"/>, accelerating at most <paramref name="accel"/> and never
+        /// above its cap (the copy's m_MaxSpeed). Tracks the smallest gap and the worst excess of the follower's speed over
+        /// the easing curve (max(Target at the gap, v - a * period)) at each evaluation.</summary>
+        private static void FollowAccel(float gap0, Func<float, float> vL, float v0, float vWant, float accel, float seconds,
+            out float minGap, out float maxOver, out float gapEnd, out float vEnd, out int released)
+        {
+            const float len = 4.5f, limit = 20f;
+            float dL = 20f, dF = 20f + len + gap0, v = v0;
+            minGap = float.MaxValue; maxOver = float.MinValue; released = 0;
+            var z = new ZipState();
+            var caps = new[] { new List<float>(), new List<float>() };
+            var gaps = new[] { new List<float>(), new List<float>() };
+            int[] work = null;
+            var ids = new IList<long>[] { new List<long> { 1 }, new List<long> { 1001 } };
+            for (float t = 0f; t < seconds; t += ZP)
+            {
+                float vl = Math.Max(0f, vL(t));
+                var dist = new IList<float>[] { new List<float> { dL }, new List<float> { dF } };
+                z.Step(dist, ids, false, false);
+                ZipPlanner.Plan(z.Order, dist, new IList<float>[] { new[] { vl }, new[] { v } }, new IList<float>[] { new[] { len }, new[] { len } },
+                    new[] { limit, limit }, ZG, ZA, ZP, caps, gaps, ref work);
+                float cap = caps[1][0];
+                if (cap == N) released++;
+                float next = Math.Min(Math.Min(limit, vWant), v + accel * ZP);
+                if (cap != N) next = Math.Min(next, cap);
+                // the curve as the planner drives it: Target at the gap, or v - a * period while easing down to it
+                maxOver = Math.Max(maxOver, next - Math.Max(ZipPlanner.Target(ZipPlanner.Gap(dF, dL, len), vl, ZG, ZA), v - ZA * ZP));
+                dF -= (v + next) * 0.5f * ZP;
+                dL -= vl * ZP;
+                v = next;
+                minGap = Math.Min(minGap, ZipPlanner.Gap(dF, dL, len));
+            }
+            gapEnd = ZipPlanner.Gap(dF, dL, len);
+            vEnd = v;
+        }
+
+        /// <summary>JR-T-068f: the cap is released only with room to spare (cap &gt;= limit or cap &gt;= v + margin), so a
+        /// stopped or crawling follower cannot creep below G and an accelerating car stays on the curve.</summary>
+        private static void ZipReleaseTests()
+        {
+            Check(Near(ZipPlanner.ReleaseMargin(ZP), 4f * ZP) && ZipPlanner.ReleaseMargin(0f) == 1f && ZipPlanner.ReleaseMargin(0.1f) == 1f, "release: margin = max(1 m/s, 4 m/s^2 * period) = 1.07 m/s at 16/60 s");
+            // the defect: a stopped car behind a stopped leader at G was freed (cap 0 >= v 0)
+            Check(ZipPlanner.Cap(ZG, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower at G behind a stopped leader keeps cap 0");
+            Check(ZipPlanner.Cap(ZG - 1f, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower under G behind a stopped leader keeps cap 0");
+            float c1 = ZipPlanner.Cap(ZG + 0.3f, 0f, 0f, 20f, ZG, ZA, ZP);
+            Check(c1 != N && c1 < ZipPlanner.ReleaseMargin(ZP), "release: stopped follower just over G keeps a small cap (" + c1.ToString("0.00") + " m/s), not freed");
+            // stopped leader, stopped follower at G: no creep over 20 s of evaluations
+            FollowAccel(ZG, t => 0f, 0f, 14f, 3f, 20f, out float minGap, out float over, out float gapEnd, out float vEnd, out int rel);
+            Check(rel == 0 && vEnd == 0f && Math.Abs(gapEnd - ZG) < 1e-4f && minGap >= ZG - 1e-4f, "release: stopped behind stopped at G, no creep (gap " + gapEnd.ToString("0.000") + ", released " + rel + ")");
+            // stopped follower a little over G behind a stopped leader: closes to G on the curve, never under it
+            FollowAccel(ZG + 2f, t => 0f, 0f, 14f, 3f, 30f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: stopped behind stopped from G + 2 m, closes on the curve (min gap " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            // crawling leader (1 m/s): the follower stays on/under the curve, the gap never below G
+            FollowAccel(ZG, t => 1f, 0f, 14f, 3f, 40f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.1f && over <= 0.01f, "release: crawling leader 1 m/s from G, gap never below G (cm dither) (min " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            Check(Math.Abs(vEnd - 1f) < 0.3f && gapEnd < ZG + 1f, "release: behind a crawling leader the follower crawls at its speed near G (v " + vEnd.ToString("0.00") + ", gap " + gapEnd.ToString("0.00") + ")");
+            // stop-go leader (1 m/s for 2 s, stopped for 2 s): no sawtooth below G
+            // the leader stops instantly, the follower at <= 1 m/s eases at a: it may dip 1^2/2a + 1 * period = 0.68 m once,
+            // but the dip must not deepen cycle after cycle (1.10.1: 2.2 m and the car crept on in every stopped phase)
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 20f, out float minGap20, out over, out gapEnd, out vEnd, out rel);
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 40f, out minGap, out float over40, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.7f && Math.Abs(minGap - minGap20) < 0.06f && Math.Max(over, over40) <= 0.01f, "release: stop-go leader, no sawtooth below G (min " + minGap20.ToString("0.000") + " at 20 s, " + minGap.ToString("0.000") + " at 40 s)");
+            // accelerating car catching up (from 6 m/s, wants 16, accel 4 = the release bound) behind 10 m/s, gap 25 m
+            FollowAccel(25f, t => 10f, 6f, 16f, 4f, 60f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: accelerating car stays on the curve while catching up (min " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            Check(Math.Abs(gapEnd - ZG) < 0.5f && Math.Abs(vEnd - 10f) < 0.5f, "release: the accelerating car settles at G and the leader's speed");
+            // from standstill behind a moving leader at G (the queue starts): follows on the curve, never under G
+            FollowAccel(ZG, t => Math.Min(10f, 1.5f * t), 0f, 14f, 3f, 40f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: queue start, the follower trails its accelerating leader without closing under G (min " + minGap.ToString("0.000") + ")");
+            // ruling 3 stays: slower and far-behind cars are released (cases repeated with the margin)
+            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA, ZP) == N, "release: slower, far-behind and at-limit cars still have no cap");
+            FollowAccel(120f, t => 10f, 16f, 16f, 1.5f, 3f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(rel == (int)Math.Ceiling(3f / ZP) && vEnd == 16f, "release: a far-behind car is never capped while far behind (released " + rel + ")");
         }
 
         private static void ZipPriorityTests()
