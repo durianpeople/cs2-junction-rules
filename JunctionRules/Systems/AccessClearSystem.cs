@@ -3664,15 +3664,15 @@ namespace JunctionRules.Systems
                 if (cor.Closed != 0) m_B.Add(AccessClearCounts.KeysClosed, 1);
             }
 
+            /// <summary>JR-T-078 step 2: some car's lanes named this key this update (an index past the map or a recycled index: taken).</summary>
+            private bool Taken(Entity key) => (uint)key.Index >= (uint)m_Taken.Length || m_Taken[key.Index] == m_TakenStamp;
+
             /// <summary>
             /// JR-T-065b (step 3): the last update's corridor of this mouth key into this slot (header; payload only when closed) when
             /// Core CorridorPlan.Reusable says so (it was a mouth then, built at least 1 and fewer than AccessCorridor.ReuseFrames frames
             /// ago) and its closing car still exists (CorridorPlan.CarGone: one lookup, for a candidate only). Its verdict, car, points
             /// and lanes are the build's; its Frame stays the build frame; the readout's car-row counts are the build's own walker's.
             /// </summary>
-            /// <summary>JR-T-078 step 2: some car's lanes named this key this update (an index past the map or a recycled index: taken).</summary>
-            private bool Taken(Entity key) => (uint)key.Index >= (uint)m_Taken.Length || m_Taken[key.Index] == m_TakenStamp;
-
             private bool Reused(Entity key, ref Corridor cor, ref CorridorBody body)
             {
                 if (!m_PrevKeyIndex.TryGetValue(key, out int px)) return false;
