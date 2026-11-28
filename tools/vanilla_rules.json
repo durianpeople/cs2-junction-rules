@@ -347,7 +347,7 @@
         "files": {
           "JunctionRules/Vanilla/JRCarLaneSpeedIterator.cs": 2
         },
-        "reason": "1.10.0 (JR-T-067, zipper merge as a JR module): a ZipperView field (this car's zipper verdict and the active groups' source-lane pairs, default off) and, in CheckOverlappingLanes right after S2-13, the turn-taking: on an overlap between two source lanes of one active zipper group, for the car's verdict lane, the stock merge delta (num9, LaneOverlap.m_PriorityDelta) is swapped for the zipper's (my turn -1, yield +1, 0 while requestSpace); a signal or sign override (num8 != 0) always wins. Junction Rules never writes LaneOverlap. Off = one bool test."
+        "reason": "1.10.0 (JR-T-067, zipper merge as a JR module): a ZipperView field (this car's zipper verdict and the active groups' source-lane pairs, default off) and, in CheckOverlappingLanes right after S2-13, the turn-taking: on an overlap between two source lanes of one active zipper group, for the car's verdict lane, the stock merge delta (num9, LaneOverlap.m_PriorityDelta) is swapped for the zipper's (my turn -1, yield +1, 0 while requestSpace); a signal or sign override (num8 != 0) always wins. JR-T-067f: the same zipper delta goes into the local laneOverlap copy (never the buffer) for the stock ease-off branch after the reservation test, so it eases a yielding zipper car and never a my-turn one; other overlaps unchanged. The zipper never writes LaneOverlap. Off = one bool test."
       },
       "S2-62": {
         "files": {

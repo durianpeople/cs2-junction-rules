@@ -26,9 +26,9 @@ namespace JunctionRules.Zipper
     //   type, and BufferElementDataSerializer writes one Begin/End block per type (BufferElementDataSerializer.cs 34, 96),
     //   so every later component reads from the right place.
     // - The game's LaneOverlap buffer is IEmptySerializable (Game.Net/LaneOverlap.cs) and LaneOverlapSystem rebuilds all
-    //   of it after a load (m_Loaded -> m_UpdateAll, Game.Net/LaneOverlapSystem.cs 1899-1954), so no priority this mod
-    //   of it after a load; Junction Rules never writes LaneOverlap at all (turn-taking is decided inside its own car
-    //   driving copy, Vanilla/JRCarLaneSpeedIterator.cs S2-61), so without the mod the junction is stock again.
+    //   of it after a load (m_Loaded -> m_UpdateAll, Game.Net/LaneOverlapSystem.cs 1899-1954). The zipper never writes
+    //   LaneOverlap at all (turn-taking is decided inside Junction Rules' own car driving copy,
+    //   Vanilla/JRCarLaneSpeedIterator.cs S2-61), so without the mod the junction is stock again.
     // JR-T-067 (1.10.0): a new type name in Junction Rules (JunctionRules.Zipper.ZipperLink). It deliberately does NOT
     // read the Zipper Merge mod's saved buffer (no FormerlySerializedAs, no 0.1.0 migration): zippers are drawn again
     // with the Junction Rules tool.

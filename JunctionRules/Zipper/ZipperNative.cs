@@ -124,5 +124,17 @@ namespace JunctionRules.Zipper
             if (!m_Pairs.Contains(new LanePair { A = lane, B = other })) return num6;
             return ZipPriority.Adjust(num6, m_Verdict.Kind, num8, num9, requestSpace);
         }
+
+        /// <summary>
+        /// The priority delta of the overlap of <paramref name="lane"/> with <paramref name="other"/> as the stock ease-off
+        /// branch should read it (S2-61): the zipper's delta (Core/ZipPriority.EaseDelta) for the same pairs and verdicts
+        /// as <see cref="Priority"/>, otherwise <paramref name="stockDelta"/> unchanged.
+        /// </summary>
+        public int EaseDelta(Entity lane, Entity other, int num8, int stockDelta, bool requestSpace)
+        {
+            if (!m_On || m_Verdict.Kind == ZipPriority.KindNone || m_Verdict.Lane != lane) return stockDelta;
+            if (!m_Pairs.Contains(new LanePair { A = lane, B = other })) return stockDelta;
+            return ZipPriority.EaseDelta(m_Verdict.Kind, num8, stockDelta, requestSpace);
+        }
     }
 }

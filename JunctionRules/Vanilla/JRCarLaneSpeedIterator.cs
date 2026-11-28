@@ -1408,10 +1408,11 @@ public struct JRCarLaneSpeedIterator
 					// JR-STAGE2 BEGIN S2-13: turning across oncoming traffic gives way (0.2.4, owner ruling 14 Nov 2026): rule's priority delta for a turn across the oncoming straight
 					num6 = m_JR.TurnAcrossPriority(jrInScope, m_Lane, num6, num8, num9, requestSpace, ref m_CarLaneData, ref m_LaneReservationData);
 					// JR-STAGE2 END
-					// JR-STAGE2 BEGIN S2-61: zipper merge turn-taking: between two source lanes of an active zipper group the stock merge delta is swapped for the zipper's (my turn -1, yield +1; a traffic signal / yield override (num8) wins; sign priority between the two lanes is replaced; Zipper/Core/ZipPriority.cs)
+					// JR-STAGE2 BEGIN S2-61: zipper merge turn-taking: between two source lanes of an active zipper group the stock merge delta is swapped for the zipper's (my turn -1, yield +1; a traffic signal / yield override (num8) wins; sign priority between the two lanes is replaced; Zipper/Core/ZipPriority.cs); JR-T-067f: the local laneOverlap copy (never the buffer) takes the same zipper delta for the stock ease-off branch below
 					if (m_Zip.m_On)
 					{
 						num6 = m_Zip.Priority(lane, m_Lane, num6, num8, num9, requestSpace);
+						laneOverlap.m_PriorityDelta = (sbyte)m_Zip.EaseDelta(lane, m_Lane, num8, laneOverlap.m_PriorityDelta, requestSpace);
 					}
 					// JR-STAGE2 END
 					// JR-STAGE2 BEGIN S2-12: arrival-time projection (0.2.3): cars on the lanes feeding this conflicting lane as virtual reservations, stock reservation test (0.2.4: minus cars stopping at this lane's red / amber; deciding car only, memo, cap)

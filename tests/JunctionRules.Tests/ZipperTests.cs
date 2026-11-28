@@ -199,7 +199,8 @@ namespace JunctionRules.Tests
             }
             order = new List<int>();
             TurnLogic.ZipOrder(turn, -1, new bool[n], etas, order, 8);
-            ZipPlanner.Plan(order, dist, speed, limit, gap, period, caps);
+            int[] work = null;
+            ZipPlanner.Plan(order, dist, speed, limit, gap, period, caps, ref work);
             return caps;
         }
 
@@ -208,7 +209,7 @@ namespace JunctionRules.Tests
         private static void ZipPlannerTests()
         {
             const float N2 = TurnLogic.None;
-            const float P = 4f / 60f;   // the planner period in the game (every 4 frames)
+            const float P = ZipPlanner.NavEvalPeriod;   // the decel period in the game: a car's speed is re-evaluated every 16 frames
             // lone car (the other source empty): never capped
             var c = ZPlan(1.6f, P, out var o, -1, new[] { (100f, 10f) }, new (float, float)[0]);
             Check(c[0][0] == N2 && c[1].Count == 0, "planner: lone car, no cap");
@@ -252,9 +253,49 @@ namespace JunctionRules.Tests
             Check(wasCapped && c[1][0] == N2, "planner: rival leaves -> cap lifted at the next plan");
             // order with an out-of-range lane index or more slots than cars is ignored safely
             var caps = new[] { new List<float>(), new List<float>() };
+            int[] work = new int[2];
+            int[] work0 = work;
             int capped = ZipPlanner.Plan(new List<int> { 0, 1, 5, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
-                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps);
+                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref work);
             Check(capped == 1 && caps[1].Count == 1, "planner: bad slots ignored");
+            // JR-T-067f (F3): the per-group scratch array is reused (no allocation per plan) and cleared between plans
+            capped = ZipPlanner.Plan(new List<int> { 0, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
+                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref work);
+            Check(ReferenceEquals(work, work0) && capped == 1 && caps[1][0] != N2, "planner: scratch array reused across plans, cleared each time");
+            int[] small = new int[1];
+            ZipPlanner.Plan(new List<int> { 0, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
+                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref small);
+            Check(small.Length >= 2, "planner: a too-short scratch array is grown once");
+            ZipDecelTests();
+        }
+
+        /// <summary>JR-T-067f (review F1): the cap's decel period is the car's navigation evaluation period (16 frames), so
+        /// the real slow-down per second is about MaxDecel = 1.2 m/s^2, not a quarter of it.</summary>
+        private static void ZipDecelTests()
+        {
+            const float N2 = TurnLogic.None;
+            Check(ZipPlanner.NavEvalFrames == 16 && Near(ZipPlanner.NavEvalPeriod, 16f / 60f), "decel: period pinned to 16 frames = 0.267 s (the car's navigation evaluation interval)");
+            // one evaluation: a 15 m/s car with a far later slot is capped MaxDecel * 16/60 below its speed
+            float cap1 = ZipPlanner.Cap(200f, 60f, 15f, 20f, ZipPlanner.NavEvalPeriod);
+            Check(cap1 != N2 && Near(cap1, 15f - 1.2f * 16f / 60f), "decel: one evaluation drops the cap 0.32 m/s");
+            Check(Near((15f - cap1) / ZipPlanner.NavEvalPeriod, 1.2f), "decel: per-evaluation drop / evaluation period = 1.2 m/s^2");
+            // repeated evaluations: the car holds each cap for one evaluation period; measured per-second rate ~1.2 m/s^2
+            float v = 15f, t = 0f, d = 200f, slot = 60f;
+            for (int e = 0; e < 15; e++)
+            {
+                float cap = ZipPlanner.Cap(d, slot, v, 20f, ZipPlanner.NavEvalPeriod);
+                if (cap == N2) break;
+                float dt = ZipPlanner.NavEvalPeriod;
+                d -= (v + cap) * 0.5f * dt;
+                slot -= dt;
+                v = cap;
+                t += dt;
+            }
+            float rate = (15f - v) / t;
+            Check(t > 3.9f && rate > 1.15f && rate < 1.25f, "decel: over 15 evaluations (4 s) the real slow-down is ~1.2 m/s^2 (got " + rate.ToString("0.00") + ")");
+            // the old planner-interval period (4 frames) would give only ~0.3 m/s^2: guard against it coming back
+            float old = (15f - ZipPlanner.Cap(200f, 60f, 15f, 20f, 4f / 60f)) / ZipPlanner.NavEvalPeriod;
+            Check(old < 0.35f, "decel: a 4-frame period would ease off only ~0.3 m/s^2 per second (the bug the pin guards)");
         }
 
         private static void ZipPriorityTests()
@@ -271,6 +312,11 @@ namespace JunctionRules.Tests
             Check(ZipPriority.Adjust(p - 1, ZipPriority.KindMyTurn, 2, 1, false) == p - 1, "priority: a signal override (num8 != 0) wins, num6 unchanged");
             Check(ZipPriority.Adjust(p - 1, ZipPriority.KindNone, 0, 1, false) == p - 1, "priority: no verdict leaves num6 unchanged");
             Check(ZipPriority.Adjust(p - 1, 7, 0, 1, false) == p - 1, "priority: unknown kind leaves num6 unchanged");
+            // JR-T-067f (F2): the stock ease-off branch reads the zipper delta for linked lanes, the stock one otherwise
+            Check(ZipPriority.EaseDelta(ZipPriority.KindMyTurn, 0, 1, false) == -1, "ease: my turn never eased (stock +1 -> -1)");
+            Check(ZipPriority.EaseDelta(ZipPriority.KindYield, 0, -1, false) == 1, "ease: yielding car eased (stock -1 -> +1)");
+            Check(ZipPriority.EaseDelta(ZipPriority.KindYield, 0, 1, true) == 0, "ease: yield while asking for space reads 0 (as the main path)");
+            Check(ZipPriority.EaseDelta(ZipPriority.KindMyTurn, -1, 1, false) == 1 && ZipPriority.EaseDelta(ZipPriority.KindNone, 0, 1, false) == 1 && ZipPriority.EaseDelta(7, 0, -1, false) == -1, "ease: signal override / no verdict / unknown kind keep the stock delta");
             // limits
             Check(ZipperLimits.PlanFrom(10f) == ZipperLimits.PlanFromMin && ZipperLimits.PlanFrom(999f) == ZipperLimits.PlanFromMax && ZipperLimits.PlanFrom(float.NaN) == ZipperLimits.PlanFromDefault, "limits: plan from clamped, NaN = default");
             Check(ZipperLimits.Gap(0.2f) == ZipperLimits.GapMin && ZipperLimits.Gap(9f) == ZipperLimits.GapMax && ZipperLimits.Gap(float.PositiveInfinity) == ZipperLimits.GapDefault, "limits: gap clamped, infinity = default");
@@ -313,6 +359,12 @@ namespace JunctionRules.Tests
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             int Count(string t, string id) => System.Text.RegularExpressions.Regex.Matches(t, @"// JR-STAGE2 BEGIN " + id + @"\b").Count;
             Check(Count(iter, "S2-61") == 2 && iter.Contains("m_Zip.Priority(lane, m_Lane, num6, num8, num9, requestSpace)"), "repo: S2-61 (2 blocks) swaps the merge delta in CheckOverlappingLanes");
+            int s61 = iter.LastIndexOf("// JR-STAGE2 BEGIN S2-61", StringComparison.Ordinal);
+            int ease = iter.IndexOf("laneOverlap.m_PriorityDelta = (sbyte)m_Zip.EaseDelta(lane, m_Lane, num8, laneOverlap.m_PriorityDelta, requestSpace);", StringComparison.Ordinal);
+            int easeEnd = s61 >= 0 ? iter.IndexOf("// JR-STAGE2 END", s61, StringComparison.Ordinal) : -1;
+            int stockEase = iter.IndexOf("else if (math.select(math.select(laneOverlap.m_PriorityDelta, yieldOverride, num8 != 0), 1, (laneOverlap.m_Flags & OverlapFlags.Slow) != 0) > 0)", StringComparison.Ordinal);
+            Check(ease > s61 && ease < easeEnd && stockEase > easeEnd, "repo: S2-61 hands the zipper delta to the stock ease-off branch via the local laneOverlap copy (JR-T-067f F2)");
+            Check(System.Text.RegularExpressions.Regex.IsMatch(iter, @"LaneOverlap laneOverlap = bufferData\[i\];"), "repo: the iterator's laneOverlap is a local copy (the ease delta never reaches the buffer)");
             Check(iter.IndexOf("// JR-STAGE2 BEGIN S2-13", StringComparison.Ordinal) >= 0 && iter.LastIndexOf("m_Zip.Priority(", StringComparison.Ordinal) > iter.IndexOf("// JR-STAGE2 BEGIN S2-13", StringComparison.Ordinal), "repo: S2-61 runs after S2-13");
             Check(Count(nav, "S2-62") == 4 && nav.Contains("JunctionRules.Zipper.ZipperBridge.Readers = JobHandle.CombineDependencies(JunctionRules.Zipper.ZipperBridge.Readers, jobHandle)"), "repo: S2-62 (4 blocks) hands the verdicts in and registers the job as reader");
             Check(System.Text.RegularExpressions.Regex.IsMatch(nav, @"\[ReadOnly\]\s*public NativeParallelHashMap<Entity, JunctionRules\.Zipper\.ZipVerdict> m_JRZipVerdicts") && System.Text.RegularExpressions.Regex.IsMatch(nav, @"\[ReadOnly\]\s*public NativeParallelHashSet<JunctionRules\.Zipper\.LanePair> m_JRZipPairs"), "repo: the navigation job reads the verdicts [ReadOnly]");
@@ -327,6 +379,10 @@ namespace JunctionRules.Tests
             int reg = mod.IndexOf("Zipper.ZipperRegistration.Register(updateSystem)", StringComparison.Ordinal);
             Check(reg > 0 && mod.LastIndexOf("if (Gate.CopyAllowed)", reg, StringComparison.Ordinal) > mod.LastIndexOf("Boxes.BoxRegistration.Register", reg, StringComparison.Ordinal), "repo: the zipper is registered only when the gate allows the copy");
             string planner = File.ReadAllText(Path.Combine(zdir, "ZipperPlannerSystem.cs"));
+            Check(planner.Contains("gap, ZipPlanner.NavEvalPeriod, rt.Caps, ref rt.PlanWork)") && !planner.Contains("kInterval / 60f"), "repo: Publish plans with the navigation evaluation period and the group's reusable scratch (JR-T-067f F1, F3)");
+            Check(nav.Contains("frameIndex % " + ZipPlanner.NavEvalFrames + ";"), "repo: the navigation copy evaluates each car every NavEvalFrames frames");
+            string zp = File.ReadAllText(Path.Combine(zdir, "Core", "ZipPlanner.cs"));
+            Check(System.Text.RegularExpressions.Regex.Matches(zp, @"new int\[").Count == 1 && zp.Contains("if (work == null || work.Length < n) work = new int[n];"), "repo: ZipPlanner.Plan allocates only when the caller's scratch is too short");
             Check(planner.Contains("ZipperOptions.CopyDrives") && planner.Contains("ZipperBridge.BeginWrite()") && planner.Contains("ZipperBridge.Release()"), "repo: the planner acts only while the copy drives, completes readers before writing, frees on destroy");
             string mjs = File.ReadAllText(Path.Combine(root, "JunctionRules", "UI", "JunctionRules.mjs"));
             Check(mjs.Contains("\"toggleZipperTool\"") && mjs.Contains("\"zipperToolActive\"") && mjs.Contains("append(\"GameTopLeft\", ZipperButton)"), "repo: zipper toolbar button bound to the UI system");

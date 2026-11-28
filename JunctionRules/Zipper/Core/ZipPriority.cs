@@ -33,6 +33,18 @@ namespace JunctionRules.Zipper
             if (signalOverride != 0 || (kind != KindMyTurn && kind != KindYield)) return priority;
             return priority + stockDelta - Delta(kind, requestSpace);
         }
+
+        /// <summary>
+        /// The overlap delta the stock "ease off" branch reads (CheckOverlappingLanes, after the reservation test: a
+        /// positive delta brakes the car to half the limit), with the zipper's delta in place of the stock one between two
+        /// linked source lanes, exactly as <see cref="Adjust"/> does on the main path: a signal override (num8 != 0) or no
+        /// verdict leaves the stock delta. JR-T-067f (review F2).
+        /// </summary>
+        public static int EaseDelta(byte kind, int signalOverride, int stockDelta, bool requestSpace)
+        {
+            if (signalOverride != 0 || (kind != KindMyTurn && kind != KindYield)) return stockDelta;
+            return Delta(kind, requestSpace);
+        }
     }
 
     /// <summary>Ranges and defaults of the "Zipper merge" settings (unit-tested; read by the settings and the planner).</summary>

@@ -15,7 +15,7 @@ using UnityEngine.Scripting;
 namespace JunctionRules.Zipper
 {
     /// <summary>
-    /// JR-T-067 (1.10.0): the zipper planner. Junction Rules never writes Game.Net.LaneOverlap: the turn-taking and the
+    /// JR-T-067 (1.10.0): the zipper planner. The zipper never writes Game.Net.LaneOverlap: the turn-taking and the
     /// smooth approach act inside its own driving copy only. Every 4 simulation steps, on the main thread, ahead of car
     /// navigation (the copy runs after CarNavigationSystem.Actions), for every active zipper group it
     /// - finds the cars of all source lanes within "Plan from" metres (on the source lane and the lanes upstream of it,
@@ -79,6 +79,8 @@ namespace JunctionRules.Zipper
             public float[] HeadEta = new float[0];
             public bool[] Present = new bool[0];
             public int[] Rank = new int[0];
+            /// <summary>ZipPlanner.Plan's per-lane scratch (reused every pass, JR-T-067f).</summary>
+            public int[] PlanWork = new int[0];
             public Entity[] PrevFront = new Entity[0];
             public float[] PrevFrontDist = new float[0];
             public readonly ZipState Zip = new ZipState();
@@ -312,6 +314,7 @@ namespace JunctionRules.Zipper
                 rt.HeadEta = new float[n];
                 rt.Present = new bool[n];
                 rt.Rank = new int[n];
+                rt.PlanWork = new int[n];
                 rt.PrevFront = new Entity[n];
                 rt.PrevFrontDist = new float[n];
                 for (int i = 0; i < n; i++)
@@ -489,7 +492,7 @@ namespace JunctionRules.Zipper
         private int Publish(GroupRuntime rt, float gap)
         {
             int n = rt.Sources.Count;
-            int capped = ZipPlanner.Plan(m_Order, rt.Dist, rt.Speeds, rt.Limit, gap, kInterval / 60f, rt.Caps);
+            int capped = ZipPlanner.Plan(m_Order, rt.Dist, rt.Speeds, rt.Limit, gap, ZipPlanner.NavEvalPeriod, rt.Caps, ref rt.PlanWork);
             for (int i = 0; i < n; i++)
                 for (int j = 0; j < n; j++)
                     if (i != j) ZipperBridge.AddPair(rt.Sources[i], rt.Sources[j]);
