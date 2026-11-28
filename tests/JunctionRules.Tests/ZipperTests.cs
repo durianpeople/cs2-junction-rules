@@ -2,6 +2,8 @@
 // trip and forward-compatible skip, lane matching and the tool toggle, zip order, turn steps; the priority-delta and
 // LaneOverlap pair-state tests are gone with that code) plus the smooth zip planner (Zipper/Core/ZipPlanner.cs) and repo
 // pins (JR never writes LaneOverlap; the S2-61/S2-62 driving-copy blocks; settings defaults).
+// JR-T-068 (1.10.1): merge order by distance with the no-overtaking lock, ties alternating / round-robin, gap-based
+// easing to the minimum gap at the easing rate (tests 1-10 of the brief), the new limits and the settings migration.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -121,59 +123,145 @@ namespace JunctionRules.Tests
 
         private const float N = TurnLogic.None;
 
-        private static string Order(int turn, int prev, bool[] served, params float[][] etas)
+        /// <summary>Per-lane distance lists; ids = lane * 1000 + k + 1 (stable while the same cars stay).</summary>
+        private static IList<float>[] ZD(params float[][] lanes)
         {
-            var lists = new IList<float>[etas.Length];
-            for (int i = 0; i < etas.Length; i++) lists[i] = etas[i];
-            var order = new List<int>();
-            TurnLogic.ZipOrder(turn, prev, served, lists, order, 8);
-            return string.Concat(order.ConvertAll(k => ((char)('A' + k)).ToString()));
+            var d = new IList<float>[lanes.Length];
+            for (int i = 0; i < lanes.Length; i++) d[i] = new List<float>(lanes[i]);
+            return d;
         }
 
+        private static IList<long>[] ZIds(IList<float>[] d, int[] first = null)
+        {
+            var ids = new IList<long>[d.Length];
+            for (int i = 0; i < d.Length; i++)
+            {
+                var l = new List<long>();
+                for (int k = 0; k < d[i].Count; k++) l.Add(i * 1000 + (first == null ? 0 : first[i]) + k + 1);
+                ids[i] = l;
+            }
+            return ids;
+        }
+
+        private static string Letters(List<int> order) => string.Concat(order.ConvertAll(k => ((char)('A' + k)).ToString()));
+
+        /// <summary>One fresh step: the merge order for these lanes.</summary>
+        private static string Order(params float[][] lanes)
+        {
+            var z = new ZipState();
+            var d = ZD(lanes);
+            z.Step(d, ZIds(d), false, false);
+            return Letters(z.Order);
+        }
+
+        /// <summary>Equal queues (spacing 7.5 m, lane i offset by i * 0.5 m): every step the turn lane's front car passes;
+        /// returns the sequence of turns.</summary>
+        private static string Drain(int lanes, int carsPerLane)
+        {
+            var z = new ZipState();
+            var lists = new List<float>[lanes];
+            var first = new int[lanes];
+            for (int i = 0; i < lanes; i++)
+            {
+                lists[i] = new List<float>();
+                for (int k = 0; k < carsPerLane; k++) lists[i].Add(1f + i * 0.5f + k * 7.5f);
+            }
+            var seq = new System.Text.StringBuilder();
+            bool passed = false;
+            for (int guard = 0; guard < lanes * carsPerLane + 2; guard++)
+            {
+                var d = new IList<float>[lanes];
+                for (int i = 0; i < lanes; i++) d[i] = lists[i];
+                z.Step(d, ZIds(d, first), passed, false);
+                if (z.Turn < 0) break;
+                seq.Append((char)('A' + z.Turn));
+                lists[z.Turn].RemoveAt(0);
+                first[z.Turn]++;
+                passed = true;
+            }
+            return seq.ToString();
+        }
+
+        /// <summary>JR-T-068: merge order by distance to the merge point, the no-overtaking lock, ties, rounds.</summary>
         private static void ZipperOrderTests()
         {
-            bool[] s2 = new bool[2], s3 = new bool[3];
-            // 2 lanes: strict alternation; the first car to arrive goes first
-            Check(Order(-1, -1, s2, new[] { 1f, 2f, 3f }, new[] { 1.5f }) == "ABAA", "zip: alternate, then the other lane just flows");
-            Check(Order(-1, -1, s2, new[] { 5f }, new[] { 1f }) == "BA", "zip: arrival decides who starts");
-            Check(Order(-1, -1, s2, new[] { 1f, 1.2f, 1.4f }, new[] { 9f, 9.5f, 10f }) == "ABABAB", "zip: alternation beats arrival");
-            Check(Order(-1, 0, s2, new[] { 1f }, new[] { 4f }) == "BA", "zip: the lane that went last does not go again");
-            Check(Order(0, -1, s2, new[] { 9f }, new[] { 1f, 2f }) == "ABB", "zip: the locked turn stays first");
-            // 3 lanes: round-robin in arrival order, never the same lane twice in a row
-            Check(Order(-1, -1, s3, new[] { 1f, 4f }, new[] { 2f, 5f }, new[] { 3f, 6f }) == "ABCABC", "zip3: rounds in arrival order");
-            Check(Order(-1, -1, s3, new[] { 1f, 1.1f }, new[] { 5f }, new[] { 6f }) == "ABCA", "zip3: each lane once per round");
-            Check(Order(-1, -1, s3, new[] { 3f, 9f }, new[] { 2f, 3f }, new[] { 1f, 8f }) == "CBABCA", "zip3: second round by arrival, no repeat at the round edge");
-            // empty lane: the other just flows
-            Check(Order(-1, -1, s2, new[] { 1f, 2f }, new float[0]) == "AA", "zip: empty lane");
-            Check(Order(-1, -1, s3, new[] { 1f, 2f }, new float[0], new[] { 1.5f }) == "ACA", "zip3: empty middle lane skipped");
-            Check(Order(-1, -1, s2, new float[0], new float[0]) == "", "zip: nobody");
-            // served lanes of the current round wait for the next round
-            Check(Order(-1, 0, new[] { true, false, false }, new[] { 1f }, new[] { 3f }, new[] { 2f }) == "CBA", "zip3: mid-round state respected");
-
+            // test 1 (the log case): the closer car goes first, by distance
+            var z = new ZipState();
+            var d = ZD(new[] { 12f }, new[] { 31.5f });
+            Check(z.Step(d, ZIds(d), false, false) == TurnReason.Planned && z.Turn == 0 && z.Pick == PickReason.Closest && Letters(z.Order) == "AB",
+                "order: closest to the merge point first (12 m before 31.5 m)");
+            // order by distance, not alternation: a lane with two cars ahead of the other lane's car keeps both
+            Check(Order(new[] { 5f, 12f }, new[] { 30f }) == "AAB", "order: two closer cars in one lane both go before a far car");
+            Check(Order(new[] { 30f }, new[] { 5f }) == "BA", "order: lane index does not matter, distance does");
+            // test 6: a tie (front cars within 3 m): the lane that did not go last goes first
+            z = new ZipState();
+            z.Reset(2);
+            z.Prev = 0;
+            z.Served[0] = true;
+            d = ZD(new[] { 10f }, new[] { 11.5f });
+            z.Step(d, ZIds(d), false, false);
+            Check(z.Turn == 1 && z.Pick == PickReason.TieAlternate, "order: tie -> the lane that did not go last (B after A)");
+            z = new ZipState();
+            z.Reset(2);
+            z.Prev = 1;
+            z.Served[1] = true;
+            z.Step(d, ZIds(d), false, false);
+            Check(z.Turn == 0 && z.Pick == PickReason.TieAlternate, "order: tie -> the lane that did not go last (A after B)");
+            Check(Order(new[] { 10f }, new[] { 13.5f }) == "AB" && Order(new[] { 13.5f }, new[] { 10f }) == "BA", "order: 3.5 m apart is no tie, closest first");
+            // test 7: queues in both lanes zip 1:1
+            Check(Order(new[] { 0.5f, 8f, 15.5f, 23f }, new[] { 1f, 8.5f, 16f, 23.5f }) == "ABABABAB", "order: two queues zip 1:1");
+            string two = Drain(2, 8);
+            Check(two == "ABABABABABABABAB", "order: two queues drained pass by pass stay 1:1 (" + two + ")");
+            // test 8: three lanes, round-robin
+            Check(Order(new[] { 1f, 9f }, new[] { 1.5f, 9.5f }, new[] { 2f, 10f }) == "ABCABC", "order3: level queues round-robin");
+            string three = Drain(3, 6);
+            Check(three == "ABCABCABCABCABCABC", "order3: three queues drained pass by pass stay round-robin (" + three + ")");
+            Check(Order(new[] { 1f, 2f }, new float[0], new[] { 1.5f }) == "ACA", "order3: empty middle lane skipped");
+            Check(Order(new[] { 1f, 2f }, new float[0]) == "AA" && Order(new float[0], new float[0]) == "", "order: one lane just flows; nobody -> empty");
+            // test 9: nearly level cars never flip once both are in the zone
+            z = new ZipState();
+            d = ZD(new[] { 40f }, new[] { 45f });
+            var ids = ZIds(d);
+            z.Step(d, ids, false, false);
+            Check(z.Turn == 0, "lock: A at 40 m before B at 45 m");
+            d = ZD(new[] { 35f }, new[] { 34f });
+            Check(z.Step(d, ids, false, false) == TurnReason.None && z.Turn == 0 && Letters(z.Order) == "AB", "lock: B creeps 1 m ahead -> no flip");
+            d = ZD(new[] { 35f }, new[] { 31f });
+            z.Step(d, ids, false, false);
+            Check(z.Turn == 0 && z.Pick == PickReason.Held && Letters(z.Order) == "AB", "lock: B 4 m ahead -> still held behind A (Held)");
+            // a car new to the zone joins at its position
+            d = ZD(new[] { 30f, 60f }, new[] { 27f, 40f });
+            ids = new IList<long>[] { new List<long> { 1, 2 }, new List<long> { 1001, 1002 } };
+            z.Step(d, ids, false, false);
+            Check(Letters(z.Order) == "ABBA" && z.LockedSlot(1002) == 2 && z.LockedSlot(2) == 3, "lock: newcomers join by distance behind the locked cars");
+            // a pass hands the turn on; idle resets
+            d = ZD(new float[0], new[] { 25f, 38f });
+            ids = new IList<long>[] { new List<long>(), new List<long> { 1001, 1002 } };
+            Check(z.Step(d, ids, true, false) == TurnReason.Passed && z.Turn == 1 && z.Prev == 0, "step: pass commits the lane and hands on");
+            d = ZD(new float[0], new float[0]);
+            Check(z.Step(d, ZIds(d), false, false) == TurnReason.None && z.Turn == -1 && z.Prev == -1 && z.LockedCount == 0, "step: idle resets");
+            // timeout: the turn lane's car stood too long -> the other lane's closest car goes first
+            z = new ZipState();
+            d = ZD(new[] { 2f }, new[] { 4f });
+            z.Step(d, ZIds(d), false, false);
+            Check(z.Turn == 0 && z.Step(d, ZIds(d), false, true) == TurnReason.Timeout && z.Turn == 1 && z.Pick == PickReason.Forced, "step: timeout forces the other lane");
+            d = ZD(new[] { 2f }, new float[0]);
+            Check(z.Step(d, ZIds(d), false, false) == TurnReason.TurnLaneEmpty && z.Turn == 0, "step: forced lane empty -> back");
+            Check(z.Step(d, ZIds(d), false, true) == TurnReason.None && z.Turn == 0, "step: no timeout without a waiting lane");
             Check(TurnLogic.Eta(100f, 20f) == 5f && TurnLogic.Eta(10f, 0f) == 10f / TurnLogic.MinSpeed && TurnLogic.Eta(-1f, 5f) == 0f, "eta: distance / max(speed, floor)");
         }
 
         private static void ZipperStepTests()
         {
-            var z = new ZipState();
-            z.Reset(2);
-            Check(z.Step(new[] { 3f, 1f }, false, false) == TurnReason.Planned && z.Turn == 1, "step: first arrival gets the turn");
-            Check(z.Step(new[] { 0.5f, 1f }, false, false) == TurnReason.None && z.Turn == 1, "step: turn stays until a pass");
-            Check(z.Step(new[] { 0.5f, 2f }, true, false) == TurnReason.Passed && z.Turn == 0, "step: pass hands on");
-            Check(z.Step(new[] { 0.5f, 2f }, true, false) == TurnReason.Passed && z.Turn == 1, "step: and back");
-            Check(z.Step(new[] { 0.5f, N }, false, false) == TurnReason.TurnLaneEmpty && z.Turn == 0, "step: empty turn lane");
-            Check(z.Step(new[] { 0.5f, N }, true, false) == TurnReason.Passed && z.Turn == 0, "step: lone lane keeps the turn");
-            Check(z.Step(new[] { 0.5f, N }, false, true) == TurnReason.None && z.Turn == 0, "step: no timeout without a waiting lane");
-            Check(z.Step(new[] { 0.5f, 4f }, false, true) == TurnReason.Timeout && z.Turn == 1, "step: timeout hands on");
-            Check(z.Step(new[] { N, N }, false, false) == TurnReason.None && z.Turn == -1 && z.Prev == -1, "step: idle resets");
-            Check(z.Step(new[] { 2f, 1f }, false, false) == TurnReason.Planned && z.Turn == 1, "step: after idle, arrival leads again");
+            // three level front cars; each pass removes the car that went (as in the game), new level cars start a new round
             var z3 = new ZipState();
-            Check(z3.Step(new[] { 1f, 2f, 3f }, false, false) == TurnReason.Planned && z3.Turn == 0, "step3: auto reset to size");
-            z3.Step(new[] { 1f, 2f, 3f }, true, false);
-            Check(z3.Turn == 1, "step3: B");
-            z3.Step(new[] { 1f, 2f, 3f }, true, false);
-            Check(z3.Turn == 2, "step3: C");
-            z3.Step(new[] { 1f, 2f, 3f }, true, false);
+            var ids3 = new IList<long>[] { new List<long> { 1 }, new List<long> { 1001 }, new List<long> { 2001 } };
+            var d = ZD(new[] { 1f }, new[] { 2f }, new[] { 3f });
+            Check(z3.Step(d, ids3, false, false) == TurnReason.Planned && z3.Turn == 0, "step3: auto reset to size");
+            Check(z3.Step(ZD(new float[0], new[] { 2f }, new[] { 3f }), ids3, true, false) == TurnReason.Passed && z3.Turn == 1, "step3: B");
+            Check(z3.Step(ZD(new float[0], new float[0], new[] { 3f }), ids3, true, false) == TurnReason.Passed && z3.Turn == 2, "step3: C");
+            var ids4 = new IList<long>[] { new List<long> { 2 }, new List<long> { 1002 }, new List<long>() };
+            z3.Step(ZD(new[] { 4f }, new[] { 4.5f }, new float[0]), ids4, true, false);
             Check(z3.Turn == 0, "step3: new round A");
         }
 
@@ -185,117 +273,207 @@ namespace JunctionRules.Tests
             Check(rank[1] == 0 && rank[0] == 1 && rank[2] == 3 && rank[3] == int.MaxValue, "rank: first slot per lane");
         }
 
-        /// <summary>Runs the planner on per-lane car lists (distance, speed), zip order from TurnLogic, limit 20 m/s.</summary>
-        private static List<float>[] ZPlan(float gap, float period, out List<int> order, int turn, params (float d, float v)[][] lanes)
+        private const float ZG = ZipperLimits.MinGapDefault;      // 5 m
+        private const float ZA = ZipperLimits.EasingRateDefault;  // 1.2 m/s^2
+        private const float ZP = ZipPlanner.NavEvalPeriod;        // 16/60 s
+
+        /// <summary>One group: merge order from a fresh ZipState, then the planner (limit 20 m/s, length 4.5 m unless given).</summary>
+        private static int ZPlan(out List<float>[] caps, out List<float>[] gaps, out List<int> order, float len, params (float d, float v)[][] lanes)
         {
             int n = lanes.Length;
-            var dist = new IList<float>[n]; var speed = new IList<float>[n]; var etas = new IList<float>[n];
-            var caps = new List<float>[n]; var limit = new float[n];
+            var dist = new IList<float>[n]; var speed = new IList<float>[n]; var length = new IList<float>[n];
+            caps = new List<float>[n]; gaps = new List<float>[n]; var limit = new float[n];
             for (int i = 0; i < n; i++)
             {
-                var d = new List<float>(); var v = new List<float>(); var e = new List<float>();
-                foreach (var c in lanes[i]) { d.Add(c.d); v.Add(c.v); e.Add(TurnLogic.Eta(c.d, c.v)); }
-                dist[i] = d; speed[i] = v; etas[i] = e; caps[i] = new List<float>(); limit[i] = 20f;
+                var d = new List<float>(); var v = new List<float>(); var l = new List<float>();
+                foreach (var c in lanes[i]) { d.Add(c.d); v.Add(c.v); l.Add(len); }
+                dist[i] = d; speed[i] = v; length[i] = l; caps[i] = new List<float>(); gaps[i] = new List<float>(); limit[i] = 20f;
             }
-            order = new List<int>();
-            TurnLogic.ZipOrder(turn, -1, new bool[n], etas, order, 8);
+            var z = new ZipState();
+            z.Step(dist, ZIds(dist), false, false);
+            order = new List<int>(z.Order);
             int[] work = null;
-            ZipPlanner.Plan(order, dist, speed, limit, gap, period, caps, ref work);
-            return caps;
+            return ZipPlanner.Plan(order, dist, speed, length, limit, ZG, ZA, ZP, caps, gaps, ref work);
         }
 
         private static bool Near(float a, float b) => Math.Abs(a - b) < 0.01f;
 
-        private static void ZipPlannerTests()
+        /// <summary>Two cars in two lanes, the follower driving under its cap (or accelerating at 1.5 m/s^2 when uncapped)
+        /// every navigation evaluation; the leader at a steady speed; the order re-stepped each evaluation (lock).</summary>
+        private static void Follow(float gap0, float vL, float v0, float seconds, out float peakDecel, out float minGap, out float gapEnd, out float vEnd, out bool flipped)
         {
-            const float N2 = TurnLogic.None;
-            const float P = ZipPlanner.NavEvalPeriod;   // the decel period in the game: a car's speed is re-evaluated every 16 frames
-            // lone car (the other source empty): never capped
-            var c = ZPlan(1.6f, P, out var o, -1, new[] { (100f, 10f) }, new (float, float)[0]);
-            Check(c[0][0] == N2 && c[1].Count == 0, "planner: lone car, no cap");
-            // a lone lane with several cars: stock following, no cap
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (20f, 10f), (30f, 10f), (40f, 10f) }, new (float, float)[0]);
-            Check(c[0][0] == N2 && c[0][1] == N2 && c[0][2] == N2, "planner: one lane only, no cap for anyone");
-            // two equal cars: A goes first (tie -> lowest index) and is never capped; B gets slot 10 + 1.6 s
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (100f, 10f) }, new[] { (100f, 10f) });
-            Check(o.Count == 2 && o[0] == 0 && c[0][0] == N2 && Near(c[1][0], 100f / 11.6f), "planner: two equal, second capped to d / (slot + gap)");
-            // ... with the real period the cap only eases off 1.2 m/s^2
-            c = ZPlan(1.6f, P, out o, -1, new[] { (100f, 10f) }, new[] { (100f, 10f) });
-            Check(c[0][0] == N2 && Near(c[1][0], 10f - 1.2f * P), "planner: the cap drops at most 1.2 m/s^2 below the speed");
-            // the gap setting changes the slot
-            c = ZPlan(3f, 10f, out o, -1, new[] { (100f, 10f) }, new[] { (100f, 10f) });
-            Check(Near(c[1][0], 100f / 13f), "planner: gap 3 s");
-            // a car whose turn it is never slows, even when it arrives later than the other lane's car
-            c = ZPlan(1.6f, 10f, out o, 1, new[] { (20f, 10f) }, new[] { (100f, 10f) });
-            Check(o[0] == 1 && c[1][0] == N2 && Near(c[0][0], 20f / 11.6f < ZipPlanner.Floor ? ZipPlanner.Floor : 20f / 11.6f), "planner: my-turn front car never capped; the other waits for its slot");
-            // a few cars: A0 5 s, B0 6 s -> slot 6.6 (capped), A1 10 s -> on time (no cap)
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (50f, 10f), (100f, 10f) }, new[] { (60f, 10f) });
-            Check(o.Count == 3 && o[0] == 0 && o[1] == 1 && o[2] == 0, "planner: few cars zip order A B A");
-            Check(c[0][0] == N2 && Near(c[1][0], 60f / 6.6f) && c[0][1] == N2, "planner: few cars, only the late one capped; on-time cars free");
-            // same-lane follower after a capped car keeps stock following (slot not pushed by the gap)
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (50f, 10f) }, new[] { (55f, 10f), (70f, 10f) });
-            Check(o[0] == 0 && o[1] == 1 && o[2] == 1 && Near(c[1][0], 55f / 6.6f) && c[1][1] == N2, "planner: same-lane follower uncapped when on time");
-            // low-speed queue: floor 2 m/s, so a queued car is never planned to a stop
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (5f, 1f) }, new[] { (6f, 1f) });
-            Check(c[0][0] == N2 && c[1][0] == ZipPlanner.Floor, "planner: low-speed queue capped at the 2 m/s floor");
-            // never above the limit: a cap at or over 20 m/s is no cap
-            Check(ZipPlanner.Cap(100f, 4f, 25f, 20f, 1f) == N2 && Near(ZipPlanner.Cap(100f, 10f, 12f, 20f, 1f), 10.8f), "planner: no cap at or above the limit; drop limited");
-            // 3 lanes: slots 1, 2.6, 4.2
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (10f, 10f) }, new[] { (20f, 10f) }, new[] { (30f, 10f) });
-            Check(o.Count == 3 && c[0][0] == N2 && Near(c[1][0], 20f / 2.6f) && Near(c[2][0], 30f / 4.2f), "planner: 3 lanes round robin, each later slot capped");
-            // a car rerouting away: its lane runs empty, the other car is no longer capped
-            c = ZPlan(1.6f, 10f, out o, -1, new (float, float)[0], new[] { (100f, 10f) });
-            Check(c[1][0] == N2, "planner: car rerouted away -> the remaining car relaxes");
-            // and a capped car whose rival reroutes mid-queue: the next plan frees it
-            c = ZPlan(1.6f, 10f, out o, -1, new[] { (50f, 10f) }, new[] { (55f, 10f) });
-            bool wasCapped = c[1][0] != N2;
-            c = ZPlan(1.6f, 10f, out o, -1, new (float, float)[0], new[] { (50f, 10f) });
-            Check(wasCapped && c[1][0] == N2, "planner: rival leaves -> cap lifted at the next plan");
-            // order with an out-of-range lane index or more slots than cars is ignored safely
+            const float len = 4.5f, limit = 20f, accel = 1.5f;
+            float dL = 20f, dF = 20f + len + gap0, v = v0;
+            peakDecel = 0f; minGap = float.MaxValue; flipped = false;
+            var z = new ZipState();
             var caps = new[] { new List<float>(), new List<float>() };
-            int[] work = new int[2];
-            int[] work0 = work;
-            int capped = ZipPlanner.Plan(new List<int> { 0, 1, 5, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
-                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref work);
-            Check(capped == 1 && caps[1].Count == 1, "planner: bad slots ignored");
-            // JR-T-067f (F3): the per-group scratch array is reused (no allocation per plan) and cleared between plans
-            capped = ZipPlanner.Plan(new List<int> { 0, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
-                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref work);
-            Check(ReferenceEquals(work, work0) && capped == 1 && caps[1][0] != N2, "planner: scratch array reused across plans, cleared each time");
-            int[] small = new int[1];
-            ZipPlanner.Plan(new List<int> { 0, 1 }, new IList<float>[] { new[] { 10f }, new[] { 10f } },
-                new IList<float>[] { new[] { 10f }, new[] { 10f } }, new[] { 20f, 20f }, 1.6f, 10f, caps, ref small);
-            Check(small.Length >= 2, "planner: a too-short scratch array is grown once");
-            ZipDecelTests();
+            var gaps = new[] { new List<float>(), new List<float>() };
+            int[] work = null;
+            var ids = new IList<long>[] { new List<long> { 1 }, new List<long> { 1001 } };
+            for (float t = 0f; t < seconds; t += ZP)
+            {
+                var dist = new IList<float>[] { new List<float> { dL }, new List<float> { dF } };
+                z.Step(dist, ids, false, false);
+                if (z.Turn != 0) flipped = true;
+                ZipPlanner.Plan(z.Order, dist, new IList<float>[] { new[] { vL }, new[] { v } }, new IList<float>[] { new[] { len }, new[] { len } },
+                    new[] { limit, limit }, ZG, ZA, ZP, caps, gaps, ref work);
+                float cap = caps[1][0];
+                // uncapped, the car accelerates back to its own cruising speed v0 (the game's own desired speed)
+                float next = cap != N ? cap : Math.Min(Math.Min(limit, v0), v + accel * ZP);
+                peakDecel = Math.Max(peakDecel, (v - next) / ZP);
+                dF -= (v + next) * 0.5f * ZP;
+                dL -= vL * ZP;
+                v = next;
+                float gap = ZipPlanner.Gap(dF, dL, len);
+                minGap = Math.Min(minGap, gap);
+            }
+            gapEnd = ZipPlanner.Gap(dF, dL, len);
+            vEnd = v;
         }
 
-        /// <summary>JR-T-067f (review F1): the cap's decel period is the car's navigation evaluation period (16 frames), so
-        /// the real slow-down per second is about MaxDecel = 1.2 m/s^2, not a quarter of it.</summary>
-        private static void ZipDecelTests()
+        /// <summary>JR-T-068: gap-based easing behind the car in front in merge order.</summary>
+        private static void ZipPlannerTests()
         {
-            const float N2 = TurnLogic.None;
+            // test 1 (the log case): 143238 d=12.0 | 143570 d=31.5 gap=14.8 (leader 4.7 m long)
+            ZPlan(out var c, out var g, out var o, 4.7f, new[] { (12f, 10f) }, new[] { (31.5f, 10f) });
+            Check(Letters(o) == "AB" && g[0][0] == N && Near(g[1][0], 14.8f) && c[0][0] == N, "planner: log case, the follower's gap 31.5 - 12 - 4.7 = 14.8 m; front car uncapped");
+            // test 2: a faster car behind settles at G and the leader's speed, never passes, decel <= a
+            Follow(30f, 10f, 16f, 90f, out float peak, out float minGap, out float gapEnd, out float vEnd, out bool flipped);
+            Check(!flipped && minGap > 0f, "follow: the faster car never passes (min gap " + minGap.ToString("0.00") + " m)");
+            Check(peak <= ZA + 0.01f, "follow: peak deceleration " + peak.ToString("0.000") + " <= a = 1.2 m/s^2 (16/60 s steps)");
+            Check(minGap > ZG - 0.5f, "follow: the gap never drops well under G (min " + minGap.ToString("0.00") + " m)");
+            Check(Math.Abs(gapEnd - ZG) < 0.5f && Math.Abs(vEnd - 10f) < 0.5f, "follow: settles at G and v_leader (gap " + gapEnd.ToString("0.00") + " m, v " + vEnd.ToString("0.00") + " m/s)");
+            // test 3: 60 behind 40 km/h with a = 1.2 starts easing (dv)^2 / 2a = 12.86 m above G (not 18 m), plus the
+            // one-evaluation look-ahead dv * 16/60 = 1.48 m: 14.34 m
+            float v60 = 60f / 3.6f, v40 = 40f / 3.6f;
+            Check(Math.Abs(ZipPlanner.EasingStart(v60, v40, 1.2f, 0f) - 12.86f) < 0.01f, "easing: 60 behind 40 km/h, the formula's (dv)^2/2a = 12.86 m");
+            Check(Math.Abs(ZipPlanner.EasingStart(v60, v40, 1.2f, ZP) - 14.34f) < 0.01f, "easing: with the 16/60 s look-ahead it starts 14.34 m above G");
+            // JR-T-068f: a cap that does not slow the car may now be held (release margin), so easing = the cap slowing it
+            float e145 = ZipPlanner.Cap(ZG + 14.5f, v40, v60, 20f, ZG, 1.2f, ZP), e142 = ZipPlanner.Cap(ZG + 14.2f, v40, v60, 20f, ZG, 1.2f, ZP);
+            Check((e145 == N || e145 >= v60) && e142 != N && e142 < v60, "easing: not slowed at G + 14.5 m, slowed at G + 14.2 m");
+            Check(Near(ZipPlanner.GapAhead(10f, 10f, 16f, ZP), 10f - 6f * ZP) && ZipPlanner.GapAhead(10f, 12f, 8f, ZP) == 10f, "easing: look-ahead gap closes by (v - vL) * period, an opening gap is not credited");
+            Check(ZipPlanner.EasingStart(10f, 12f, 1.2f, ZP) == 0f, "easing: a slower car never starts easing");
+            // test 4: a slower or far-behind car is not capped
+            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA, ZP) == N, "cap: slower car behind, no cap");
+            Check(ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA, ZP) == N, "cap: far-behind faster car, no cap");
+            ZPlan(out c, out g, out o, 4.5f, new[] { (10f, 10f) }, new[] { (120f, 16f) });
+            Check(c[1][0] == N && Near(g[1][0], 105.5f), "cap: far-behind car not capped in the plan, gap still logged");
+            // test 5: a gap under G opens with decel <= a
+            float cap5 = ZipPlanner.Cap(2f, 10f, 10f, 20f, ZG, ZA, ZP);
+            Check(cap5 != N && Near(cap5, 10f - ZA * ZP), "cap: gap 2 m < G -> drop by a * period this evaluation");
+            Check(Near(ZipPlanner.Target(2f, 10f, ZG, ZA), 10f - (float)Math.Sqrt(2 * 1.2 * 3)) && ZipPlanner.Target(0f, 1f, ZG, ZA) == 0f, "cap: target under G = max(0, vL - sqrt(2a(G - gap)))");
+            Follow(2f, 10f, 10f, 60f, out peak, out minGap, out gapEnd, out vEnd, out flipped);
+            Check(peak <= ZA + 0.01f && Math.Abs(gapEnd - ZG) < 0.5f && minGap > 0f, "follow: a short gap opens to G gently (peak " + peak.ToString("0.000") + ", end gap " + gapEnd.ToString("0.00") + ")");
+            // a stopped leader: the follower may be capped down to 0 (never negative)
+            Check(ZipPlanner.Cap(4f, 0f, 0.2f, 20f, ZG, ZA, ZP) == 0f, "cap: a stopped leader close ahead -> cap 0");
+            // no cap at or above the lane limit
+            Check(ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA, ZP) == N, "cap: never at or above the lane limit");
+            // the first car and lone cars are never capped; same-lane following stays stock (gap logged)
+            ZPlan(out c, out g, out o, 4.5f, new[] { (20f, 10f), (30f, 16f) }, new (float, float)[0]);
+            Check(c[0][0] == N && c[0][1] == N && Near(g[0][1], 5.5f), "planner: one lane only, no cap, gap logged");
+            ZPlan(out c, out g, out o, 4.5f, new[] { (10f, 10f), (17f, 16f) }, new[] { (40f, 10f) });
+            Check(Letters(o) == "AAB" && c[0][1] == N && c[1][0] == N, "planner: same-lane leader -> stock following (no cap)");
+            ZPlan(out c, out g, out o, 4.5f, new[] { (10f, 10f) }, new[] { (17f, 14f) });
+            Check(c[0][0] == N && c[1][0] != N && Near(c[1][0], 14f - ZA * ZP), "planner: other-lane follower 2.5 m behind capped at decel a");
+            // 3 lanes: each follower capped behind the previous slot
+            int n3 = ZPlan(out c, out g, out o, 4.5f, new[] { (10f, 10f) }, new[] { (17f, 12f) }, new[] { (24f, 12f) });
+            Check(Letters(o) == "ABC" && n3 == 2 && c[1][0] != N && c[2][0] != N, "planner: 3 lanes, each follower follows the previous slot");
+            // order with an out-of-range lane index or more slots than cars is ignored safely; scratch reuse
+            var caps = new[] { new List<float>(), new List<float>() };
+            var gaps = new[] { new List<float>(), new List<float>() };
+            var dd = new IList<float>[] { new[] { 10f }, new[] { 12f } };
+            var vv = new IList<float>[] { new[] { 10f }, new[] { 12f } };
+            var ll = new IList<float>[] { new[] { 4.5f }, new[] { 4.5f } };
+            int[] work = new int[2];
+            int[] work0 = work;
+            int capped = ZipPlanner.Plan(new List<int> { 0, 1, 5, 1 }, dd, vv, ll, new[] { 20f, 20f }, ZG, ZA, ZP, caps, gaps, ref work);
+            Check(capped == 1 && caps[1].Count == 1 && gaps[1].Count == 1, "planner: bad slots ignored");
+            capped = ZipPlanner.Plan(new List<int> { 0, 1 }, dd, vv, ll, new[] { 20f, 20f }, ZG, ZA, ZP, caps, gaps, ref work);
+            Check(ReferenceEquals(work, work0) && capped == 1 && caps[1][0] != N, "planner: scratch array reused across plans, cleared each time");
+            int[] small = new int[1];
+            ZipPlanner.Plan(new List<int> { 0, 1 }, dd, vv, ll, new[] { 20f, 20f }, ZG, ZA, ZP, caps, gaps, ref small);
+            Check(small.Length >= 2, "planner: a too-short scratch array is grown once");
+            capped = ZipPlanner.Plan(new List<int>(), new IList<float>[] { new float[0], new float[0] }, new IList<float>[] { new float[0], new float[0] },
+                new IList<float>[] { new float[0], new float[0] }, new[] { 20f, 20f }, ZG, ZA, ZP, caps, gaps, ref work);
+            Check(capped == 0 && caps[0].Count == 0, "planner: empty group");
             Check(ZipPlanner.NavEvalFrames == 16 && Near(ZipPlanner.NavEvalPeriod, 16f / 60f), "decel: period pinned to 16 frames = 0.267 s (the car's navigation evaluation interval)");
-            // one evaluation: a 15 m/s car with a far later slot is capped MaxDecel * 16/60 below its speed
-            float cap1 = ZipPlanner.Cap(200f, 60f, 15f, 20f, ZipPlanner.NavEvalPeriod);
-            Check(cap1 != N2 && Near(cap1, 15f - 1.2f * 16f / 60f), "decel: one evaluation drops the cap 0.32 m/s");
-            Check(Near((15f - cap1) / ZipPlanner.NavEvalPeriod, 1.2f), "decel: per-evaluation drop / evaluation period = 1.2 m/s^2");
-            // repeated evaluations: the car holds each cap for one evaluation period; measured per-second rate ~1.2 m/s^2
-            float v = 15f, t = 0f, d = 200f, slot = 60f;
-            for (int e = 0; e < 15; e++)
+            ZipReleaseTests();
+        }
+
+        /// <summary>Two cars in two lanes over <paramref name="seconds"/>: the leader at vL(t); the follower starts at
+        /// <paramref name="v0"/> and wants <paramref name="vWant"/>, accelerating at most <paramref name="accel"/> and never
+        /// above its cap (the copy's m_MaxSpeed). Tracks the smallest gap and the worst excess of the follower's speed over
+        /// the easing curve (max(Target at the gap, v - a * period)) at each evaluation.</summary>
+        private static void FollowAccel(float gap0, Func<float, float> vL, float v0, float vWant, float accel, float seconds,
+            out float minGap, out float maxOver, out float gapEnd, out float vEnd, out int released)
+        {
+            const float len = 4.5f, limit = 20f;
+            float dL = 20f, dF = 20f + len + gap0, v = v0;
+            minGap = float.MaxValue; maxOver = float.MinValue; released = 0;
+            var z = new ZipState();
+            var caps = new[] { new List<float>(), new List<float>() };
+            var gaps = new[] { new List<float>(), new List<float>() };
+            int[] work = null;
+            var ids = new IList<long>[] { new List<long> { 1 }, new List<long> { 1001 } };
+            for (float t = 0f; t < seconds; t += ZP)
             {
-                float cap = ZipPlanner.Cap(d, slot, v, 20f, ZipPlanner.NavEvalPeriod);
-                if (cap == N2) break;
-                float dt = ZipPlanner.NavEvalPeriod;
-                d -= (v + cap) * 0.5f * dt;
-                slot -= dt;
-                v = cap;
-                t += dt;
+                float vl = Math.Max(0f, vL(t));
+                var dist = new IList<float>[] { new List<float> { dL }, new List<float> { dF } };
+                z.Step(dist, ids, false, false);
+                ZipPlanner.Plan(z.Order, dist, new IList<float>[] { new[] { vl }, new[] { v } }, new IList<float>[] { new[] { len }, new[] { len } },
+                    new[] { limit, limit }, ZG, ZA, ZP, caps, gaps, ref work);
+                float cap = caps[1][0];
+                if (cap == N) released++;
+                float next = Math.Min(Math.Min(limit, vWant), v + accel * ZP);
+                if (cap != N) next = Math.Min(next, cap);
+                // the curve as the planner drives it: Target at the gap, or v - a * period while easing down to it
+                maxOver = Math.Max(maxOver, next - Math.Max(ZipPlanner.Target(ZipPlanner.Gap(dF, dL, len), vl, ZG, ZA), v - ZA * ZP));
+                dF -= (v + next) * 0.5f * ZP;
+                dL -= vl * ZP;
+                v = next;
+                minGap = Math.Min(minGap, ZipPlanner.Gap(dF, dL, len));
             }
-            float rate = (15f - v) / t;
-            Check(t > 3.9f && rate > 1.15f && rate < 1.25f, "decel: over 15 evaluations (4 s) the real slow-down is ~1.2 m/s^2 (got " + rate.ToString("0.00") + ")");
-            // the old planner-interval period (4 frames) would give only ~0.3 m/s^2: guard against it coming back
-            float old = (15f - ZipPlanner.Cap(200f, 60f, 15f, 20f, 4f / 60f)) / ZipPlanner.NavEvalPeriod;
-            Check(old < 0.35f, "decel: a 4-frame period would ease off only ~0.3 m/s^2 per second (the bug the pin guards)");
+            gapEnd = ZipPlanner.Gap(dF, dL, len);
+            vEnd = v;
+        }
+
+        /// <summary>JR-T-068f: the cap is released only with room to spare (cap &gt;= limit or cap &gt;= v + margin), so a
+        /// stopped or crawling follower cannot creep below G and an accelerating car stays on the curve.</summary>
+        private static void ZipReleaseTests()
+        {
+            Check(Near(ZipPlanner.ReleaseMargin(ZP), 4f * ZP) && ZipPlanner.ReleaseMargin(0f) == 1f && ZipPlanner.ReleaseMargin(0.1f) == 1f, "release: margin = max(1 m/s, 4 m/s^2 * period) = 1.07 m/s at 16/60 s");
+            // the defect: a stopped car behind a stopped leader at G was freed (cap 0 >= v 0)
+            Check(ZipPlanner.Cap(ZG, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower at G behind a stopped leader keeps cap 0");
+            Check(ZipPlanner.Cap(ZG - 1f, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower under G behind a stopped leader keeps cap 0");
+            float c1 = ZipPlanner.Cap(ZG + 0.3f, 0f, 0f, 20f, ZG, ZA, ZP);
+            Check(c1 != N && c1 < ZipPlanner.ReleaseMargin(ZP), "release: stopped follower just over G keeps a small cap (" + c1.ToString("0.00") + " m/s), not freed");
+            // stopped leader, stopped follower at G: no creep over 20 s of evaluations
+            FollowAccel(ZG, t => 0f, 0f, 14f, 3f, 20f, out float minGap, out float over, out float gapEnd, out float vEnd, out int rel);
+            Check(rel == 0 && vEnd == 0f && Math.Abs(gapEnd - ZG) < 1e-4f && minGap >= ZG - 1e-4f, "release: stopped behind stopped at G, no creep (gap " + gapEnd.ToString("0.000") + ", released " + rel + ")");
+            // stopped follower a little over G behind a stopped leader: closes to G on the curve, never under it
+            FollowAccel(ZG + 2f, t => 0f, 0f, 14f, 3f, 30f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: stopped behind stopped from G + 2 m, closes on the curve (min gap " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            // crawling leader (1 m/s): the follower stays on/under the curve, the gap never below G
+            FollowAccel(ZG, t => 1f, 0f, 14f, 3f, 40f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.1f && over <= 0.01f, "release: crawling leader 1 m/s from G, gap never below G (cm dither) (min " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            Check(Math.Abs(vEnd - 1f) < 0.3f && gapEnd < ZG + 1f, "release: behind a crawling leader the follower crawls at its speed near G (v " + vEnd.ToString("0.00") + ", gap " + gapEnd.ToString("0.00") + ")");
+            // stop-go leader (1 m/s for 2 s, stopped for 2 s): no sawtooth below G
+            // the leader stops instantly, the follower at <= 1 m/s eases at a: it may dip 1^2/2a + 1 * period = 0.68 m once,
+            // but the dip must not deepen cycle after cycle (1.10.1: 2.2 m and the car crept on in every stopped phase)
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 20f, out float minGap20, out over, out gapEnd, out vEnd, out rel);
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 40f, out minGap, out float over40, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.7f && Math.Abs(minGap - minGap20) < 0.06f && Math.Max(over, over40) <= 0.01f, "release: stop-go leader, no sawtooth below G (min " + minGap20.ToString("0.000") + " at 20 s, " + minGap.ToString("0.000") + " at 40 s)");
+            // accelerating car catching up (from 6 m/s, wants 16, accel 4 = the release bound) behind 10 m/s, gap 25 m
+            FollowAccel(25f, t => 10f, 6f, 16f, 4f, 60f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: accelerating car stays on the curve while catching up (min " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
+            Check(Math.Abs(gapEnd - ZG) < 0.5f && Math.Abs(vEnd - 10f) < 0.5f, "release: the accelerating car settles at G and the leader's speed");
+            // from standstill behind a moving leader at G (the queue starts): follows on the curve, never under G
+            FollowAccel(ZG, t => Math.Min(10f, 1.5f * t), 0f, 14f, 3f, 40f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: queue start, the follower trails its accelerating leader without closing under G (min " + minGap.ToString("0.000") + ")");
+            // ruling 3 stays: slower and far-behind cars are released (cases repeated with the margin)
+            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA, ZP) == N, "release: slower, far-behind and at-limit cars still have no cap");
+            FollowAccel(120f, t => 10f, 16f, 16f, 1.5f, 3f, out minGap, out over, out gapEnd, out vEnd, out rel);
+            Check(rel == (int)Math.Ceiling(3f / ZP) && vEnd == 16f, "release: a far-behind car is never capped while far behind (released " + rel + ")");
         }
 
         private static void ZipPriorityTests()
@@ -319,9 +497,13 @@ namespace JunctionRules.Tests
             Check(ZipPriority.EaseDelta(ZipPriority.KindMyTurn, -1, 1, false) == 1 && ZipPriority.EaseDelta(ZipPriority.KindNone, 0, 1, false) == 1 && ZipPriority.EaseDelta(7, 0, -1, false) == -1, "ease: signal override / no verdict / unknown kind keep the stock delta");
             // limits
             Check(ZipperLimits.PlanFrom(10f) == ZipperLimits.PlanFromMin && ZipperLimits.PlanFrom(999f) == ZipperLimits.PlanFromMax && ZipperLimits.PlanFrom(float.NaN) == ZipperLimits.PlanFromDefault, "limits: plan from clamped, NaN = default");
-            Check(ZipperLimits.Gap(0.2f) == ZipperLimits.GapMin && ZipperLimits.Gap(9f) == ZipperLimits.GapMax && ZipperLimits.Gap(float.PositiveInfinity) == ZipperLimits.GapDefault, "limits: gap clamped, infinity = default");
+            // test 10: clamps and the 1.10.0 -> 1.10.1 settings migration
+            Check(ZipperLimits.MinGap(0.5f) == ZipperLimits.MinGapMin && ZipperLimits.MinGap(99f) == ZipperLimits.MinGapMax && ZipperLimits.MinGap(float.PositiveInfinity) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(float.NaN) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(7.5f) == 7.5f, "limits: minimum gap clamped 2..15, NaN/infinity = default, inside kept");
+            Check(ZipperLimits.EasingRate(0.1f) == ZipperLimits.EasingRateMin && ZipperLimits.EasingRate(9f) == ZipperLimits.EasingRateMax && ZipperLimits.EasingRate(float.NaN) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(float.NegativeInfinity) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(2f) == 2f, "limits: easing rate clamped 0.5..3.0, NaN/infinity = default, inside kept");
+            Check(ZipperLimits.MinGapMin == 2f && ZipperLimits.MinGapMax == 15f && ZipperLimits.MinGapStep == 0.5f && ZipperLimits.EasingRateMin == 0.5f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateStep == 0.1f, "limits: slider ranges 2-15 m step 0.5, 0.5-3.0 m/s2 step 0.1");
+            Check(Array.IndexOf(JunctionRules.Core.ZipperSettingsMigration.RemovedKeys, "ZipperGapSeconds") >= 0 && JunctionRules.Core.ZipperSettingsMigration.Due(0) && !JunctionRules.Core.ZipperSettingsMigration.Due(JunctionRules.Core.ZipperSettingsMigration.Current), "migration: 1.10.0 settings (version 0) drop ZipperGapSeconds once");
             Check(ZipperLimits.Timeout(0f) == ZipperLimits.TimeoutMin && ZipperLimits.Timeout(99f) == ZipperLimits.TimeoutMax && ZipperLimits.Timeout(12f) == 12f, "limits: timeout clamped, inside kept");
-            Check(ZipperLimits.PlanFromDefault == 120f && ZipperLimits.GapDefault == 1.6f && ZipperLimits.TimeoutDefault == 8f, "limits: defaults 120 m, 1.6 s, 8 s");
+            Check(ZipperLimits.PlanFromDefault == 120f && ZipperLimits.MinGapDefault == 5f && ZipperLimits.EasingRateDefault == 1.2f && ZipperLimits.TimeoutDefault == 8f, "limits: defaults 120 m, 5 m, 1.2 m/s2, 8 s");
         }
 
         private static void ZipperRepoTests()
@@ -374,12 +556,13 @@ namespace JunctionRules.Tests
             string set = File.ReadAllText(Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
             Check(set.Contains("ZipperOn = false;") && !System.Text.RegularExpressions.Regex.IsMatch(set, @"bool ZipperOn \{ get; set; \} = true"), "repo: Zipper merge off by default");
             Check(set.Contains("BindingKeyboard.M, kToggleZipperToolAction, ctrl: true"), "repo: zipper tool shortcut Ctrl+M");
-            Check(set.Contains("ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;") && set.Contains("ZipperGapSeconds = ZipperLimits.GapDefault;") && set.Contains("ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;"), "repo: zipper SetDefaults use ZipperLimits");
+            Check(set.Contains("ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;") && set.Contains("ZipperMinGapMetres = ZipperLimits.MinGapDefault;") && set.Contains("ZipperEasingRate = ZipperLimits.EasingRateDefault;") && set.Contains("ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;"), "repo: zipper SetDefaults use ZipperLimits");
+            Check(!set.Contains("ZipperGapSeconds {") && set.Contains("ZipperSettingsVersion = ZipperSettingsMigration.Current;"), "repo: the 1.10.0 time-gap setting is gone and the migration stamps the schema version");
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             int reg = mod.IndexOf("Zipper.ZipperRegistration.Register(updateSystem)", StringComparison.Ordinal);
             Check(reg > 0 && mod.LastIndexOf("if (Gate.CopyAllowed)", reg, StringComparison.Ordinal) > mod.LastIndexOf("Boxes.BoxRegistration.Register", reg, StringComparison.Ordinal), "repo: the zipper is registered only when the gate allows the copy");
             string planner = File.ReadAllText(Path.Combine(zdir, "ZipperPlannerSystem.cs"));
-            Check(planner.Contains("gap, ZipPlanner.NavEvalPeriod, rt.Caps, ref rt.PlanWork)") && !planner.Contains("kInterval / 60f"), "repo: Publish plans with the navigation evaluation period and the group's reusable scratch (JR-T-067f F1, F3)");
+            Check(planner.Contains("minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork)") && !planner.Contains("kInterval / 60f"), "repo: Publish plans with the navigation evaluation period and the group's reusable scratch (JR-T-067f F1, F3)");
             Check(nav.Contains("frameIndex % " + ZipPlanner.NavEvalFrames + ";"), "repo: the navigation copy evaluates each car every NavEvalFrames frames");
             string zp = File.ReadAllText(Path.Combine(zdir, "Core", "ZipPlanner.cs"));
             Check(System.Text.RegularExpressions.Regex.Matches(zp, @"new int\[").Count == 1 && zp.Contains("if (work == null || work.Length < n) work = new int[n];"), "repo: ZipPlanner.Plan allocates only when the caller's scratch is too short");
