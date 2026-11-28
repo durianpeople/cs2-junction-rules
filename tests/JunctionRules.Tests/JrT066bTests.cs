@@ -269,7 +269,6 @@ namespace JunctionRules.Tests
                 ("roundabout", "a roundabout (the box would cover the island)"),
                 ("highway node", BoxReasonText.HighwayText),
                 ("exit on a highway", BoxReasonText.HighwayText),
-                ("not at ground level (bridge / tunnel)", "not at ground level"),
                 ("level crossing", "a level crossing"),
                 (P + "no box: the box would have an inward notch the kerb does not force at (1.0, 2.0)", "the kerbs leave no clean box shape"),
                 (P + "a zebra lies inside the box", "too tight against a crossing or stop line"),
@@ -281,6 +280,8 @@ namespace JunctionRules.Tests
             };
             foreach (var (why, want) in cases)
                 Check(BoxReasonText.For(why) == BoxReasonText.Prefix + want, $"JR-T-066b tooltip: '{why}' -> '{BoxReasonText.For(why)}' (want '{want}')");
+            Check(BoxReasonText.For("not at ground level (bridge / tunnel)") == BoxReasonText.Fallback,
+                "JR-T-070 tooltip: the retired 'not at ground level' reason has no text of its own (bridges and tunnels take boxes)");
             Check(BoxReasonText.For(null) == BoxReasonText.Fallback && BoxReasonText.For("") == BoxReasonText.Fallback && BoxReasonText.For(P + "xyzzy") == BoxReasonText.Fallback,
                 "JR-T-066b tooltip: unknown / empty reasons give the plain fallback, never the raw text");
             // no internals in any tooltip: no digits, no code words, short

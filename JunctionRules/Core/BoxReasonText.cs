@@ -38,8 +38,6 @@ namespace JunctionRules.Core
             // 1.9.1 (JR-T-066c F3): plain words, not the bare word "highway"
             ("exit on a highway", HighwayText),
             ("highway", HighwayText),
-            ("exit road not at ground level", "not at ground level"),
-            ("not at ground level", "not at ground level"),
             ("roundabout", "a roundabout (the box would cover the island)"),
             ("level crossing", "a level crossing"),
             ("not a building", "not a junction or a building exit"),

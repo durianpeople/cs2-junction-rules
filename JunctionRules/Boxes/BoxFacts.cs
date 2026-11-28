@@ -17,8 +17,6 @@ namespace JunctionRules.Boxes
     /// </summary>
     internal static class BoxFacts
     {
-        private const CompositionFlags.General OffGround = CompositionFlags.General.Elevated | CompositionFlags.General.Tunnel;
-
         internal static bool Alive(EntityManager em, Entity e)
         {
             return e != Entity.Null && em.Exists(e) && !em.HasComponent<Deleted>(e) && !em.HasComponent<Temp>(e);
@@ -38,11 +36,6 @@ namespace JunctionRules.Boxes
             {
                 siteBuilding = OwnerBuilding(em, node);
                 f.NodeOwnerIsBuilding = siteBuilding != Entity.Null;
-            }
-            if (em.HasComponent<Game.Net.Elevation>(node))
-            {
-                float2 h = em.GetComponentData<Game.Net.Elevation>(node).m_Elevation;
-                f.NodeOffGround = math.abs(h.x) > BoxSelection.ElevationTolerance || math.abs(h.y) > BoxSelection.ElevationTolerance;
             }
             f.Roundabout = em.HasComponent<Roundabout>(node);
             DynamicBuffer<ConnectedEdge> connected = em.GetBuffer<ConnectedEdge>(node, true);
@@ -71,14 +64,12 @@ namespace JunctionRules.Boxes
                 if (em.HasComponent<Composition>(e))
                 {
                     Composition c = em.GetComponentData<Composition>(e);
-                    if (em.HasComponent<NetCompositionData>(c.m_Edge) && (em.GetComponentData<NetCompositionData>(c.m_Edge).m_Flags.m_General & OffGround) != 0) f.AnyElevatedOrTunnelArm = true;
                     Entity nc = isStart ? c.m_StartNode : c.m_EndNode;
                     if (em.HasComponent<NetCompositionData>(nc))
                     {
                         CompositionFlags.General g = em.GetComponentData<NetCompositionData>(nc).m_Flags.m_General;
                         if ((g & CompositionFlags.General.Roundabout) != 0) f.Roundabout = true;
                         if ((g & CompositionFlags.General.LevelCrossing) != 0) f.LevelCrossing = true;
-                        if ((g & OffGround) != 0) f.AnyElevatedOrTunnelArm = true;
                     }
                 }
             }
@@ -109,13 +100,6 @@ namespace JunctionRules.Boxes
             if (!em.HasComponent<PrefabRef>(edge)) return false;
             Entity prefab = em.GetComponentData<PrefabRef>(edge).m_Prefab;
             return em.HasComponent<RoadData>(prefab) && (em.GetComponentData<RoadData>(prefab).m_Flags & Game.Prefabs.RoadFlags.UseHighwayRules) != 0;
-        }
-
-        internal static bool EdgeOffGround(EntityManager em, Entity edge)
-        {
-            if (!em.HasComponent<Composition>(edge)) return false;
-            Entity c = em.GetComponentData<Composition>(edge).m_Edge;
-            return em.HasComponent<NetCompositionData>(c) && (em.GetComponentData<NetCompositionData>(c).m_Flags.m_General & OffGround) != 0;
         }
 
         /// <summary>The building a raycast hit stands for: an extension / sub-building's main building (via Owner).</summary>
@@ -502,7 +486,6 @@ namespace JunctionRules.Boxes
             if (!f.RoadIsRoad) return f;
             f.RoadOwned = em.HasComponent<Owner>(road);
             f.RoadHighway = IsHighway(em, road);
-            f.RoadElevatedOrTunnel = EdgeOffGround(em, road);
             access = AccessOf(em, road, exit.T);
             f.AccessInsideEdge = access.Valid && access.AlongM >= access.MinM - 0.01 && access.AlongM <= access.MaxM + 0.01;
             return f;

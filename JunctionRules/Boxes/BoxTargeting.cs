@@ -164,13 +164,17 @@ namespace JunctionRules.Boxes
         /// whose carriageway (centre curve +- half the composition width) holds the point, else a road node whose area
         /// holds it, else a building whose prefab bounds (rotated) hold it. False when nothing is there: the API then hands
         /// Entity.Null to Resolve, the tool's ground hit (1.0.3, JR-T-023: the access hover areas, PickAt).
+        /// 1.11.0 (JR-T-070): bridges, elevated roads and tunnels count too. Where roads cross at different heights the
+        /// top-most one wins (as a ray from above: a bridge deck over the road below, the ground road over a tunnel); roads
+        /// within BoxSelection.LevelTolerance metres of each other are one level and the nearest centre curve / node wins. Use
+        /// {"node": index} for a junction under a bridge.
         /// </summary>
         internal bool PointHit(float2 xz, out Entity hit, out float3 pos)
         {
             EntityManager em = EntityManager;
             hit = Entity.Null;
             pos = new float3(xz.x, 0f, xz.y);
-            float best = float.MaxValue;
+            float best = float.MaxValue, bestY = float.MinValue;
             using (EntityQuery q = em.CreateEntityQuery(new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<Curve>(), ComponentType.ReadOnly<EdgeGeometry>(), ComponentType.ReadOnly<Game.Net.Road>() },
@@ -183,7 +187,6 @@ namespace JunctionRules.Boxes
                     Entity e = edges[i];
                     Bounds3 b = em.GetComponentData<EdgeGeometry>(e).m_Bounds;
                     if (!MathUtils.Intersect(b.xz, xz)) continue;
-                    if (BoxFacts.EdgeOffGround(em, e)) continue;   // a ray from above hits the bridge deck; the tool refuses those anyway
                     Bezier4x3 c = em.GetComponentData<Curve>(e).m_Bezier;
                     float d = MathUtils.Distance(c.xz, xz, out float t);
                     float half = 0f;
@@ -192,7 +195,10 @@ namespace JunctionRules.Boxes
                         Entity comp = em.GetComponentData<Composition>(e).m_Edge;
                         if (em.HasComponent<NetCompositionData>(comp)) half = em.GetComponentData<NetCompositionData>(comp).m_Width * 0.5f;
                     }
-                    if (d <= half && d < best) { best = d; hit = e; pos = MathUtils.Position(c, t); pos.xz = xz; }
+                    if (d > half) continue;
+                    float3 p = MathUtils.Position(c, t);
+                    if (!BoxSelection.TopMost(p.y, d, bestY, best)) continue;
+                    best = d; bestY = p.y; hit = e; pos = p; pos.xz = xz;
                 }
             }
             if (hit != Entity.Null) return true;
@@ -207,8 +213,9 @@ namespace JunctionRules.Boxes
                 {
                     Bounds3 b = em.GetComponentData<NodeGeometry>(nodes[i]).m_Bounds;
                     if (!MathUtils.Intersect(b.xz, xz)) continue;
-                    float d = math.distance(em.GetComponentData<Game.Net.Node>(nodes[i]).m_Position.xz, xz);
-                    if (d < best) { best = d; hit = nodes[i]; }
+                    float3 np = em.GetComponentData<Game.Net.Node>(nodes[i]).m_Position;
+                    float d = math.distance(np.xz, xz);
+                    if (BoxSelection.TopMost(np.y, d, bestY, best)) { best = d; bestY = np.y; hit = nodes[i]; pos = new float3(xz.x, np.y, xz.y); }
                 }
             }
             if (hit != Entity.Null) return true;
