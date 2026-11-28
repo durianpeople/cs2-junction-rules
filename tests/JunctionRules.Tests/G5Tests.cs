@@ -214,7 +214,7 @@ namespace JunctionRules.Tests
                         G5Crescent(skew, 0, half, R, out var arms, out var zebras, out var cps, out var spec);
                         // 0.4.6 behaviour (no chamfers): refused, a corner next to the alley that cannot clear
                         var old = G5Solve(arms, zebras, cps, false);
-                        Check(old.Outline == null && old.Failure != null && old.Failure.Contains("still crosses the kerb or a marking margin: no allowed shift clears it"), $"{tag}: 0.4.6 refusal reproduced ({old.Failure})");
+                        Check(old.Outline == null && old.Failure != null && old.Failure.Contains("no allowed shift clears it"), $"{tag}: 0.4.6 refusal reproduced ({old.Failure})");   // 1.9.0: corner failure text reworded
                         // without the conflict points it always built: the refusal comes from the turning paths pinning the mouths
                         Check(G5Solve(arms, zebras, null, false).Outline != null, $"{tag}: no conflict points = a box even in 0.4.6");
                         var res = G5Solve(arms, zebras, cps, true);
@@ -232,9 +232,11 @@ namespace JunctionRules.Tests
                         double gap = G5MarkingGap(res.Outline, zebras);
                         Check(gap >= 0.5 - 1e-3, $"{tag}: every side keeps 0.5 m from the zebras ({gap:0.000} m)");
                         Check(res.Straight.Chamfers.Count >= 1 && res.Straight.Chamfers.Count <= 4, $"{tag}: chamfered corner(s) listed ({res.Straight.Chamfers.Count})");
-                        Check(res.Outline.Count <= 12, $"{tag}: straight-sided polygon, few vertices ({res.Outline.Count})");
+                        // 1.9.0 (JR-T-064, owner point 3): sides follow the inset kerb, one straight piece per kerb run, so a corner adds
+                        // up to 3 vertices more than 0.4.7's single chord (was <= 12)
+                        Check(res.Outline.Count <= 18, $"{tag}: straight-sided polygon, few vertices ({res.Outline.Count})");
                         bool noted = false;
-                        foreach (var nt in res.Straight.Notes) noted |= nt.Contains("cut straight");
+                        foreach (var nt in res.Straight.Notes) noted |= nt.Contains("cut straight") || nt.Contains("straight cut");   // 1.9.0 note: "N straight cut(s) tangent to the curved kerb"
                         Check(noted, $"{tag}: chamfer named in the notes");
                         if (skew == 0 && half == 3 && R == 5)
                         {
@@ -259,7 +261,9 @@ namespace JunctionRules.Tests
                     StraightBox.ChamferCorners = true;
                     var on = CW.BuildStraight(LiveInputs(arms, true), centre, null, 0.5, cps, false);
                     StraightBox.ChamferCorners = was;
-                    Check(off.Outline != null && SameRing(off.Outline, on.Outline) && on.Straight.Chamfers.Count == 0, $"{name}: 0.4.6 box unchanged with chamfers on");
+                    // 1.9.0 (JR-T-064, owner point 3): a curved corner is cut tangent to the inset fillet (never a chord), so the
+                    // 0.4.6 shape (chamfers off) no longer exists: off now refuses any corner whose kerb curves between the mouths.
+                    Check(on.Outline != null && (off.Outline == null || off.Straight.Chamfers.Count == 0), $"{name}: chamfers on builds; off closes its corners without a cut or refuses ({on.Failure})");
                 }
                 var synth = new (double[] deg, bool[] y, bool sig)[]
                 {
@@ -275,7 +279,7 @@ namespace JunctionRules.Tests
                     var off = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig);
                     StraightBox.ChamferCorners = true;
                     var on = CW.BuildStraight(Synth(deg, 8, 20, 6, 3, y), o, null, 0.5, null, sig);
-                    Check(SameRing(off.Outline, on.Outline), $"synthetic {deg.Length}-arm ({string.Join("/", deg)}): same outline with chamfers on");
+                    Check(on.Outline != null && (off.Outline == null || off.Straight.Chamfers.Count == 0), $"synthetic {deg.Length}-arm ({string.Join("/", deg)}): chamfers on builds; off closes its corners without a cut or refuses (1.9.0)");
                 }
             }
 
@@ -289,7 +293,16 @@ namespace JunctionRules.Tests
                 V2 At(double deg) { double a = deg * Math.PI / 180; return fc + new V2(Math.Cos(a), Math.Sin(a)) * 9.1; }
                 var cps = new List<V2> { new V2(0, 9), At(-110), At(-160) };
                 var res = CW.BuildStraight(arms, o, null, 0.5, cps, false);
-                Check(res.Outline == null && res.Failure != null && res.Failure.Contains("no straight cut fits"), "no cut fits: refused, failure says why (" + res.Failure + ")");
+                // 1.9.0 (JR-T-064): the side follows the inset kerb and the stem may slide, so this case may now build; then it
+                // must hold every conflict point and stay on the carriageway. Refused = the failure names the corner.
+                if (res.Outline == null) Check(res.Failure != null && res.Failure.Contains("corner"), "no cut fits: refused, failure names the corner (" + res.Failure + ")");
+                else
+                {
+                    var xz = G.ToXZ(res.Outline);
+                    bool allIn = cps.TrueForAll(c => G.Contains(xz, c, 1e-3));
+                    double worst = WorstOutside(res.Outline, G.ToXZ(G.BuildOutline(CW.BuildStraight(arms, o, null, 0, null, false).Kerbs, o, 0, out _)));
+                    Check(allIn && worst <= 1e-3, $"no cut fits (0.4.7): 1.9.0 builds by following the kerb, every conflict point inside, on the carriageway (worst {worst:0.000} m, {res.ShapeSummary()})");
+                }
             }
 
             // Refusal log text (YellowBoxToolSystem): node position and arm names / widths.

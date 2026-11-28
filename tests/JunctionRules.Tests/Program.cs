@@ -83,6 +83,8 @@ namespace JunctionRules.Tests
             ("G5MergeTests", G5MergeTests),
             ("G5bTests", G5bTests),
             ("JrT046Tests", JrT046Tests),
+            ("JrT064Tests", JrT064Tests),
+            ("JrT064RepoTests", JrT064RepoTests),
             ("MarginHoverTests", MarginHoverTests),
             ("ReviewFixTests", ReviewFixTests),
             ("BoxInsetTests", BoxInsetTests),

@@ -148,7 +148,7 @@ namespace JunctionRules.Core
         /// little instead of one a lot (0.4.2: R 30 m, 8 m window: one mouth slid 3.58 m, the box shrank to ~4.4 m and the
         /// access could end up outside it). Null exit = 0.4.2 behaviour except for the squared cost.
         /// </summary>
-        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin, V2? exitPoint)
+        public static StraightBoxResult BuildStraight(IList<V3> centre, double halfWidth, double footLeft, double footRight, IList<CrosswalkStrip> markings, double margin, V2? exitPoint, double clearance = 0)
         {
             var fail = new StraightBoxResult();
             if (centre == null || centre.Count < 2) { fail.Failure = "fewer than 2 centre points"; return fail; }
@@ -183,7 +183,7 @@ namespace JunctionRules.Core
                 chains = new List<List<V3>> { left, revRight };
             }
             var hold = exitPoint.HasValue && CarriagewayOutline.IsFinite(exitPoint.Value) ? new List<V2> { exitPoint.Value } : null;
-            return StraightBox.Solve(mouths, chains, markings, margin, hold, false, extraYielding: true, squaredShiftCost: true);
+            return StraightBox.Solve(mouths, chains, markings, margin, hold, false, extraYielding: true, squaredShiftCost: true, clearance: clearance);
         }
 
         /// <summary>Nearest point of the polyline to p: metres along (from 'along') and the distance off the line.</summary>

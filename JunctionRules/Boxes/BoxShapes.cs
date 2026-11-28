@@ -190,7 +190,7 @@ namespace JunctionRules.Boxes
             }
             var conflicts = StraightBox.ConflictPoints(paths);
             var centre = new V2(np.x, np.z);
-            CarriagewayResult cw = CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals);
+            CarriagewayResult cw = CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Clearance);
             s.Notes.Add("footways (m) per arm " + string.Join(", ", kerbNotes) + (kerbInset != 0 ? $" +{kerbInset} m kerbInset" : ""));
             var stops = new List<string>();
             if (cw.StopDistance != null) foreach (double d in cw.StopDistance) stops.Add(d.ToString("0.0"));
@@ -368,7 +368,7 @@ namespace JunctionRules.Boxes
                 float3 p = MathUtils.Position(curve, t);
                 centre.Add(new V3(p.x, p.y, p.z));
             }
-            StraightBoxResult r = EntranceBox.BuildStraight(centre, half, gl, gr, markings, margin, hold);   // 0.4.3: the exit stays inside (review F1)
+            StraightBoxResult r = EntranceBox.BuildStraight(centre, half, gl, gr, markings, margin, hold, BoxStore.Clearance);   // 0.4.3: the exit stays inside (review F1)
             s.Notes.Add($"exit {a.AlongM:0.0} m along, edge part {a.MinM:0.0}..{a.MaxM:0.0} m, window {from:0.0}..{to:0.0} m (exit box length {length:0.0} m, margin {margin:0.0} m, {spans.Count} marking(s) on the road)");
             s.Notes.Add($"footways {(known ? $"{footL:0.00}|{footR:0.00}{src}" : "unknown")}{(kerbInset != 0 ? $" +{kerbInset} m kerbInset" : "")}");
             if (r.Shift != null) s.Notes.Add($"shape rule {r.RuleText}; road mouth shifts [{r.Shift[0]:0.00}, {r.Shift[1]:0.00}] m");

@@ -22,18 +22,20 @@ namespace JunctionRules.Core
         public int AccessT;
         /// <summary>0.4.4: MergedBoxes.Version the hover was merged against (the merged outline follows the drawn boxes).</summary>
         public int GroupsVersion;
+        /// <summary>1.9.0 (JR-T-064): the kerb clearance the hover was solved for (a slider move solves it again).</summary>
+        public double Clearance;
 
         public HoverKey(long entity, int kind, double kerbInset, double entranceLength, double markingMargin, long sub = 0, long accessEdge = 0, int accessT = 0)
         {
             Entity = entity; Kind = kind; KerbInset = kerbInset; EntranceLength = entranceLength; MarkingMargin = markingMargin; Sub = sub;
-            AccessEdge = accessEdge; AccessT = accessT; GroupsVersion = 0;
+            AccessEdge = accessEdge; AccessT = accessT; GroupsVersion = 0; Clearance = 0;
         }
 
         /// <summary>Curve position to the key's grid (1/4096 of the edge: millimetres to a few cm on real roads).</summary>
         public static int QuantiseT(double t) => double.IsNaN(t) ? -1 : (int)Math.Round(Math.Max(0, Math.Min(1, t)) * 4096.0);
 
         public bool Equals(HoverKey o) => Entity == o.Entity && Sub == o.Sub && Kind == o.Kind && AccessEdge == o.AccessEdge && AccessT == o.AccessT && GroupsVersion == o.GroupsVersion
-            && KerbInset.Equals(o.KerbInset) && EntranceLength.Equals(o.EntranceLength) && MarkingMargin.Equals(o.MarkingMargin);
+            && KerbInset.Equals(o.KerbInset) && EntranceLength.Equals(o.EntranceLength) && MarkingMargin.Equals(o.MarkingMargin) && Clearance.Equals(o.Clearance);
 
         public override bool Equals(object obj) => obj is HoverKey k && Equals(k);
 

@@ -163,6 +163,7 @@ namespace JunctionRules.Paint
         private static bool s_VersionNoted;
 
         private double m_Margin = MarkingMargin.Default;
+        private double m_Clearance = KerbClearance.Default;
 
         /// <summary>0.4.2: the marking margin in force (Options slider, or the list file's markingMargin when present).</summary>
         private double CurrentMargin => m_Margin;
@@ -175,11 +176,14 @@ namespace JunctionRules.Paint
         {
             double setting = Mod.Settings != null ? Mod.Settings.YellowBoxMarkingMargin : MarkingMargin.Default;
             BoxShapeParams p = BoxShapeParams.From(m_Config, setting);
+            p.Clearance = KerbClearance.Effective(Mod.Settings != null ? Mod.Settings.YellowBoxKerbClearance : KerbClearance.Default);   // 1.9.0 (JR-T-064)
             BoxStore.PublishParams(p);
             double m = p.MarkingMargin;
-            if (Math.Abs(m - m_Margin) < 1e-9) return false;
+            // 1.9.0 (JR-T-064): a new kerb clearance rebuilds every box too
+            if (Math.Abs(m - m_Margin) < 1e-9 && Math.Abs(p.Clearance - m_Clearance) < 1e-9) return false;
             m_Margin = m;
-            Mod.log.Info($"yellow boxes: marking margin {m:0.0} m ({p.MarginSource}); boxes rebuilt");
+            m_Clearance = p.Clearance;
+            Mod.log.Info($"yellow boxes: marking margin {m:0.0} m ({p.MarginSource}), kerb clearance {p.Clearance:0.00} m; boxes rebuilt");
             return true;
         }
 

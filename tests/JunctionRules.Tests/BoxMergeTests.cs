@@ -251,7 +251,8 @@ namespace JunctionRules.Tests
             {
                 double zmin = double.MaxValue, zmax = double.MinValue;
                 foreach (V3 p in box.Outline) { zmin = Math.Min(zmin, p.Z); zmax = Math.Max(zmax, p.Z); }
-                Check(Math.Abs(zmax - zmin - 8) < 1e-6 && Math.Abs(Math.Min(Math.Abs(zmin), Math.Abs(zmax)) - 1) < 1e-6, $"D2 box is 8 m wide, kerb to median only (z {zmin:0.##}..{zmax:0.##})");
+                // 1.9.0 (JR-T-064): the paint's spill (StraightBox.PaintSpill) inside both kerb lines (was exactly 8 m, 1 m off the centre)
+                Check(Math.Abs(zmax - zmin - (8 - 2 * StraightBox.PaintSpill)) < 1e-6 && Math.Abs(Math.Min(Math.Abs(zmin), Math.Abs(zmax)) - (1 + StraightBox.PaintSpill)) < 1e-6, $"D2 box is 8 m wide, kerb to median only (z {zmin:0.##}..{zmax:0.##})");
                 Check(zmin >= -1e-9 || zmax <= 1e-9, "D2 box never crosses the centre line (the median)");
             }
 

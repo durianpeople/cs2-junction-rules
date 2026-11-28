@@ -81,7 +81,8 @@ namespace JunctionRules.Tests
                 if (r.Outline != null)
                 {
                     bool onKerbs = true;
-                    foreach (var v in r.Outline) onKerbs &= Math.Abs(Math.Abs(v.Z) - 5) < 1e-6 && v.X > -1e-6 && v.X < 8 + 1e-6;
+                    // 1.9.0 (JR-T-064): the paint's own spill (StraightBox.PaintSpill) inside the kerb lines (was exactly on them)
+                    foreach (var v in r.Outline) onKerbs &= Math.Abs(Math.Abs(v.Z) - (5 - StraightBox.PaintSpill)) < 1e-6 && v.X > -1e-6 && v.X < 8 + 1e-6;
                     Check(r.Outline.Count == 4 && onKerbs, $"entrance straight (Capper Street Small Road): 4 corners on the kerb lines, nothing on the pavements ({r.Outline.Count})");
                     Check(BoxPaintGeometry.SignedArea(r.Outline) > 0, "entrance straight: CCW ring");
                 }
@@ -92,7 +93,9 @@ namespace JunctionRules.Tests
                 var c = new List<V3>();
                 for (int i = 0; i <= 16; i++) { double a = (i / 16.0) * (8 / R); c.Add(new V3(R * Math.Sin(a), 0, R - R * Math.Cos(a))); }
                 var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5);
-                Check(r.Outline != null && r.Rule == BoxShapeRule.FallbackCannotClear && r.Shift[0] + r.Shift[1] > 0, $"entrance on a bend: fallback slides the road mouths in (smallest total) ({r.RuleText}, {(r.Shift == null ? "-" : string.Join(", ", Array.ConvertAll(r.Shift, s => s.ToString("0.00"))))}) " + r.Failure);
+                // 1.9.0 (JR-T-064, owner point 3): the inner side follows the inner kerb (a tangent cut, never a chord), so no mouth
+                // has to slide any more (was: fallback-cannot-clear, both road mouths slid in)
+                Check(r.Outline != null && r.Rule == BoxShapeRule.PriorityRoad && r.Shift[0] + r.Shift[1] == 0, $"entrance on a bend: priority-road, the side follows the inner kerb, no mouth slides ({r.RuleText}, {(r.Shift == null ? "-" : string.Join(", ", Array.ConvertAll(r.Shift, s => s.ToString("0.00"))))}) " + r.Failure);
                 if (r.Outline != null)
                 {
                     var ctr = new V2(0, R);
@@ -105,7 +108,7 @@ namespace JunctionRules.Tests
                             double rad = V2.Distance(p, ctr);
                             worst = Math.Max(worst, Math.Max(55 - rad, rad - 65));
                         }
-                    Check(worst <= StraightBox.KerbTolerance + 0.005, $"entrance on a bend: every side on the carriageway (worst {worst:0.000} m over)");
+                    Check(worst <= 1e-3, $"entrance on a bend: every side on the carriageway (1.9.0: no outward tolerance) (worst {worst:0.000} m over)");
                 }
             }
 

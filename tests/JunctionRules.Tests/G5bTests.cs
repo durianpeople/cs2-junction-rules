@@ -69,7 +69,7 @@ namespace JunctionRules.Tests
                 var arms = G5bInputs(false, out var zebras);
                 var old = CW.BuildStraight(arms, centre, zebras, 0.5, cps, false);
                 string why047 = old.Notes.Find(s => s.Contains("the 0.4.7 shape was refused ("));
-                Check(why047 != null && why047.Contains("corner arm 3 - arm 1 still crosses the kerb or a marking margin: no allowed shift clears it and no straight cut fits (a cut clear of the kerb would take more than half of a mouth side)"), $"{tag}: 0.4.7 refusal reproduced ({why047})");
+                Check(why047 != null && why047.Contains("corner arm 3 - arm 1") && why047.Contains("no allowed shift clears it")   /* 1.9.0: corner failure text reworded (kerb-following corners) */, $"{tag}: 0.4.7 refusal reproduced ({why047})");
                 Check(old.Notes.Exists(s => s.Contains("kerb between arm 1A and arm 3B: one kerb, inset 5.00 m (halves were 5.00|1.00)")), $"{tag}: 0.4.7 merged-kerb note reproduced");
                 Check(old.StopDistance != null && Math.Abs(old.StopDistance[1] - 2.7) < 0.06 && Math.Abs(old.StopDistance[2] - 2.8) < 0.06, $"{tag}: logged box starts +2.7 / +2.8 m reproduced ({(old.StopDistance == null ? "-" : string.Join(", ", Array.ConvertAll(old.StopDistance, d => d.ToString("0.00"))))})");
                 Check(old.Notes.Exists(s => s.Contains("arm 1: marking (+ margin) ends 2.8 m in, past the kerb lines")), $"{tag}: arm 1 zebra past its kerb lines, as logged");
@@ -106,7 +106,7 @@ namespace JunctionRules.Tests
                 if (res.Outline != null)
                 {
                     Check(res.GameCorners == 4, $"{tag}: the four corners between different footways drawn the game's way ({res.GameCorners})");
-                    Check(res.Notes.Exists(s => s.StartsWith("built the 0.4.8 way (4 corner kerb(s) as the game draws them, 1 mouth(s) held clear of a marking past the kerb lines); the 0.4.7 shape was refused (")), $"{tag}: notes say why the game corners were used");
+                    Check(res.Notes.Exists(s => s.StartsWith("built the 0.4.8 way (4 corner kerb(s) as the game draws them, 1 mouth(s) held clear of a marking past the kerb lines); the 0.4.7 shape ")   /* 1.9.0: the 0.4.7 shape now builds but would cover the zebra (was: refused) */), $"{tag}: notes say why the game corners were used");
                     Check(res.Notes.Exists(s => s.Contains("kerb between arm 1A and arm 3B: corner kerb as the game draws it")), $"{tag}: each game corner named");
                     string sum = res.ShapeSummary();
                     Check(sum != null && sum.StartsWith($"box shape: {res.Outline.Count}-sided straight box") && sum.Contains("4 corner kerb(s) as the game draws them") && sum.Contains("rule " + res.Straight.RuleCode), $"{tag}: shape summary for the log ({sum})");

@@ -16,11 +16,13 @@ namespace JunctionRules.Core
         /// <summary>The margin in force.</summary>
         public double MarkingMargin = Core.MarkingMargin.Default;
         public string MarginSource = "options";
+        /// <summary>1.9.0 (JR-T-064): the kerb clearance in force (Options slider, KerbClearance.Effective).</summary>
+        public double Clearance = KerbClearance.Default;
 
         /// <summary>From a parsed paint list (null = no list file) and the Options margin.</summary>
-        public static BoxShapeParams From(PaintTestConfig list, double setting)
+        public static BoxShapeParams From(PaintTestConfig list, double setting, double clearanceSetting = KerbClearance.Default)
         {
-            var p = new BoxShapeParams();
+            var p = new BoxShapeParams { Clearance = KerbClearance.Effective(clearanceSetting) };
             if (list != null && list.Geometry != null)
             {
                 p.EntranceLength = list.Geometry.EntranceLength;
@@ -38,6 +40,6 @@ namespace JunctionRules.Core
             MarginSource = src;
         }
 
-        public string Describe() => $"kerb inset +{KerbInset:0.00} m, entrance length {EntranceLength:0.0} m, marking margin {MarkingMargin:0.0} m ({MarginSource})";
+        public string Describe() => $"kerb inset +{KerbInset:0.00} m, entrance length {EntranceLength:0.0} m, marking margin {MarkingMargin:0.0} m ({MarginSource}), kerb clearance {Clearance:0.00} m";
     }
 }

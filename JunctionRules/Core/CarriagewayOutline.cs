@@ -210,6 +210,8 @@ namespace JunctionRules.Core
                     s += $", mouth shifts [{string.Join(", ", sh)}] m";
                 }
                 if (Straight.Chamfers.Count > 0) s += $", {Straight.Chamfers.Count} chamfered corner(s)";
+                if (Straight.KerbBends > 0) s += $", {Straight.KerbBends} kerb bend(s) followed";
+                if (!double.IsNaN(Straight.KerbClear)) s += $", kerb clearance {Straight.Clearance:0.00} m (nearest kerb {Straight.KerbClear:0.00} m)";
                 if (Straight.SkippedConflicts > 0) s += $", WARNING {Straight.SkippedConflicts} conflict point(s) left outside (under a marking margin past the kerb lines)";
             }
             if (GameCorners > 0) s += $", {GameCorners} corner kerb(s) as the game draws them";
@@ -340,6 +342,31 @@ namespace JunctionRules.Core
             if (l == null || r == null) return false;
             trimmed = new ArmSlice(l, r);
             return true;
+        }
+
+        /// <summary>1.9.0: the untrimmed kerb line of the same side as 'trimmed' (the arm slice before TrimToStopLine).</summary>
+        private static List<V3> Untrimmed(ArmSlice full, List<V3> trimmed)
+        {
+            V2 e = trimmed[trimmed.Count - 1].XZ;
+            double dl = V2.Distance(full.LeftKerb[full.LeftKerb.Count - 1].XZ, e), dr = V2.Distance(full.RightKerb[full.RightKerb.Count - 1].XZ, e);
+            return dl <= dr ? full.LeftKerb : full.RightKerb;
+        }
+
+        /// <summary>1.9.0: the points of 'full' before p (p lies on it, where TrimToStopLine cut it), outer end first.</summary>
+        private static List<V3> Before(List<V3> full, V3 p)
+        {
+            var r = new List<V3>();
+            if (full == null || full.Count < 2) return r;
+            int best = -1;
+            double bd = 1e-3;
+            for (int i = 0; i < full.Count - 1; i++)
+            {
+                double d = BoxPaintGeometry.DistanceToSegment(p.XZ, full[i].XZ, full[i + 1].XZ);
+                if (d < bd) { bd = d; best = i; }
+            }
+            if (best < 0) return r;
+            for (int i = 0; i <= best; i++) if (V2.Distance(full[i].XZ, p.XZ) > 1e-6) r.Add(full[i]);
+            return r;
         }
 
         private static List<V3> CutAt(List<V3> line, V2 mid, V2 n, double d)
@@ -600,7 +627,7 @@ namespace JunctionRules.Core
         /// kerb to the corner where it meets the next arm's kerb, then that kerb out to its mouth); then StraightBox.Solve
         /// (mouth sides, straight joining edges, yielding mouths slid forward until the edges clear).
         /// </summary>
-        public static CarriagewayResult BuildStraight(IList<ArmInput> arms, V2 centre, IList<CrosswalkStrip> markings, double margin, IList<V2> conflictPoints, bool signals)
+        public static CarriagewayResult BuildStraight(IList<ArmInput> arms, V2 centre, IList<CrosswalkStrip> markings, double margin, IList<V2> conflictPoints, bool signals, double clearance = 0)
         {
             var res = new CarriagewayResult();
             if (arms == null || arms.Count < 2) { res.Failure = "fewer than 2 arms"; return res; }
@@ -640,7 +667,7 @@ namespace JunctionRules.Core
             // corner data is there: that shape still builds, but only as a sliver along the swallowed arm (23 m2 there, the
             // priority mouths slid 4.6 / 5.5 m onto it). Such a node goes the 0.4.8 way (corner kerbs as the game draws them);
             // if that is refused too, the 0.4.7 shape stays (a box on the asphalt). Nodes without such a corner are unchanged.
-            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld, out int swallowed);
+            CarriagewayResult first = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, false, false, res.Notes, out int gamePairs, out int held, out int zebraHeld, out int swallowed);
             if (first.Outline != null && held == 0 && swallowed == 0) return first;
             if (first.Outline == null && gamePairs == 0 && held == 0) return first;
             string why = first.Outline == null ? $"the 0.4.7 shape was refused ({first.Failure})"
@@ -650,7 +677,7 @@ namespace JunctionRules.Core
             string holdFailure = null;
             if (gamePairs > 0)
             {
-                game = Straight(arms, centre, ok, margin, conflictPoints, signals, true, true, res.Notes, out _, out _, out _, out _);
+                game = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, true, true, res.Notes, out _, out _, out _, out _);
                 if (game.Outline != null)
                 {
                     game.GameCorners = gamePairs;
@@ -660,7 +687,7 @@ namespace JunctionRules.Core
             }
             if (held > 0)
             {
-                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, false, true, res.Notes, out _, out _, out _, out _);
+                CarriagewayResult hold = Straight(arms, centre, ok, margin, conflictPoints, signals, clearance, false, true, res.Notes, out _, out _, out _, out _);
                 holdFailure = hold.Failure;
                 if (hold.Outline != null)
                 {
@@ -688,7 +715,7 @@ namespace JunctionRules.Core
         /// (BoxMouth.MinShift) instead of left at the mouth, on the marking. gamePairs / held: how many such corners /
         /// arms there are (counted in either mode).
         /// </summary>
-        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld, out int swallowed)
+        private static CarriagewayResult Straight(IList<ArmInput> arms, V2 centre, List<CrosswalkStrip> ok, double margin, IList<V2> conflictPoints, bool signals, double clearance, bool gameCornersOn, bool holdMarkings, List<string> preNotes, out int gamePairs, out int held, out int zebraHeld, out int swallowed)
         {
             zebraHeld = 0;
             var res = new CarriagewayResult();
@@ -702,9 +729,17 @@ namespace JunctionRules.Core
             {
                 var a = arms[i];
                 List<V3> ka = remapA[i] ? a.RemapA.KerbLine(insetA[i], a.HalfA) : null, kb = remapB[i] ? a.RemapB.KerbLine(insetB[i], a.HalfB) : null;
+                // 1.9.0 (JR-T-064, owner point 1: the allowed area is the kerb face offset inward by C): the kerb is the one the
+                // game draws wherever the node carries the game's kerb data (KerbRemap with the side's own footway), so the
+                // clearance is measured from the visible kerb. The lerp kerb (KerbLine) misses it by up to 0.4 m on a skewed
+                // slice (Lowrite Avenue x Driftwood Street: the half measured at the mouth is not the composition's half) and
+                // leaves gaps where two arms' kerbs are joined end to end. Without that data (tests, roundabouts) KerbLine as before.
+                if (ka == null && a.RemapA != null && a.RemapA.IsValid) ka = a.RemapA.KerbLine(a.InsetA, a.HalfA);
+                if (kb == null && a.RemapB != null && a.RemapB.IsValid) kb = a.RemapB.KerbLine(a.InsetB, a.HalfB);
                 kerbs.Add(new ArmSlice(ka ?? KerbLine(a.OuterA, a.InnerA, a.HalfA, insetA[i], a.OuterB[0].XZ), kb ?? KerbLine(a.OuterB, a.InnerB, a.HalfB, insetB[i], a.OuterA[0].XZ)));
             }
             res.StopDistance = StopDistances(kerbs, centre, ok, res.Notes, margin);
+            var untrimmed = new List<ArmSlice>(kerbs);
             // 0.4.11 (G24): the same distances from the zebras alone (stop / give-way lines left out), to tell a ZEBRA past the kerb lines.
             var zebrasOnly = ok.FindAll(c => !c.StopLine && !c.Median);
             double[] zebraStop = StopDistances(kerbs, centre, zebrasOnly, null, margin);
@@ -740,10 +775,13 @@ namespace JunctionRules.Core
             }
             order.Sort((x, y) => x.ang.CompareTo(y.ang));
             var chains = new List<List<V3>>(n);
+            var fullChains = new List<List<V3>>(n);
             var mouths = new List<BoxMouth>(n);
             for (int k = 0; k < n; k++)
             {
                 var ex = order[k].exit;
+                var exFull = Untrimmed(untrimmed[order[k].idx], ex);
+                var enFull = Untrimmed(untrimmed[order[(k + 1) % n].idx], order[(k + 1) % n].entry);
                 var en = order[(k + 1) % n].entry;
                 var chain = new List<V3>();
                 bool found = false;
@@ -766,6 +804,12 @@ namespace JunctionRules.Core
                 var dedup = new List<V3>();
                 foreach (var v in chain) if (dedup.Count == 0 || V2.Distance(dedup[dedup.Count - 1].XZ, v.XZ) > 1e-6) dedup.Add(v);
                 chains.Add(dedup);
+                // 1.9.0 (JR-T-064): the kerb cut off past each mouth (trimmed to the stop line / zebra) keeps the box C clear too.
+                var full = new List<V3>(Before(exFull, ex[0]));
+                full.AddRange(dedup);
+                var tail = Before(enFull, order[(k + 1) % n].entry[0]);
+                for (int z = tail.Count - 1; z >= 0; z--) full.Add(tail[z]);
+                fullChains.Add(full);
                 var arm = order[k];
                 Mouth(new ArmSlice(arm.entry, arm.exit), centre, out V2 mid, out V2 inward);
                 mouths.Add(new BoxMouth
@@ -779,7 +823,7 @@ namespace JunctionRules.Core
                     Name = $"arm {arm.idx + 1}",
                 });
             }
-            var sb = StraightBox.Solve(mouths, chains, ok, margin, conflictPoints, signals);
+            var sb = StraightBox.Solve(mouths, chains, ok, margin, conflictPoints, signals, clearance: clearance, fullChains: fullChains);
             // shifts back to input order
             if (sb.Shift != null)
             {

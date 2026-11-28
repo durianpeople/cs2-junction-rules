@@ -32,6 +32,8 @@ namespace JunctionRules.Boxes
         internal static double EntranceLength => Params.EntranceLength;
         internal static double KerbInset => Params.KerbInset;
         internal static double MarkingMargin => Params.MarkingMargin;
+        /// <summary>1.9.0 (JR-T-064): the kerb clearance every box shape keeps (Options slider).</summary>
+        internal static double Clearance => Params.Clearance;
 
         /// <summary>The paint system's list read (its m_Config) is the source from now on.</summary>
         internal static void PublishParams(BoxShapeParams p)
@@ -43,6 +45,12 @@ namespace JunctionRules.Boxes
 
         /// <summary>The Options slider moved: the margin follows it unless the list file overrides it.</summary>
         internal static void SetMarginSetting(double setting) => Params.ApplySetting(setting);
+
+        /// <summary>1.9.0: the kerb clearance slider moved.</summary>
+        internal static void SetClearanceSetting(double setting) => Params.Clearance = Core.KerbClearance.Effective(setting);
+
+        /// <summary>1.9.0: the Options kerb clearance (default when the settings are not loaded yet).</summary>
+        internal static double ClearanceSetting() => Mod.Settings != null ? Mod.Settings.YellowBoxKerbClearance : Core.KerbClearance.Default;
 
         /// <summary>The paint list file: &lt;user data&gt;/ModsData/JunctionRules/paint-test.json (moved here from the paint system, JR-T-007b-r).</summary>
         internal static string ListPath()
@@ -65,12 +73,12 @@ namespace JunctionRules.Boxes
             {
                 string path = ListPath();
                 PaintTestConfig cfg = File.Exists(path) ? PaintTestConfig.Parse(File.ReadAllText(path)) : null;
-                Params = BoxShapeParams.From(cfg, setting);
+                Params = BoxShapeParams.From(cfg, setting, ClearanceSetting());
                 Mod.log.Info($"yellow boxes: shape parameters at {when}: {Params.Describe()}" + (cfg == null ? " (no paint list file)" : ""));
             }
             catch (Exception e)
             {
-                Params = BoxShapeParams.From(null, setting);
+                Params = BoxShapeParams.From(null, setting, ClearanceSetting());
                 Mod.log.Warn($"yellow boxes: shape parameters at {when}: paint list not read ({e.GetType().Name}: {e.Message}); {Params.Describe()}");
             }
         }

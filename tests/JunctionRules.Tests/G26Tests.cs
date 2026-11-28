@@ -62,7 +62,8 @@ namespace JunctionRules.Tests
                 double nearMedian = Math.Min(Math.Abs(zmin), Math.Abs(zmax));
                 Check(zmin >= 0 || zmax <= 0, $"E2 {side}: the box never crosses the road centre (z {zmin:0.00}..{zmax:0.00})");
                 Check(nearMedian >= 1.5 - 1e-6, $"E2 {side}: the box keeps >= 0.5 m off the median kerb at |z| = 1 (inner edge |z| = {nearMedian:0.00})");
-                Check(Math.Abs((zmax - zmin) - (half - foot - 1.5)) < 1e-6, $"E2 {side}: 2.75 m across = kerb (4.25) to median - 0.5 (1.5) ({zmax - zmin:0.00})");
+                // 1.9.0 (JR-T-064): less the paint's spill (StraightBox.PaintSpill) at both edges (was exactly 2.75 m)
+                Check(Math.Abs((zmax - zmin) - (half - foot - 1.5 - 2 * StraightBox.PaintSpill)) < 1e-6, $"E2 {side}: 2.75 m across = kerb (4.25) to median - 0.5 (1.5) ({zmax - zmin:0.00})");
             }
 
             // ---- E3: Ironplace Avenue (two-way divided, already cut in 0.4.4): now 0.5 m off the median as well

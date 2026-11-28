@@ -118,8 +118,10 @@ namespace JunctionRules.Tests
                     Check(sb.Shift[2] > 1.0, $"Moonflower x Anchor: Moonflower mouth slides forward ({sb.Shift[2]:0.00} m)");
                     // unshifted Anchor mouth points (kerb lines at the mouth) are exact vertices of the box
                     var k0 = res.Kerbs[0]; var k1 = res.Kerbs[1];
-                    bool exact = HasVertex(res.Outline, k0.LeftKerb[0], 1e-9) && HasVertex(res.Outline, k0.RightKerb[0], 1e-9)
-                        && HasVertex(res.Outline, k1.LeftKerb[0], 1e-9) && HasVertex(res.Outline, k1.RightKerb[0], 1e-9);
+                    // 1.9.0 (JR-T-064, owner point 2): each mouth line ends where it meets the inset kerb (here the paint's spill,
+                    // StraightBox.PaintSpill, in from the kerb), so within 0.05 m of the kerb's mouth point (was exact, 1e-9)
+                    bool exact = HasVertex(res.Outline, k0.LeftKerb[0], 0.05) && HasVertex(res.Outline, k0.RightKerb[0], 0.05)
+                        && HasVertex(res.Outline, k1.LeftKerb[0], 0.05) && HasVertex(res.Outline, k1.RightKerb[0], 0.05);
                     Check(exact, "Moonflower x Anchor: the 4 Anchor mouth points (1, 2, 3, 4) are box vertices, unchanged");
                     // points 1 and 4 = the Anchor mouth ends on the north (Moonflower) side: larger Z
                     V3 p1 = k0.LeftKerb[0].Z > k0.RightKerb[0].Z ? k0.LeftKerb[0] : k0.RightKerb[0];
@@ -183,12 +185,16 @@ namespace JunctionRules.Tests
                 if (res.Outline != null)
                 {
                     var sb = res.Straight;
-                    Check(sb.Rule == BoxShapeRule.PriorityRoad && sb.Shift[0] == 0 && sb.Shift[2] == 0 && sb.Shift[1] > 0, $"T priority: only the stem slides ({sb.RuleText}, {sb.Shift[1]:0.00} m)");
+                    // 1.9.0 (JR-T-064, owner point 3): this synthetic stem's slice runs 15 m past the through kerb line; sliding it
+                    // there would give up ~150 m2 of box for 6 vertices (VertexCost), so the stem mouth stays and the sides follow
+                    // the kerb with one tangent cut per fillet (was: the stem slid to z = 5, a quad). The live T (Moonflower x
+                    // Anchor, StraightBoxLiveTests) still slides onto the kerb line.
+                    Check(sb.Rule == BoxShapeRule.PriorityRoad && sb.Shift[0] == 0 && sb.Shift[2] == 0, $"T priority: priority mouths stay ({sb.RuleText}, stem {sb.Shift[1]:0.00} m)");
                     double maxZ = double.MinValue, minZ = double.MaxValue;
                     foreach (var v in res.Outline) { maxZ = Math.Max(maxZ, v.Z); minZ = Math.Min(minZ, v.Z); }
-                    Check(Math.Abs(minZ - -5) < 1e-6, $"T priority: through side straight on the kerb line z = -5 ({minZ:0.000})");
-                    Check(maxZ <= 5 + StraightBox.KerbTolerance + 1e-6, $"T priority: stem mouth slid to the far kerb line z = 5 ({maxZ:0.000})");
-                    Check(res.Outline.Count <= 6, $"T priority: straight quad ({res.Outline.Count} vertices)");
+                    Check(Math.Abs(minZ - (-5 + StraightBox.PaintSpill)) < 1e-6, $"T priority: through side straight on the kerb line z = -5 less the paint spill ({minZ:0.000})");
+                    Check(sb.Chamfers.Count == 2, $"T priority: both stem fillets cut tangent ({sb.Chamfers.Count})");
+                    Check(res.Outline.Count <= 10, $"T priority: straight-sided, few vertices (two mouths x 2, plus each stem corner: mouth end, tangent cut, through-kerb join) ({res.Outline.Count} vertices)");
                 }
             }
             // All-way equal 4-way skew (no signs): fallback-equal, smallest total shift, stays on the carriageway.
@@ -215,7 +221,9 @@ namespace JunctionRules.Tests
             {
                 var arms = Synth(new double[] { 0, 90, 180, 270 }, 8, 20, 6, 3, new[] { false, false, false, true });
                 var res = CW.BuildStraight(arms, o, null, 0.5, null, false);
-                Check(res.Outline != null && res.Straight.Rule == BoxShapeRule.FallbackCannotClear, $"cross, one STOP arm: fallback-cannot-clear ({res.Straight?.RuleText}, {res.Failure})");
+                // 1.9.0 (JR-T-064): the corners between priority arms follow the kerb (tangent cuts), so the priority-road rule
+                // clears without moving a priority mouth (was: fallback-cannot-clear)
+                Check(res.Outline != null && res.Straight.Rule == BoxShapeRule.PriorityRoad && res.Straight.Shift[0] == 0 && res.Straight.Shift[1] == 0 && res.Straight.Shift[2] == 0, $"cross, one STOP arm: priority-road, priority mouths stay ({res.Straight?.RuleText}, {res.Failure})");
                 if (res.Outline != null) Check(res.Straight.FailingCorners.Count == 0, "cross: every edge clears after the fallback");
             }
             // Conflict-point containment: a conflict point near the stem mouth stops the stem sliding past it.
@@ -231,7 +239,7 @@ namespace JunctionRules.Tests
                 StraightBox.ChamferCorners = false;
                 var held046 = CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false }), o, null, 0.5, cps, false);
                 StraightBox.ChamferCorners = true;
-                Check(held046.Outline == null && held046.Failure != null && held046.Failure.Contains("corner") && held046.Failure.Contains("still crosses the kerb"), "containment (0.4.6, no chamfers): an edge that cannot clear = no box, failure names the corner (" + held046.Failure + ")");
+                Check(held046.Outline == null && held046.Failure != null && held046.Failure.Contains("corner") && held046.Failure.Contains("no allowed shift clears it") /* 1.9.0 wording */, "containment (0.4.6, no chamfers): an edge that cannot clear = no box, failure names the corner (" + held046.Failure + ")");
                 Check(held046.Straight.FailingCorners.Count > 0, "containment (0.4.6): failing corner listed");
                 Check(held.Outline != null && held.Straight.Chamfers.Count > 0 && held.Straight.FailingCorners.Count == 0, "containment (0.4.7): chamfered box instead of a refusal (" + held.Failure + ")");
                 if (held.Outline != null)
@@ -243,7 +251,7 @@ namespace JunctionRules.Tests
                     var reference = G.ToXZ(G.BuildOutline(CW.BuildStraight(Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, null), o, null, 0, null, false).Kerbs, o, 0, out _));
                     Check(WorstOutside(held.Outline, reference) <= StraightBox.KerbTolerance + 1e-6, "containment (0.4.7): chamfered box on the carriageway");
                 }
-                if (free.Outline != null && held.Outline != null) Check(held.Straight.Shift[1] < free.Straight.Shift[1], $"containment: the stem slides less ({held.Straight.Shift[1]:0.00} < {free.Straight.Shift[1]:0.00} m)");
+                if (free.Outline != null && held.Outline != null) Check(held.Straight.Shift[1] <= free.Straight.Shift[1], $"containment: the stem slides no further (1.9.0: the free stem no longer slides, see T priority) ({held.Straight.Shift[1]:0.00} < {free.Straight.Shift[1]:0.00} m)");
             }
             // Margin vs a zebra on a neighbouring arm: a joining edge keeps the margin from the painted strip.
             {

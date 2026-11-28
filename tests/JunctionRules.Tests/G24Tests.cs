@@ -91,7 +91,7 @@ namespace JunctionRules.Tests
             }
             // Lane dashes, arrows, centre lines, prefab text are never shape inputs: only marked crosswalks and stop / give-way lines.
             string bs = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "JunctionRules", "Boxes", "BoxShapes.cs"));
-            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals)"),
+            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Clearance)") /* 1.9.0 (JR-T-064): + the kerb clearance */,
                 "shape markings = marked crosswalks + stop / give-way lines (the owner's list): other road markings may lie under a box (hidden by the setting)");
             // A box with no marking past its kerb lines keeps its shape exactly (the 0.4.7 / 0.4.8 shapes stay cm for cm).
             var plain = CW.BuildStraight(Synth(deg, H, 20, 6, 3, new[] { false, true, false, true }), o, null, 0.5, null, false);

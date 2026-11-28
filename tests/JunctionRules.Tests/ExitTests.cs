@@ -237,7 +237,9 @@ namespace JunctionRules.Tests
                         if (r.Outline == null) continue;
                         var xz = BoxPaintGeometry.ToXZ(r.Outline);
                         Check(BoxPaintGeometry.Contains(xz, exit, 1e-3), $"{tag}: exit point inside the box (shifts {r.Shift[0]:0.00} | {r.Shift[1]:0.00})");
-                        Check(r.Outline.Count == 4, $"{tag}: straight-sided, 4 corners ({r.Outline.Count})");
+                        // 1.9.0 (JR-T-064): the outer side follows the outer kerb; an arc bending away from the box may stay as two
+                        // runs after the 0.15 m dip clean-up (StraightBox.DipTolerance), so 4 or 5 corners (was exactly 4)
+                        Check(r.Outline.Count == 4 || r.Outline.Count == 5, $"{tag}: straight-sided, 4 or 5 corners ({r.Outline.Count})");
                         double worst = 0;
                         foreach (var sg in BoxHover.Segments(r.Outline))
                             for (int k = 0; k <= 40; k++)
@@ -247,7 +249,9 @@ namespace JunctionRules.Tests
                             }
                         Check(worst <= StraightBox.KerbTolerance + 0.005, $"{tag}: every straight side on the carriageway (worst {worst:0.000} m over)");
                         double s0 = r.Shift[0], s1 = r.Shift[1];
-                        if (R <= 30 && along == 4.0 && off == 0.0) Check(s0 + s1 > 0.3 && s0 > 0 && s1 > 0, $"{tag}: the tight bend forces a slide, shared ({s0:0.00} | {s1:0.00})");
+                        // 1.9.0 (JR-T-064, owner point 3): the inner side is one straight cut tangent to the inner kerb, so a tight bend
+                        // no longer forces a slide (was: > 0.3 m shared by both mouths)
+                        if (R <= 30 && along == 4.0 && off == 0.0) Check(r.Rule == BoxShapeRule.PriorityRoad && s0 + s1 == 0 && r.Chamfers.Count == 1, $"{tag}: the tight bend is cut tangent to the inner kerb, no slide ({s0:0.00} | {s1:0.00}, {r.Chamfers.Count} cut(s))");
                         // shared slide: when the bend forces a slide of more than 0.3 m, neither mouth carries it alone
                         // unless the exit pins that mouth's side (exit near the other end)
                         if (s0 + s1 > 0.3 && Math.Abs(along - window / 2) < 0.5)

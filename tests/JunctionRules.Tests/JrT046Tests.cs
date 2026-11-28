@@ -66,7 +66,9 @@ namespace JunctionRules.Tests
                 var live = new List<V3>();
                 for (int i = 0; i + 1 < lb.Length; i += 2) live.Add(new V3(lb[i], 0, lb[i + 1]));
                 double al = Math.Abs(G.SignedArea(live));
-                Check(old.Outline != null && old.GameCorners == 0 && Math.Abs(a - al) < 0.5, $"{tag}: 1.5.0 sliver reproduced without the game data ({a:0.00} m2, live {al:0.00} m2)");
+                // 1.9.0 (JR-T-064): the sides follow the kerb, so even the 0.4.7 one-kerb inputs no longer give the 1.5.0 sliver
+                // (was: the 23.3 m2 sliver reproduced, +-0.5 m2)
+                Check(old.Outline != null && old.GameCorners == 0 && a > 2 * al, $"{tag}: without the game data 1.9.0 builds no sliver ({a:0.00} m2, live 1.5.0 {al:0.00} m2)");
                 Check(old.Notes.Exists(s => s.Contains("kerb between arm 1A and arm 3B: one kerb, inset 5.00 m (halves were 1.00|5.00)"))
                     && old.Notes.Exists(s => s.Contains("kerb between arm 1B and arm 2A: one kerb, inset 3.50 m (halves were 1.00|3.50)")), $"{tag}: 1.5.0 merged-kerb notes reproduced");
             }
@@ -79,9 +81,12 @@ namespace JunctionRules.Tests
                 res = CW.BuildStraight(arms, centre, zb, 0.5, cps, false);
                 double a = res.Outline == null ? 0 : Math.Abs(G.SignedArea(res.Outline));
                 Check(res.Outline != null && res.GameCorners == 2, $"{tag}: built with 2 corner kerbs the game's way ({res.GameCorners}; {res.Failure})");
-                Check(a > 80 && a < 90, $"{tag}: box covers the junction, not a sliver ({a:0.00} m2, was 23.2 m2)");
+                // 1.9.0: the Alley mouth slides onto the Fernbrook kerb line instead of both Fernbrook mouths (1.6.0: 80-90 m2)
+                Check(a > 80 && a < 150, $"{tag}: box covers the junction, not a sliver ({a:0.00} m2, was 23.2 m2)");
                 Check(res.Notes.Exists(s => s.Contains("one-kerb corner inset swallows most of an arm's own carriageway half at 2 corner(s)")), $"{tag}: note says why the 0.4.7 shape was not kept");
-                Check(res.Straight != null && res.Straight.KerbMissFixed && res.Notes.Exists(s => s.Contains("solved again with the mouth lines meeting on the asphalt")), $"{tag}: the slid-mouth kerb miss is re-solved on the asphalt");
+                // 1.9.0 (JR-T-064, owner point 5): no second "strict" pass any more; the one pass builds every corner inside the
+                // allowed area (KerbMissFixed and its note are gone)
+                Check(res.Straight != null && !res.Notes.Exists(s => s.Contains("solved again")), $"{tag}: one pass, no kerb-miss re-solve (1.9.0)");
                 Console.WriteLine($"    {tag}: {res.ShapeSummary()}");
                 if (res.Outline != null) Console.WriteLine("      outline " + string.Join(" ", res.Outline.ConvertAll(v => $"({v.X:0.00},{v.Z:0.00})")));
             }
@@ -106,14 +111,16 @@ namespace JunctionRules.Tests
                 foreach (var c in cps) if (G.Contains(xz, c, 1e-3)) inside++;
                 Check(cps.Count >= 1 && inside == cps.Count, $"{tag}: every conflict point inside ({inside}/{cps.Count})");
                 // straight sides, simple ring
-                Check(G.IsSimple(xz) && res.Outline.Count <= 6, $"{tag}: straight-sided simple ring ({res.Outline.Count} vertices)");
+                // 1.9.0: sides follow the kerb runs and cut the fillets tangent (was <= 6 with slid mouths)
+                Check(G.IsSimple(xz) && res.Outline.Count <= 14, $"{tag}: straight-sided simple ring ({res.Outline.Count} vertices)");
                 // 0.5 m from the stop line
                 double gap = G5MarkingGap(res.Outline, zb);
                 Check(gap >= 0.5 - 1e-3, $"{tag}: every side keeps 0.5 m from the stop line ({gap:0.000} m)");
                 // mouths only slide forward; the priority mouths move only because the yielding slide alone cannot clear
                 bool fwd = true;
                 foreach (var s in res.Straight.Shift) fwd &= s >= 0;
-                Check(fwd && res.Straight.Rule == BoxShapeRule.FallbackCannotClear, $"{tag}: shifts forward only, rule {res.Straight.RuleCode} ({string.Join(", ", Array.ConvertAll(res.Straight.Shift, v => v.ToString("0.00")))})");
+                // 1.9.0: the priority-road rule now clears with the Alley slide alone (was fallback-cannot-clear with both Fernbrook mouths slid)
+                Check(fwd && res.Straight.Rule == BoxShapeRule.PriorityRoad, $"{tag}: shifts forward only, rule {res.Straight.RuleCode} ({string.Join(", ", Array.ConvertAll(res.Straight.Shift, v => v.ToString("0.00")))})");
             }
 
             // 4. the swallowed-kerb test itself (half, own footway, shared inset)

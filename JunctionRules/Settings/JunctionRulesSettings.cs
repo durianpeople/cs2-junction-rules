@@ -221,6 +221,25 @@ namespace JunctionRules.Settings
             }
         }
 
+        private float m_YellowBoxKerbClearance = KerbClearance.Default;
+
+        /// <summary>
+        /// 1.9.0 (JR-T-064, owner 28 Nov 2026): how far (m) every yellow box, border included, keeps clear of the kerb.
+        /// Not in an older settings file: the field initializer (KerbClearance.Default) applies.
+        /// </summary>
+        [SettingsUISlider(min = KerbClearance.Min, max = KerbClearance.Max, step = KerbClearance.Step, unit = "floatSingleFraction")]
+        [SettingsUISection(kSection, kBoxesGroup)]
+        public float YellowBoxKerbClearance
+        {
+            get => m_YellowBoxKerbClearance;
+            set
+            {
+                m_YellowBoxKerbClearance = value;
+                JunctionRules.Boxes.BoxStore.SetClearanceSetting(value);
+                PaintControl.ApplySettings();
+            }
+        }
+
         private bool m_HideMarkingsUnderBoxes = false;
 
         /// <summary>
@@ -433,6 +452,7 @@ namespace JunctionRules.Settings
             PeoplePassOn = true;
             PeoplePassSeconds = PeoplePass.DefaultSeconds;
             YellowBoxMarkingMargin = MarkingMargin.Default;
+            YellowBoxKerbClearance = KerbClearance.Default;
             ZebraNonBlocking = true;
             ZebraRoomMargin = RoomScan.DefaultMargin;
             ExitGiveWay = true;
@@ -564,6 +584,8 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.OpenBoxTool)), "Open / close the yellow box tool" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.OpenBoxTool)), "Same as the yellow box button at the top left of the screen and the shortcut. In the tool, point at a road junction, at a building or at the road in front of a building's car exit: what can take a box shows a thin outline of the box it would get (white: click adds the box; orange: click removes it). Right click or Esc leaves the tool. Boxes are saved with the city and painted at once. Junctions: at-grade road junctions with 3 or more road arms (not highways, bridges, tunnels, elevated roads, roundabouts or level crossings). Exits: each car exit of a building (its drive, car park or depot gate) on an at-grade, non-highway road, away from junctions: one box per exit. Where a service building's own road meets a public road, that is a junction. How cars drive at the boxes: see Cars obey yellow boxes below." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.YellowBoxMarkingMargin)), "Yellow box: gap to road markings (m)" },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.YellowBoxKerbClearance)), "Yellow box: gap to the kerb (m)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.YellowBoxKerbClearance)), "How far every yellow box, border included, stays clear of the kerb (default 0.4 m). Box sides follow the kerb this far in; where a box cannot keep the gap there is no box. Boxes are redrawn at once." },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.YellowBoxMarkingMargin)), "How far every yellow box edge stays clear of zebra stripes and stop / give-way lines, measured from the painted edge of the marking (default 0.5 m). Exit boxes keep the same gap from junction mouths. Boxes are redrawn at once." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.HideMarkingsUnderBoxes)), "Hide road markings under yellow boxes" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.HideMarkingsUnderBoxes)), "On: the road's own markings inside a yellow box (lane lines, centre lines, arrows, painted speed numbers) are not drawn, so only the box hatch shows. Markings outside the box stay; on a divided road the box stops at the median, so the far side keeps its markings. Removing a box brings its markings back. Only the drawing changes: nothing is saved with the city and driving is not affected. Off (default): markings show through the box as before." },
