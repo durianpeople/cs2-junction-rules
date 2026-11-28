@@ -246,7 +246,7 @@ namespace JunctionRules.Tests
             Check(api.Contains("catch (Exception e)") && api.Contains("BoxApiErrors.Internal") && api.Contains("BoxApiErrors.NotReady"), "API: catches everything (internal) and answers not_ready");
             // version
             // 1.10.0 (JR-T-067m): combined 1.9.1 box fixes + zipper
-            Check(csproj.Contains("<Version>1.11.0</Version>") && csproj.Contains("<InformationalVersion>1.11.0</InformationalVersion>"), "csproj version 1.11.0 (release; API v1 shipped since 0.4.13-probe)");
+            Check(csproj.Contains("<Version>1.11.1</Version>") && csproj.Contains("<InformationalVersion>1.11.1</InformationalVersion>"), "csproj version 1.11.1 (release; API v1 shipped since 0.4.13-probe)");
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             Check(mod.Contains("JunctionRulesApi.MarkMainThread()"), "Mod.OnLoad marks the main thread for the API");
         }

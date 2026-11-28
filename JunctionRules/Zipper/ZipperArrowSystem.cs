@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
+using Colossal.IO.AssetDatabase;
+using Colossal.IO.AssetDatabase.VirtualTexturing;
 using Colossal.Mathematics;
+using Colossal.Rendering;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.Common;
 using Game.Net;
 using Game.Prefabs;
+using Game.Rendering;
 using Game.Tools;
 using JunctionRules.Core;
 using Unity.Collections;
@@ -33,6 +37,15 @@ namespace JunctionRules.Zipper
     /// - arrows sit at the lane's own 3D bezier point and follow its tangent, so bridges, elevated roads and tunnels
     ///   get them at the deck / tunnel road height (the decal volume is placed around the lane, not on the terrain).
     /// Any failure: logged once, arrows off until the game restarts (PaintFailLatch); the zipper itself is untouched.
+    /// JR-T-072 (1.11.1): the arrow material is set up as the game sets up a decal batch (ManagedBatchSystem):
+    /// - texture: the decal's virtual-texture stacks are bound to the material copy (TextureStreamingSystem.BindMaterial,
+    ///   ENABLE_VT on) and the region is requested each frame from the arrow's on-screen size through our own
+    ///   VTTextureRequester (as the game's prefab renderer). 1.11.0 loaded the material without VT and drew a blank box.
+    ///   No VT info (or no streaming system): the material as loaded, VT off, logged once (MergeArrowRender.ChooseMode).
+    /// - distance: colossal_LodDistanceFactor = the game's distance factor for the prefab's MeshData.m_MinLod, and
+    ///   colossal_MeshSize = (size, centre y) of the mesh bounds, as stock. 1.11.0 left the factor unset, so the
+    ///   arrows faded out long before the stock markings.
+    /// The requester only asks the streaming system for texture tiles; it writes nothing to entities or the save.
     /// </summary>
     public partial class ZipperArrowSystem : GameSystemBase
     {
@@ -48,6 +61,8 @@ namespace JunctionRules.Zipper
         private static readonly int s_MeshSize = Shader.PropertyToID("colossal_MeshSize");
         private static readonly int s_DecalLayerMask = Shader.PropertyToID("colossal_DecalLayerMask");
         private static readonly int s_LodFade = Shader.PropertyToID("colossal_LodFade");
+        private static readonly int s_LodDistanceFactor = Shader.PropertyToID("colossal_LodDistanceFactor");
+        private static readonly OnceLog s_Once = new OnceLog();
 
         private static readonly PaintFailLatch s_Latch = new PaintFailLatch();
         private static int s_Arrows;
@@ -67,6 +82,11 @@ namespace JunctionRules.Zipper
             public int Priority;
             public Matrix4x4 Offset = Matrix4x4.identity;
             public float3 Size;
+            public float Radius;
+            public int MinLod;
+            public ArrowTextureMode Mode;
+            /// <summary>Registered VT texture requests: (stack config index, requester index).</summary>
+            public readonly List<int2> Requests = new List<int2>();
         }
 
         private sealed class Batch
@@ -84,6 +104,7 @@ namespace JunctionRules.Zipper
         private string m_Key = "";
         private bool m_AssetsTried;
         private ArrowAsset m_Left, m_Right;
+        private VTTextureRequester m_Requester;   // render-only: asks the streaming system for the arrow texture tiles
         private readonly Batch m_LeftBatch = new Batch(), m_RightBatch = new Batch();
 
         // scratch (main thread)
@@ -114,6 +135,8 @@ namespace JunctionRules.Zipper
             try { Clear(); } catch { }
             ReleaseMaterials(m_Left);
             ReleaseMaterials(m_Right);
+            try { m_Requester?.Dispose(); } catch { }
+            m_Requester = null;
             base.OnDestroy();
         }
 
@@ -283,7 +306,7 @@ namespace JunctionRules.Zipper
                 if (!m_AssetsTried)
                 {
                     m_AssetsTried = true;
-                    if (ok) Mod.log.Info($"merge arrows: stock arrows {m_Left.Name} / {m_Right.Name}, size {m_Left.Size.x:0.##} x {m_Left.Size.y:0.##} x {m_Left.Size.z:0.##} m, {m_Left.Meshes.Length} mesh(es), priority {m_Left.Priority}");
+                    if (ok) Mod.log.Info($"merge arrows: stock arrows {m_Left.Name} / {m_Right.Name}, size {m_Left.Size.x:0.##} x {m_Left.Size.y:0.##} x {m_Left.Size.z:0.##} m, {m_Left.Meshes.Length} mesh(es), priority {m_Left.Priority}, texture {m_Left.Mode} / {m_Right.Mode} ({m_Left.Requests.Count} / {m_Right.Requests.Count} VT request(s)), min LOD {m_Left.MinLod} (distance factor {MergeArrowRender.DistanceFactor(m_Left.MinLod):0.###})");
                 }
                 if (!ok && s_Latch.Trip("stock merge arrow not found")) Mod.log.Warn("merge arrows: the stock merge arrow prefab was not found; arrows off");
                 return ok;
@@ -303,27 +326,79 @@ namespace JunctionRules.Zipper
                 if (!(pb is ObjectGeometryPrefab og) || og.m_Meshes == null || og.m_Meshes.Length == 0) continue;
                 ObjectMeshInfo info = og.m_Meshes[0];
                 if (!(info.m_Mesh is RenderPrefab rp)) continue;
+                // Mesh bounds and min LOD as the game's batch reads them: the render prefab's MeshData when present.
+                Bounds3 bounds = rp.bounds;
+                bool hasMeshData = m_Prefabs.TryGetEntity(rp, out Entity rpEntity) && EntityManager.HasComponent<MeshData>(rpEntity);
+                MeshData meshData = hasMeshData ? EntityManager.GetComponentData<MeshData>(rpEntity) : default;
+                if (hasMeshData) bounds = meshData.m_Bounds;
+                bounds = RenderingUtils.SafeBounds(bounds);
                 var a = new ArrowAsset
                 {
                     Name = name,
                     Prefab = rp,
                     Offset = Matrix4x4.TRS(info.m_Position, info.m_Rotation, Vector3.one),
-                    Size = MathUtils.Size(rp.bounds),
+                    Size = MathUtils.Size(bounds),
                 };
+                float3 center = MathUtils.Center(bounds);
+                a.Radius = MergeArrowRender.Radius(a.Size.x, a.Size.y, a.Size.z);
+                a.MinLod = MergeArrowRender.ChooseMinLod(hasMeshData, hasMeshData ? meshData.m_MinLod : 0, EstimateMinLod(a.Size));
+                if (!hasMeshData && s_Once.First("meshdata " + name)) Mod.log.Warn($"merge arrows: {name}: no mesh data on the render prefab; min LOD estimated from its size ({a.MinLod})");
                 DecalProperties decal = rp.GetComponent<DecalProperties>() ?? pb.GetComponent<DecalProperties>();
-                Material[] shared = rp.ObtainMaterials(false);
-                if (shared == null || shared.Length == 0) continue;
+                if (decal == null && s_Once.First("decal " + name)) Mod.log.Warn($"merge arrows: {name}: no decal properties; texture area and priority left as the material has them");
+
+                // Texture: the decal's virtual-texture stacks (stock), else the material as loaded (logged once).
+                TextureStreamingSystem tss = World.GetExistingSystemManaged<TextureStreamingSystem>();
+                int count = rp.materialCount;
+                var vt = new VTAtlassingInfo[count][];
+                var stackIdx = new List<int[]>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    SurfaceAsset sa = rp.GetSurfaceAsset(i);
+                    VTAtlassingInfo[] inf = sa?.VTAtlassingInfos ?? sa?.PreReservedAtlassingInfos;
+                    vt[i] = inf;
+                    int[] idx = null;
+                    if (inf != null) { idx = new int[inf.Length]; for (int j = 0; j < inf.Length; j++) idx[j] = inf[j].indexInStack; }
+                    stackIdx.Add(idx);
+                }
+                a.Mode = MergeArrowRender.ChooseMode(tss != null, stackIdx);
+                if (a.Mode != ArrowTextureMode.VirtualTexture && s_Once.First("plain " + name))
+                    Mod.log.Warn($"merge arrows: {name}: no virtual-texture info{(tss == null ? " (no texture streaming system)" : "")}; drawn with the material as loaded, the arrow may show without its texture");
+
+                Material[] shared = rp.ObtainMaterials(a.Mode == ArrowTextureMode.VirtualTexture);
+                if (shared == null || shared.Length == 0)
+                {
+                    if (s_Once.First("material " + name)) Mod.log.Warn($"merge arrows: {name}: the stock arrow has no material; trying the next arrow prefab");
+                    continue;
+                }
                 a.Materials = new Material[shared.Length];
                 for (int i = 0; i < shared.Length; i++)
                 {
+                    if (shared[i] == null) { if (s_Once.First("material " + name + " " + i)) Mod.log.Warn($"merge arrows: {name}: material {i} missing; that part is not drawn"); continue; }
                     var mat = new Material(shared[i]) { name = "Junction Rules merge arrow " + name, hideFlags = HideFlags.HideAndDontSave };
-                    LocalKeyword vt = mat.shader.keywordSpace.FindKeyword("ENABLE_VT");
-                    if (vt.isValid) mat.DisableKeyword(in vt);
                     mat.SetFloat(s_LodFade, 1f);
+                    List<int> stacks = a.Mode == ArrowTextureMode.VirtualTexture && i < count ? MergeArrowRender.BindableStacks(stackIdx[i]) : new List<int>();
+                    LocalKeyword vtKey = mat.shader.keywordSpace.FindKeyword("ENABLE_VT");
+                    if (stacks.Count > 0)
+                    {
+                        if (vtKey.isValid) mat.EnableKeyword(in vtKey);
+                        foreach (int j in stacks)
+                        {
+                            VTAtlassingInfo s = vt[i][j];
+                            tss.BindMaterial(mat, s.stackGlobalIndex, j, tss.GetTextureParamBlock(s));
+                            if (decal != null)
+                            {
+                                if (m_Requester == null) m_Requester = new VTTextureRequester(tss);
+                                Bounds2 area = MathUtils.Bounds(decal.m_TextureArea.min, decal.m_TextureArea.max);
+                                a.Requests.Add(new int2(j, m_Requester.RegisterTexture(j, s.stackGlobalIndex, s.indexInStack, area)));
+                            }
+                        }
+                    }
+                    else if (vtKey.isValid) mat.DisableKeyword(in vtKey);
                     if (decal != null)
                     {
                         mat.SetVector(s_TextureArea, new float4(decal.m_TextureArea.min, decal.m_TextureArea.max));
-                        mat.SetVector(s_MeshSize, new float4(a.Size, 0f));
+                        mat.SetVector(s_MeshSize, new float4(a.Size, center.y));
+                        mat.SetFloat(s_LodDistanceFactor, MergeArrowRender.DistanceFactor(a.MinLod));
                         mat.SetFloat(s_DecalLayerMask, math.asfloat((int)decal.m_LayerMask));
                         a.Priority = decal.m_RendererPriority;
                         // as stock (ManagedBatchSystem: template.shader.renderQueue + DecalProperties.m_RendererPriority)
@@ -335,6 +410,13 @@ namespace JunctionRules.Zipper
                 return a;
             }
             return null;
+        }
+
+        /// <summary>The game's object min LOD from the mesh size when the prefab has no MeshData (ObjectInitializeSystem).</summary>
+        private static int EstimateMinLod(float3 size)
+        {
+            float3 f = math.min(size, math.max(math.min(size.yzx, size.zxy) * 8f, math.max(size.yzx, size.zxy) * 4f));
+            return RenderingUtils.CalculateLodLimit(RenderingUtils.GetRenderingSize(f));
         }
 
         /// <summary>The meshes are the game's shared copies: obtained, never released by us; obtained again if unloaded.</summary>
@@ -389,7 +471,10 @@ namespace JunctionRules.Zipper
                     if (cam == null || (cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView)) continue;   // as PaintGpu
                     Draw(cam, m_Left, m_LeftBatch);
                     Draw(cam, m_Right, m_RightBatch);
+                    NoteTextureNeed(cam, m_Left, m_LeftBatch);
+                    NoteTextureNeed(cam, m_Right, m_RightBatch);
                 }
+                m_Requester?.UpdateTexturesVTRequests();   // stock: one request per texture per frame while > 4 px on screen
             }
             catch (Exception e)
             {
@@ -407,11 +492,27 @@ namespace JunctionRules.Zipper
                 {
                     for (int sub = 0; sub < mesh.subMeshCount && mat < a.Materials.Length; sub++, mat++)
                     {
+                        if (a.Materials[mat] == null) continue;
                         var rp = new RenderParams(a.Materials[mat]) { worldBounds = batch.Bounds[k], camera = cam, rendererPriority = a.Priority };
                         Graphics.RenderMesh(in rp, mesh, sub, m);
                     }
                 }
             }
+        }
+
+        /// <summary>The nearest arrow's size on screen for this camera, fed to the VT requester (game: max over cameras).</summary>
+        private void NoteTextureNeed(Camera cam, ArrowAsset a, Batch batch)
+        {
+            if (m_Requester == null || a.Requests.Count == 0 || batch.Matrices.Count == 0) return;
+            Vector3 cp = cam.transform.position;
+            float best = float.MaxValue;
+            for (int k = 0; k < batch.Matrices.Count; k++)
+            {
+                Vector3 p = batch.Matrices[k].GetColumn(3);
+                best = Mathf.Min(best, Vector3.Distance(p, cp));
+            }
+            float px = MergeArrowRender.PixelSize(a.Radius, best, cam.pixelHeight, cam.fieldOfView);
+            foreach (int2 r in a.Requests) m_Requester.UpdateMaxPixel(r.x, r.y, px);
         }
 
         private void Fail(string what, Exception e)

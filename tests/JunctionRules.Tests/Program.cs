@@ -299,6 +299,8 @@ namespace JunctionRules.Tests
             ("ZipperRepoTests", ZipperRepoTests),
             ("MergeArrowTests", MergeArrowTests),
             ("MergeArrowRepoTests", MergeArrowRepoTests),
+            ("MergeArrowRenderTests", MergeArrowRenderTests),
+            ("MergeArrowRenderRepoTests", MergeArrowRenderRepoTests),
         };
 
         private static int Main(string[] args)
