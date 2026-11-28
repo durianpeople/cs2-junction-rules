@@ -60,17 +60,6 @@ namespace JunctionRules.Core
         public static bool StaticFresh(bool hadCurve, bool hasCurve, bool sameCurve) => hadCurve == hasCurve && (!hasCurve || sameCurve);
 
         /// <summary>
-        /// JR-T-065b (owner 28 Nov 2026, JR 1.8.1's one behaviour change): whether a mouth corridor built at frame
-        /// <paramref name="built"/> (and kept in the last update's build list) is used again at <paramref name="frame"/> instead of
-        /// being rebuilt. All of: reuse is allowed this update (<paramref name="allowed"/> = the static caches are kept: no net
-        /// change this update or the update before, no load, no sweep, the watcher runs: <see cref="Invalidate"/> false); the key
-        /// was a mouth corridor then (<paramref name="wasMouth"/>) and is one now (<paramref name="isMouth"/>); its age (frames since
-        /// the build, wrap-safe) is at least 1 (never the same frame: JR-T-059 removed 1.6.8's same-frame reuse) and below
-        /// <paramref name="reuseFrames"/> (<see cref="AccessCorridor.ReuseFrames"/>; 1 = never). A reused corridor keeps its build
-        /// frame, so a key is rebuilt at least every <paramref name="reuseFrames"/> frames whatever the reuse chain. The caller
-        /// checks <see cref="CarGone"/> last (one lookup, only for a candidate).
-        /// </summary>
-        /// <summary>
         /// JR-T-065b step 5 (pure performance): the access flag of overlap k of a walking lane, cached once per lane read
         /// (LaneAccs.AccessMask: bit k = overlap k's other lane is a SideConnection car lane) instead of one CarLane read per
         /// overlap per walker. Usable only when the mask was complete (valid: at most <see cref="MaskOverlaps"/> overlaps) and the
@@ -81,6 +70,17 @@ namespace JunctionRules.Core
         public static bool MaskBit(ulong mask, int k) => k >= 0 && k < MaskOverlaps && ((mask >> k) & 1ul) != 0;
         public static ulong WithBit(ulong mask, int k, bool on) => on && k >= 0 && k < MaskOverlaps ? mask | (1ul << k) : mask;
 
+        /// <summary>
+        /// JR-T-065b (owner 28 Nov 2026, JR 1.8.1's one behaviour change): whether a mouth corridor built at frame
+        /// <paramref name="built"/> (and kept in the last update's build list) is used again at <paramref name="frame"/> instead of
+        /// being rebuilt. All of: reuse is allowed this update (<paramref name="allowed"/> = the static caches are kept: no net
+        /// change this update or the update before, no load, no sweep, the watcher runs: <see cref="Invalidate"/> false); the key
+        /// was a mouth corridor then (<paramref name="wasMouth"/>) and is one now (<paramref name="isMouth"/>); its age (frames since
+        /// the build, wrap-safe) is at least 1 (never the same frame: JR-T-059 removed 1.6.8's same-frame reuse) and below
+        /// <paramref name="reuseFrames"/> (<see cref="AccessCorridor.ReuseFrames"/>; 1 = never). A reused corridor keeps its build
+        /// frame, so a key is rebuilt at least every <paramref name="reuseFrames"/> frames whatever the reuse chain. The caller
+        /// checks <see cref="CarGone"/> last (one lookup, only for a candidate).
+        /// </summary>
         public static bool Reusable(bool allowed, bool wasMouth, bool isMouth, uint frame, uint built, int reuseFrames)
         {
             if (!allowed || !wasMouth || !isMouth || reuseFrames <= 1) return false;
