@@ -451,10 +451,88 @@ namespace JunctionRules.Core
                 res.Failure = $"no box: the painted footprint would come {Math.Max(0, ctx.Keep - kc):0.00} m nearer the kerb than the {cl:0.00} m clearance";
                 return res;
             }
+            // 1.9.1 (JR-T-066, owner 28 Nov 2026: no inward notch the kerb does not force): a reflex corner only where the
+            // inset kerb itself turns into the box at that place; any other is refused (no box, with the place), never painted.
+            var notch = UnforcedReflexCorners(xz, ctx.Kerb, ctx.Keep);
+            if (notch.Count > 0)
+            {
+                res.Failure = $"no box: the box would have an inward notch the kerb does not force at ({notch[0].X:0.0}, {notch[0].Z:0.0})" + (notch.Count > 1 ? $" and {notch.Count - 1} more" : "");
+                return res;
+            }
             res.KerbClear = kc;
             res.KerbLines = ctx.Kerb;
             res.Outline = ring;
             return res;
+        }
+
+        /// <summary>
+        /// 1.9.1 (JR-T-066, owner 28 Nov 2026, "this is wrong": an L-shaped box with a bite out of one corner where there is only
+        /// open carriageway): the reflex (inward) corners of a box ring that the kerb does not force. A reflex corner (the ring
+        /// turning right by more than BendAngle; CCW ring, box on the left) is forced only where the kerb inset by 'keep'
+        /// (InsetChain: the allowed-area edge) itself turns into the box at that place: the inset kerb reaches into the
+        /// corner's own wedge (the triangle of the corner and its two neighbouring ring vertices, which the box leaves out)
+        /// more than NotchEps past the wedge's open side (the chord between the two neighbours). The box lies inside the
+        /// allowed area, so a kerb line that reaches into the wedge has come in across that chord and turns back out: it
+        /// turns into the box there. That covers a corner on a kerb kink (the kink point is the corner) and the tangent cuts
+        /// across a kerb curve (the curve runs through the wedge the cut leaves out). A corner no more than NotchEps past its
+        /// own chord is no notch, and neither is a corner on the inset kerb itself (within NotchEps: a slight kerb bend the
+        /// side follows, no air for a straight side). A wedge the inset kerb does not reach into, with the corner off the kerb, is
+        /// open carriageway the box could cover: a notch the kerb does not force. 'kerb': the whole kerb lines (box on
+        /// their left), as the solver uses them (StraightBoxResult.KerbLines). Empty when there is none (also for a
+        /// degenerate ring).
+        /// </summary>
+        public static List<V2> UnforcedReflexCorners(IList<V2> ring, IList<List<V3>> kerb, double keep)
+        {
+            var r = new List<V2>();
+            if (ring == null || ring.Count < 4) return r;
+            var p = new List<V2>(ring);
+            if (BoxPaintGeometry.SignedArea(p) < 0) p.Reverse();
+            var insetPts = new List<(int Line, V2 P)>();
+            int lineNo = 0;
+            if (kerb != null)
+                foreach (var line in kerb)
+                {
+                    if (line == null || line.Count < 2) continue;
+                    var ins = InsetChain(line, Math.Max(0, keep), 0);
+                    if (ins == null) continue;
+                    foreach (var q in ins) insetPts.Add((lineNo, q.XZ));
+                    lineNo++;
+                }
+            int n = p.Count;
+            for (int i = 0; i < n; i++)
+            {
+                V2 a = p[(i + n - 1) % n], v = p[i], b = p[(i + 1) % n];
+                V2 e1 = v - a, e2 = b - v;
+                if (e1.Length < 1e-9 || e2.Length < 1e-9) continue;
+                if (Math.Atan2(V2.Cross(e1, e2), V2.Dot(e1, e2)) >= -BendAngle) continue;
+                V2 ab = b - a;
+                if (ab.Length < 1e-9 || V2.Cross(ab, v - a) / ab.Length <= NotchEps) continue; // a jog no deeper than NotchEps: no notch
+                bool forced = false;
+                foreach (var t in insetPts) if (InWedge(a, v, b, t.P)) { forced = true; break; }
+                // a corner on the inset kerb itself (within NotchEps) leaves no air for a straight side: the kerb turns there
+                for (int k = 0; k + 1 < insetPts.Count && !forced; k++)
+                    if (insetPts[k].Line == insetPts[k + 1].Line && BoxPaintGeometry.DistanceToSegment(v, insetPts[k].P, insetPts[k + 1].P) <= NotchEps) forced = true;
+                if (!forced) r.Add(v);
+            }
+            return r;
+        }
+
+        /// <summary>1.9.1 (JR-T-066): how far (m) the inset kerb must reach into a reflex corner's wedge to force it (rounding
+        /// of the inset and Snap; far below any notch a driver would see).</summary>
+        public const double NotchEps = 0.05;
+
+        // t reaches more than NotchEps past the chord a-b into the wedge (a, v, b) of a reflex ring corner, within NotchEps
+        // of its two box sides
+        private static bool InWedge(V2 a, V2 v, V2 b, V2 t)
+        {
+            V2 ab = b - a, av = v - a, vb = b - v;
+            double lab = ab.Length, lav = av.Length, lvb = vb.Length;
+            if (lab < 1e-9 || lav < 1e-9 || lvb < 1e-9) return false;
+            // (a, b, v) is counter-clockwise for a reflex corner of a CCW ring: inside = left of a->b, b->v, v->a
+            if (V2.Cross(ab, t - a) / lab <= NotchEps) return false;
+            if (V2.Cross(v - b, t - b) / lvb < -NotchEps) return false;
+            if (V2.Cross(a - v, t - v) / lav < -NotchEps) return false;
+            return true;
         }
 
         /// <summary>1.6.0 (JR-T-046): how far (m) the deepest kerb chain point lies inside the box ring (0 = none inside).</summary>

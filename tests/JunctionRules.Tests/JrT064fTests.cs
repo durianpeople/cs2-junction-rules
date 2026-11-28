@@ -49,7 +49,7 @@ namespace JunctionRules.Tests
             "reference carriageways (BuildOutline of a C 0 build's kerbs): the kerb model itself, independent of C",
         };
 
-        private static int s_064fCases, s_064fBuilt;
+        private static int s_064fCases, s_064fBuilt, s_066Notches;
         private static readonly List<string> s_064fLost = new List<string>();
         private static readonly List<string> s_064fWhy = new List<string>();
 
@@ -124,6 +124,11 @@ namespace JunctionRules.Tests
                 Check(inGap >= total - 1e-3, $"{name}: every side >= C + spill off the input kerbs ({inGap:0.0000} m)");
             }
             Check(G.IsSimple(ring) && ring.Count >= 3 && ring.Count <= 20, $"{name}: simple straight-sided ring ({ring.Count} vertices)");
+            // 1.9.1 (JR-T-066, owner 28 Nov 2026): no inward notch the kerb does not force, checked by the test-side helper
+            // against the solver's whole kerb lines (new check on every built fixture; 1.9.0 had none)
+            var notch = UnforcedReflexCorners(ring, sb.KerbLines, total);
+            s_066Notches += notch.Count;
+            Check(notch.Count == 0, $"{name}: no inward notch the kerb does not force ({JrT066Pts(notch)})");
             if (holds != null && holds.Count > 0)
             {
                 // a point behind a mouth's base line (stop line / zebra + margin) is not the box's business (StraightBox:
@@ -215,7 +220,7 @@ namespace JunctionRules.Tests
 
         private static void JrT064fSweepTests()
         {
-            s_064fCases = s_064fBuilt = 0;
+            s_064fCases = s_064fBuilt = s_066Notches = 0;
             s_064fLost.Clear();
             s_064fWhy.Clear();
             var keep = KerbKeep.At(KerbClearance.Default);
@@ -339,7 +344,9 @@ namespace JunctionRules.Tests
 
             Check(s_064fLost.Count == JrT064fExceptions.Count && s_064fLost.All(JrT064fExceptions.ContainsKey),
                 $"JR-T-064f sweep: lost boxes are exactly the listed exceptions ({string.Join("; ", s_064fLost)})");
-            Console.WriteLine($"    JR-T-064f sweep at C {keep.Clearance:0.00}: {s_064fBuilt}/{s_064fCases} fixtures build and keep the clearance; listed exceptions: {string.Join(" | ", s_064fWhy)}");
+            // 1.9.1 (JR-T-066): the sweep set carries no unforced notch anywhere
+            Check(s_066Notches == 0, $"JR-T-066 sweep: no unforced notch on any built fixture ({s_066Notches})");
+            Console.WriteLine($"    JR-T-064f sweep at C {keep.Clearance:0.00}: {s_064fBuilt}/{s_064fCases} fixtures build and keep the clearance; unforced notches {s_066Notches}; listed exceptions: {string.Join(" | ", s_064fWhy)}");
         }
 
         // ------------------------------------------------------------------ finding 5: spill from the render expand

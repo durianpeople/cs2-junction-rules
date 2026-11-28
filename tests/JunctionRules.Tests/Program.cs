@@ -89,6 +89,8 @@ namespace JunctionRules.Tests
             ("JrT064fSpillTests", JrT064fSpillTests),
             ("JrT064fPaceTests", JrT064fPaceTests),
             ("JrT064fRepoTests", JrT064fRepoTests),
+            ("JrT066Tests", JrT066Tests),
+            ("JrT066RepoTests", JrT066RepoTests),
             ("MarginHoverTests", MarginHoverTests),
             ("ReviewFixTests", ReviewFixTests),
             ("BoxInsetTests", BoxInsetTests),

@@ -501,6 +501,53 @@ namespace JunctionRules.Core
             }
         }
 
+        /// <summary>
+        /// 1.9.1 (JR-T-066): two kerb halves of a through side that do not meet (p: one arm's kerb from its mouth to its
+        /// node end; q: the next arm's kerb from its node end to its mouth; the box on the LEFT of p then q) joined by their
+        /// outer hull: starting from the plain join (p's last point to q's first), the join moves back along p and on along
+        /// q while every kerb point it passes lies on the box side of it (or on it; the point it newly passes strictly on
+        /// the box side, so straight runs keep their points). A step out (the next half wider) becomes
+        /// the taper from the narrower half's kerb to the wider half's end; a step in, the taper from the wider half's end to
+        /// the narrower half's kerb; halves that only miss each other along the same line stay as they are. Never moves the
+        /// join toward the box, so the box only grows into the carriageway the step cut off (no inward notch at the seam).
+        /// dropped = kerb points left out.
+        /// </summary>
+        public static List<V3> SeamHull(IList<V3> p, IList<V3> q, out int dropped)
+        {
+            dropped = 0;
+            var r = new List<V3>();
+            if (p == null || q == null || p.Count == 0 || q.Count == 0)
+            {
+                if (p != null) r.AddRange(p);
+                if (q != null) r.AddRange(q);
+                return r;
+            }
+            int a = p.Count - 1, b = 0;
+            // the join p[ia] -> q[ib] may leave out every kerb point between them that lies on the box side of it (or on
+            // it), and the point it newly leaves out must lie strictly on the box side (a straight run is never "dropped")
+            bool Ok(int ia, int ib, V2 newly)
+            {
+                V2 o = p[ia].XZ, d = q[ib].XZ - o;
+                double len = d.Length;
+                if (len < 1e-6) return false;
+                if (V2.Cross(d, newly - o) / len <= 1e-4) return false;
+                for (int i = ia + 1; i < p.Count; i++) if (V2.Cross(d, p[i].XZ - o) / len < -1e-6) return false;
+                for (int j = 0; j < ib; j++) if (V2.Cross(d, q[j].XZ - o) / len < -1e-6) return false;
+                return true;
+            }
+            bool moved = true;
+            while (moved)
+            {
+                moved = false;
+                if (a > 0 && Ok(a - 1, b, p[a].XZ)) { a--; moved = true; continue; }
+                if (b < q.Count - 1 && Ok(a, b + 1, q[b].XZ)) { b++; moved = true; }
+            }
+            for (int i = 0; i <= a; i++) r.Add(p[i]);
+            for (int j = b; j < q.Count; j++) r.Add(q[j]);
+            dropped = (p.Count - 1 - a) + b;
+            return r;
+        }
+
         /// <summary>Measured half width (outer to inner curve at the mouth) of curve k (arm k / 2, side A even / B odd); 0 when unknown.</summary>
         private static double HalfOf(IList<ArmInput> arms, int k) => (k & 1) == 0 ? arms[k / 2].HalfA : arms[k / 2].HalfB;
 
@@ -798,9 +845,27 @@ namespace JunctionRules.Core
                         }
                 if (!found)
                 {
-                    chain.AddRange(ex);
-                    for (int z = en.Count - 1; z >= 0; z--) chain.Add(en[z]);
-                    res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet: joined end to end");
+                    var rev = new List<V3>(en);
+                    rev.Reverse();
+                    // 1.9.1 (JR-T-066, owner 28 Nov 2026: "this is wrong", a box with a bite out of one corner where there is
+                    // only open carriageway): on a THROUGH side the two halves' kerbs miss each other where their footways differ
+                    // (each half's own kerb as the game data gives it: Fernbrook Street, 2 m against 5 m), and the straight join
+                    // between their ends is a step the game does not draw (it draws one continuous kerb across the node). A box
+                    // following that step got an inward notch the kerb does not force. The kerb across such a seam is the outer
+                    // hull of the two halves (SeamHull: the taper from the narrower half's kerb out to the wider one's end), never
+                    // the step. A CORNER seam keeps the plain join: a hull there would chord across a fillet onto the pavement.
+                    if (!IsCorner(arms[order[k].idx], arms[order[(k + 1) % n].idx], ex[ex.Count - 1].XZ))
+                    {
+                        chain.AddRange(SeamHull(ex, rev, out int dropped));
+                        res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet (through side): joined by the outer hull across the node"
+                            + (dropped > 0 ? $" ({dropped} kerb point(s) inside the taper left out)" : ""));
+                    }
+                    else
+                    {
+                        chain.AddRange(ex);
+                        chain.AddRange(rev);
+                        res.Notes.Add($"kerbs of arm {order[k].idx + 1} and arm {order[(k + 1) % n].idx + 1} do not meet: joined end to end");
+                    }
                 }
                 var dedup = new List<V3>();
                 foreach (var v in chain) if (dedup.Count == 0 || V2.Distance(dedup[dedup.Count - 1].XZ, v.XZ) > 1e-6) dedup.Add(v);
