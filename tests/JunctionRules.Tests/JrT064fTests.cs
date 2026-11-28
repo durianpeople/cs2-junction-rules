@@ -468,6 +468,9 @@ namespace JunctionRules.Tests
                 Check(paint.Contains("m_Pace.Begin(paceNow)") && paint.Contains("m_Pace.Step(m_PassBoxes.Count,") && !paint.Contains("foreach (Box b in m_Boxes) RebuildBox(b);"),
                     "JR-T-064f pace repo: no all-boxes-in-one-frame loop left; the pass runs through PacedRebuild.Step");
                 Check(paint.Contains("changed |= CheckEdits();") && paint.Contains("m_Pace.Cancel();"), "JR-T-064f pace repo: road edits checked every frame during a pass; Deactivate cancels it");
+                int load = paint.IndexOf("protected override void OnGameLoadingComplete(");
+                int loadEnd = load < 0 ? -1 : paint.IndexOf("ApplySettings();", load);
+                Check(load >= 0 && loadEnd > load && paint.Substring(load, loadEnd - load).Contains("m_Pace.Cancel();"), "JR-T-064f review finding 1: a city load cancels a running paced rebuild");
             }
         }
 

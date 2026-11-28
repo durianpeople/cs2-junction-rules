@@ -366,6 +366,8 @@ namespace JunctionRules.Paint
             m_GroupCache.Clear();
             MergedBoxes.Clear();
             m_Tracked.Clear();
+            m_Pace.Cancel();   // 1.9.0 (JR-T-064f review): a pass over the old city's boxes stops here (no misleading "rebuilt" log)
+            m_PassBoxes = new List<Box>();
             m_Hider.Forget();   // 0.4.4: the old city's lanes / objects went with it
             PublishParking();
             // 0.4.0: saved boxes in this city? (two empty-query checks, once per load)
