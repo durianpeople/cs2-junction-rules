@@ -936,13 +936,65 @@ namespace JunctionRules.Core
         public const int FallbackWayIn = 65;
         /// <summary>JR-T-065b step 3: mouth corridors reused from the previous update (built 1 frame earlier, AccessCorridor.ReuseFrames) instead of rebuilt; not in "built".</summary>
         public const int ReuseHits = 66;
-        public const int Count = 67;
+        /// <summary>JR-T-078 step 0: updates of the people instance with the setting on / off (the label tells which held over the interval).</summary>
+        public const int UpdatesOn = 67;
+        public const int UpdatesOff = 68;
+        /// <summary>JR-T-078 step 0: walkers of the slice summed over the people updates (walkers per update = this / (on + off)).</summary>
+        public const int UpdateWalkers = 69;
+        /// <summary>JR-T-078 step 0: sampled updates (both instances; 16 consecutive updates in every 256 frames) and the wall time in
+        /// microseconds between the chain's phase boundaries on them: PRE (prepare + pre), LANE (lanes + assemble), KEY, BUILD,
+        /// JUDGE (statics + judge), APPLY (clear), PAVE (pave + pave cache), TOTAL (start to the whole chain's end). Per update = time / samples.</summary>
+        public const int TimeSamples = 70;
+        public const int TimePre = 71;
+        public const int TimeLane = 72;
+        public const int TimeKey = 73;
+        public const int TimeBuild = 74;
+        public const int TimeJudge = 75;
+        public const int TimeApply = 76;
+        public const int TimePave = 77;
+        public const int TimeTotal = 78;
+        public const int Count = 79;
+
+        /// <summary>JR-T-078 step 0: the setting over the interval, from the update counts (the live setting when none were counted).</summary>
+        public static string RuleLabel(long[] d, bool ruleOn)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            long on = d[UpdatesOn], off = d[UpdatesOff];
+            if (on > 0 && off > 0) return " (keep accesses clear: on " + on.ToString(ci) + " / off " + off.ToString(ci) + " updates; off = counting only)";
+            if (off > 0) return " (keep accesses clear: off, counting only)";
+            if (on > 0) return " (keep accesses clear: on)";
+            return ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)";
+        }
+
+        /// <summary>JR-T-078 step 0: ", per update: walkers W, us pre/lane/key/build/judge/apply/pave/total ... (N sampled)" and, given the
+        /// interval's sim frames, ", per frame: planned P, built B, closed C"; empty when no update was counted.</summary>
+        public static string Perf(long[] d, long frames)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            long updates = d[UpdatesOn] + d[UpdatesOff];
+            if (updates <= 0) return "";
+            string r = ", per update: walkers " + ((double)d[UpdateWalkers] / updates).ToString("0.#", ci);
+            long n = d[TimeSamples];
+            if (n > 0)
+            {
+                r += ", us pre/lane/key/build/judge/apply/pave/total ";
+                for (int i = TimePre; i <= TimeTotal; i++) r += (i > TimePre ? "/" : "") + (d[i] / n).ToString(ci);
+                r += " (" + n.ToString(ci) + " sampled)";
+            }
+            if (frames > 0)
+                r += ", per frame: planned " + ((double)d[PlannedKeys] / frames).ToString("0.#", ci) + ", built " + ((double)d[CorridorsBuilt] / frames).ToString("0.#", ci)
+                    + ", closed " + ((double)d[KeysClosed] / frames).ToString("0.##", ci);
+            return r;
+        }
 
         /// <summary>
         /// "people at building accesses: standing N, car-steps held by a person N, give-way holds N, room holds N, held N,
         /// max-wait releases N, spots moved N (stop waiters N)"; rule on/off appended.
         /// </summary>
-        public static string Format(long[] d, bool ruleOn)
+        public static string Format(long[] d, bool ruleOn) => Format(d, ruleOn, 0);
+
+        /// <summary>JR-T-078 step 0: as <see cref="Format(long[], bool)"/> with the per-update / per-frame segment (frames = the interval's sim frames, 0 = none).</summary>
+        public static string Format(long[] d, bool ruleOn, long frames)
         {
             if (d == null || d.Length < Count) return "people at building accesses: n/a";
             var ci = System.Globalization.CultureInfo.InvariantCulture;
@@ -987,7 +1039,8 @@ namespace JunctionRules.Core
                 + ", non-car before " + d[FallbackNonCarBefore].ToString(ci) + ", start edge " + d[FallbackStartEdge].ToString(ci) + ", start node " + d[FallbackStartNode].ToString(ci)
                 + ", start other " + d[FallbackStartOther].ToString(ci) + "; way in " + d[FallbackWayIn].ToString(ci) + ")"
                 + ", reused " + d[ReuseHits].ToString(ci)
-                + (ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)");
+                + Perf(d, frames)
+                + RuleLabel(d, ruleOn);
         }
 
         /// <summary>Whether any counted slot (not the scan counts) moved: worth a log line.</summary>

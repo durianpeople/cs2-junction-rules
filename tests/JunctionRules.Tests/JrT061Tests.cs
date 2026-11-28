@@ -140,7 +140,7 @@ namespace JunctionRules.Tests
             string tx = AccessClearCounts.Format(d, true);
             Check(tx.Contains("pavement route 5)") && tx.Contains("pavement route 1)") && tx.Contains("pavement route: built 40, holds 5 (lanes 300, lanes read 120, cars checked 90, cap hits 0, fallbacks 0, partial walks 0)") && tx.Contains("height skips 3"),
                 "log line: holds / entered split adds pavement route; pavement route built, holds and cost; height skips: " + tx);
-            Check(AccessClearCounts.Count == 67 && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52 && AccessClearCounts.PaveRoutePartial == 53, "67 counters (JR-T-061's 9, then JR-T-061f's partial walks, then JR-T-065a's 12 and JR-T-065b's 1 at the end)");
+            Check(AccessClearCounts.ReuseHits == 66 && AccessClearCounts.Count > AccessClearCounts.ReuseHits && AccessClearCounts.PaveRouteBuilt == 44 && AccessClearCounts.HeightSkips == 52 && AccessClearCounts.PaveRoutePartial == 53, "67 counters (JR-T-061's 9, then JR-T-061f's partial walks, then JR-T-065a's 12 and JR-T-065b's 1 at the end)");
             JrT061fCore();
         }
 

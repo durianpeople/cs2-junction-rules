@@ -20,6 +20,7 @@ using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine.Scripting;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace JunctionRules.Systems
 {
@@ -61,6 +62,8 @@ namespace JunctionRules.Systems
         /// batch of 4 ran mostly on one worker live) and walker slots per work item of the parallel per-walker phases.</summary>
         private const int kBuildBatch = 1;
         private const int kBatch = 8;
+        /// <summary>JR-T-078 step 0: phase stamps per sampled update (start, pre, assemble, key, build, judge, apply, pave).</summary>
+        private const int kStamps = 8;
 
         private static NativeArray<long> s_Counts;
         /// <summary>Guards s_Counts between the readers (main thread log, API thread Summary) and create/dispose (review F9).</summary>
@@ -145,6 +148,11 @@ namespace JunctionRules.Systems
         private readonly long[] m_LogNow = new long[AccessClearCounts.Count];
         private bool m_LogHasStart;
         private uint m_LogFrame;
+        /// <summary>JR-T-078 step 0: the phase stamps of a sampled update (StampJob / TallyJob; the chain's jobs only).</summary>
+        private NativeArray<long> m_Stamps;
+        /// <summary>JR-T-078 step 0: the setting seen by the people instance's last update (a change gets one log line).</summary>
+        private bool m_SeenOnKnown;
+        private bool m_SeenOn;
 
         /// <summary>Running totals since load (main thread, never waits). False = the system is not running.</summary>
         public static unsafe bool Read(long[] totals)
@@ -159,12 +167,15 @@ namespace JunctionRules.Systems
             }
         }
 
+        /// <summary>JR-T-078 step 0: the setting now (s_RuleOn is only the last update's copy and false before the first update).</summary>
+        private static bool LiveRuleOn() => Mod.Settings != null ? Mod.Settings.PeopleKeepAccessesClear : AccessClear.DefaultOn;
+
         /// <summary>One line with the totals since load (the why API notes); null when the system is not running.</summary>
         public static string Summary()
         {
             var t = new long[AccessClearCounts.Count];
             if (!Read(t)) return null;
-            return AccessClearCounts.Format(t, s_RuleOn) + " since load";
+            return AccessClearCounts.Format(t, LiveRuleOn()) + " since load";
         }
 
         /// <summary>
@@ -192,7 +203,7 @@ namespace JunctionRules.Systems
                 else notes.Add(set ? "tracking: the first record comes with the walker's next update (within 16 frames) while they walk a pavement or building path" : "no record yet: the walker has not been updated on a walking lane since tracking started");
             }
             else if (key == 0) notes.Add("no walker tracked: pass {\"walker\":\"index:version\"}");
-            if (!s_RuleOn) notes.Add("keep accesses clear is off: the corridors are not judged (counting only)");
+            if (!LiveRuleOn()) notes.Add("keep accesses clear is off: the corridors are not judged (counting only)");
             var sb = new System.Text.StringBuilder();
             sb.Append("\"tracking\":").Append(key == 0 ? "null" : "\"" + PavementRoute.Key(key) + "\"");
             sb.Append(",\"current\":").Append(current).Append(",\"notes\":[");
@@ -330,6 +341,7 @@ namespace JunctionRules.Systems
             m_WhyRec = new NativeArray<WhyRec>(1, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             m_WhyKeys = new NativeParallelHashSet<Entity>(16, Allocator.Persistent);
             m_WhyCars = new NativeParallelMultiHashMap<Entity, WhyCar>(16, Allocator.Persistent);
+            m_Stamps = new NativeArray<long>(kStamps, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             lock (s_CountsLock)
             {
                 if (!s_Counts.IsCreated) s_Counts = new NativeArray<long>(AccessClearCounts.Count, Allocator.Persistent, NativeArrayOptions.ClearMemory);
@@ -375,6 +387,7 @@ namespace JunctionRules.Systems
             if (m_WhyRec.IsCreated) m_WhyRec.Dispose();
             if (m_WhyKeys.IsCreated) m_WhyKeys.Dispose();
             if (m_WhyCars.IsCreated) m_WhyCars.Dispose();
+            if (m_Stamps.IsCreated) m_Stamps.Dispose();
             lock (s_CountsLock)
             {
                 // the jobs are complete (above); a reader on the API thread holds the lock while it reads, so it never sees a freed buffer
@@ -402,6 +415,15 @@ namespace JunctionRules.Systems
             s_RuleOn = on;
             uint frame = m_SimulationSystem.frameIndex;
             if (!ForAnimals) LogInterval(frame);   // one log line for both instances (shared counters)
+            if (!ForAnimals)
+            {
+                // JR-T-078 step 0: the label's source (updates on / off) and one line when the setting changes in game (the
+                // "settings (B2)" line is written only at load)
+                Body.AddTo(s_Counts, on ? AccessClearCounts.UpdatesOn : AccessClearCounts.UpdatesOff, 1);
+                if (m_SeenOnKnown && m_SeenOn != on) Mod.log.Info("settings (B2): people keep building accesses clear changed to " + (on ? "on" : "off"));
+                m_SeenOn = on;
+                m_SeenOnKnown = true;
+            }
             if (!on && m_StatesUsed)
             {
                 Dependency.Complete();
@@ -480,6 +502,11 @@ namespace JunctionRules.Systems
             int walkers = m_HumanQuery.CalculateEntityCount();
             int cars = m_CarBlockerQuery.CalculateEntityCount();   // JR-T-065a: room for every car's blocker
             NativeArray<int> baseIndex = m_HumanQuery.CalculateBaseEntityIndexArrayAsync(Allocator.TempJob, Dependency, out JobHandle baseDeps);
+            if (!ForAnimals) Body.AddTo(s_Counts, AccessClearCounts.UpdateWalkers, walkers);
+            // JR-T-078 step 0: phase timing on 16 consecutive updates in every 256 frames (stamp jobs beside the chain; no data)
+            bool timing = ((frame >> 4) & 15u) == 0u;
+            JobHandle start = JobHandle.CombineDependencies(JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps), m_Last);
+            JobHandle stamps = timing ? Stamp(0, start) : default;
             JobHandle h = new PrepareJob
             {
                 m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
@@ -489,7 +516,7 @@ namespace JunctionRules.Systems
                 m_LaneClaim = m_LaneClaim, m_LaneRes = m_LaneRes, m_NearClaim = m_NearClaim, m_NearRes = m_NearRes,
                 m_Static = m_Static, m_LaneAccs = m_LaneAccs, m_PaveAccs = m_PaveAccs,
                 m_Counts = s_Counts, m_Drop = drop, m_CountDrop = useStatic, m_Count = walkers,
-            }.Schedule(JobHandle.CombineDependencies(JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps), m_Last));   // JR-T-065b: the last chain read the lists swapped above
+            }.Schedule(start);   // JR-T-065b: the last chain read the lists swapped above
             // 1. PRE (worker threads, read-only walker handles): every walker of the slice read once into its slot
             h = new PreJob
             {
@@ -508,6 +535,7 @@ namespace JunctionRules.Systems
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_Frame = frame,
             }.ScheduleParallel(m_HumanQuery, h);
             baseIndex.Dispose(h);
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(1, h));
             // JR-T-065a (step 1): the prefilter's inputs, beside PRE / LANES (they read only cars and car prefabs; ASSEMBLE waits)
             JobHandle prepared = h;
             JobHandle reach = new MaxHalfJob { m_GeometryType = GetComponentTypeHandle<ObjectGeometryData>(true), m_MaxHalf = m_MaxHalf }.Schedule(m_CarPrefabQuery, prepared);
@@ -540,6 +568,7 @@ namespace JunctionRules.Systems
                 m_UseStatic = useStatic,
                 m_Blocked = m_Blocked, m_MaxHalf = m_MaxHalf, m_WhyWalker = whyWalker,
             }.Schedule(m_Pre, kBatch, JobHandle.CombineDependencies(h, reach));
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(2, h));
             // the lane results into the caches (serial, once per lane met; off the critical path: nothing later this update reads them)
             JobHandle caches = new CacheJob { m_LaneRes = m_LaneRes, m_NearRes = m_NearRes, m_LaneAccs = m_LaneAccs, m_Near = m_Near }.Schedule(h);
             // 4. KEYS (serial, walker slot order = 1.6.8's): every key once, classified on its first encounter (the route cap)
@@ -550,6 +579,7 @@ namespace JunctionRules.Systems
                 m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars, m_Frame = frame,
             }.Schedule(h);
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(3, h));
             // 5. BUILD every key once, on the worker threads (a corridor reads the net and the cars, never a walker this system writes)
             h = new BuildJob
             {
@@ -560,6 +590,7 @@ namespace JunctionRules.Systems
                 m_Reuse = reuse, m_PrevKeyIndex = m_PrevKeyIndex, m_PrevBuilt = m_PrevBuilt.AsDeferredJobArray(), m_PrevBodies = m_PrevBodies.AsDeferredJobArray(),
                 m_Track = whyWalker != Entity.Null, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars.AsParallelWriter(),
             }.Schedule(m_Keys, kBuildBatch, h);
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(4, h));
             // the mouth statics read this update into the cache (serial, per miss; off the critical path)
             JobHandle statics = new StaticJob { m_Keys = m_Keys, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag, m_Static = m_Static }.Schedule(h);
             // 6. JUDGE every planned walker, on the worker threads (a judgement reads the walker's own lane / path / position and the corridors)
@@ -571,6 +602,7 @@ namespace JunctionRules.Systems
                 m_Judged = m_Judged.AsDeferredJobArray(),
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec,
             }.Schedule(m_Plans, kBatch, h);
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(5, JobHandle.CombineDependencies(h, statics)));
             // 7. APPLY (serial, walker slot order, only the walkers with work): B2 and the corridor holds, as 1.6.8; a changed walker is
             //    written through lookups (no chunk write handles over the slice)
             var job = new ClearJob
@@ -594,10 +626,12 @@ namespace JunctionRules.Systems
                 m_WhyRec = m_WhyRec,
             };
             h = job.Schedule(JobHandle.CombineDependencies(h, pave));
+            if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(6, h), Stamp(7, paveCache));
             m_ObjectSearchSystem.AddMovingSearchTreeReader(h);
             h = JobHandle.CombineDependencies(h, caches, statics);
             h = JobHandle.CombineDependencies(h, paveCache);
             if (sweep) h = new SweepJob { m_States = m_States, m_CorrStates = m_CorrStates, m_Near = m_Near, m_Frame = frame }.Schedule(h);
+            if (timing) h = new TallyJob { m_Stamps = m_Stamps, m_Counts = s_Counts, m_Frequency = Stopwatch.Frequency }.Schedule(JobHandle.CombineDependencies(h, stamps));
             Dependency = h;
             m_Last = h;
         }
@@ -612,12 +646,49 @@ namespace JunctionRules.Systems
                 m_LogFrame = frame;
                 return;
             }
-            if (unchecked(frame - m_LogFrame) < kLogEvery) return;
+            uint frames = unchecked(frame - m_LogFrame);
+            if (frames < kLogEvery) return;
             m_LogFrame = frame;
             if (!Read(m_LogNow)) return;
             var d = new long[AccessClearCounts.Count];
             for (int i = 0; i < d.Length; i++) { d[i] = m_LogNow[i] - m_LogStart[i]; m_LogStart[i] = m_LogNow[i]; }
-            if (AccessClearCounts.Any(d)) Mod.log.Info(AccessClearCounts.Format(d, s_RuleOn) + " in the last " + (kLogEvery / 60u) + " s");
+            if (AccessClearCounts.Any(d)) Mod.log.Info(AccessClearCounts.Format(d, s_RuleOn, frames) + " in the last " + (kLogEvery / 60u) + " s");
+        }
+
+        /// <summary>JR-T-078 step 0: one phase stamp of a sampled update, after <paramref name="after"/>.</summary>
+        private JobHandle Stamp(int index, JobHandle after) => new StampJob { m_Stamps = m_Stamps, m_Index = index }.Schedule(after);
+
+        /// <summary>JR-T-078 step 0: the time stamp of one phase boundary (managed, not Burst: Stopwatch; reads and writes nothing else).</summary>
+        private struct StampJob : IJob
+        {
+            [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Stamps;
+            public int m_Index;
+
+            public void Execute() => m_Stamps[m_Index] = Stopwatch.GetTimestamp();
+        }
+
+        /// <summary>JR-T-078 step 0: the sampled update's phase times (microseconds) into the counters, after the whole chain.</summary>
+        private struct TallyJob : IJob
+        {
+            [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Stamps;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<long> m_Counts;
+            public long m_Frequency;
+
+            public void Execute()
+            {
+                long end = Stopwatch.GetTimestamp();
+                Body.AddTo(m_Counts, AccessClearCounts.TimeSamples, 1);
+                Add(AccessClearCounts.TimePre, m_Stamps[1] - m_Stamps[0]);
+                Add(AccessClearCounts.TimeLane, m_Stamps[2] - m_Stamps[1]);
+                Add(AccessClearCounts.TimeKey, m_Stamps[3] - m_Stamps[2]);
+                Add(AccessClearCounts.TimeBuild, m_Stamps[4] - m_Stamps[3]);
+                Add(AccessClearCounts.TimeJudge, m_Stamps[5] - m_Stamps[4]);
+                Add(AccessClearCounts.TimeApply, m_Stamps[6] - m_Stamps[5]);
+                Add(AccessClearCounts.TimePave, m_Stamps[7] - m_Stamps[1]);
+                Add(AccessClearCounts.TimeTotal, end - m_Stamps[0]);
+            }
+
+            private void Add(int slot, long ticks) => Body.AddTo(m_Counts, slot, m_Frequency > 0 ? System.Math.Max(0L, ticks) * 1000000L / m_Frequency : 0L);
         }
 
         /// <summary>The access overlaps of one pavement lane, merged into spans (curve deltas). The car lanes of a span are read
