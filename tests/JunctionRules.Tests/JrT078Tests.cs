@@ -1,4 +1,4 @@
-// JR-T-078 (1.11.4, PURE PERFORMANCE): B2 AccessClearSystem CPU work. Step 0: counters (updates on / off, walkers per update,
+// JR-T-078 (1.11.3, PURE PERFORMANCE): B2 AccessClearSystem CPU work. Step 0: counters (updates on / off, walkers per update,
 // phase times on sampled updates, planned / built / closed per sim frame) and a truthful setting label. Later steps: scheduling,
 // the live-access gate (with its shadow check) and the dense lane table. Every hold, release and judgement must equal 1.11.2's.
 using System;
