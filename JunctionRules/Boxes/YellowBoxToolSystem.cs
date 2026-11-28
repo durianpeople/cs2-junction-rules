@@ -50,6 +50,11 @@ namespace JunctionRules.Boxes
     /// - 1.0.3 (JR-T-023, owner 19 Nov 2026): a bigger hover target for building accesses: the cursor anywhere on an access's
     ///   box area on the road or on the strip from the road to the building's access point lights it (Core/AccessPick,
     ///   BoxTargeting.PickAt); the raycast also takes the terrain for that ground point.
+    /// - 1.11.0 (JR-T-070, owner 28 Nov 2026): junctions and exits on bridges, elevated roads and in tunnels take boxes. The
+    ///   tool has the game's underground mode like the default tool (Game.Tools/DefaultToolSystem.cs: allowUnderground,
+    ///   SetUnderground / ElevationUp / ElevationDown / ElevationScroll, collision mask Underground in that mode,
+    ///   requireUnderground = underground each update, which turns on the underground view: Game.Rendering
+    ///   /UndergroundViewSystem), so the cursor picks tunnel junctions in the underground view.
     /// </summary>
     public partial class YellowBoxToolSystem : ToolBaseSystem
     {
@@ -73,6 +78,20 @@ namespace JunctionRules.Boxes
 
         public override PrefabBase GetPrefab() => null;
 
+        // 1.11.0 (JR-T-070): the game's underground mode, as Game.Tools/DefaultToolSystem.cs 664-758 (kept between sessions
+        // like the default tool's; the UI's underground toggle and the elevation keys call these).
+        public override bool allowUnderground => true;
+
+        public bool underground { get; set; }
+
+        public override void SetUnderground(bool value) => underground = value;
+
+        public override void ElevationUp() => underground = false;
+
+        public override void ElevationDown() => underground = true;
+
+        public override void ElevationScroll() => underground = !underground;
+
         public override bool TrySetPrefab(PrefabBase prefab) => false;
 
         [Preserve]
@@ -91,6 +110,7 @@ namespace JunctionRules.Boxes
             m_LastWhy = null;
             m_Cache.Reset();
             m_NoShapeWarned.Clear();
+            requireUnderground = false;   // set from 'underground' in OnUpdate (DefaultToolSystem.OnStartRunning does the same)
             BoxStore.LoadParams("tool start");   // F6: hover uses the paint's parameters even before the paint system ran
             applyAction.shouldBeEnabled = true;
             cancelAction.shouldBeEnabled = true;
@@ -110,7 +130,8 @@ namespace JunctionRules.Boxes
         public override void InitializeRaycast()
         {
             base.InitializeRaycast();
-            m_ToolRaycastSystem.collisionMask = CollisionMask.OnGround | CollisionMask.Overground;
+            // 1.11.0 (JR-T-070): bridges / elevated roads are Overground, tunnels Underground (DefaultToolSystem.InitializeRaycast).
+            m_ToolRaycastSystem.collisionMask = underground ? CollisionMask.Underground : CollisionMask.OnGround | CollisionMask.Overground;
             // 1.0.3 (JR-T-023): + Terrain, so a cursor on the pavement / driveway / verge / lot between road and building has a
             // ground point (Boxes/BoxTargeting.PickAt). The game ranks a terrain hit just behind a net or object at the same
             // spot (Game.Common/RaycastSystem RaycastTerrainJob: distance + 1 / ray length), so road and building hits win as before.
@@ -121,6 +142,7 @@ namespace JunctionRules.Boxes
         [Preserve]
         protected override JobHandle OnUpdate(JobHandle inputDeps)
         {
+            requireUnderground = underground;   // 1.11.0 (JR-T-070): the underground view follows the mode
             try
             {
                 if (cancelAction.WasPressedThisFrame() || EscPressed())

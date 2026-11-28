@@ -88,7 +88,9 @@ A yellow box marks an area drivers must not stop in.
   click; an arrow shows which access a box belongs to.
 - An access lights up with the cursor anywhere on its box area on the road, or on the pavement, driveway or verge
   between the road and the building's access; where two overlap, the nearer one wins.
-- If a spot can't take a box (elevated or tunnel roads, highways, roundabouts and so on), the tool says why.
+- Junctions and exits on bridges, elevated roads and in tunnels take boxes too; for a tunnel, switch the tool to the
+  underground view (the game's underground button or elevation keys).
+- If a spot can't take a box (highways, roundabouts, level crossings and so on), the tool says why.
 
 **How boxes are drawn.**
 - Straight sides, kerb to kerb.

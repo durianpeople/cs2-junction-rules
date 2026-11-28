@@ -10,10 +10,9 @@ namespace JunctionRules.Core
     // - Road arm: a ConnectedEdge of the node whose edge has Game.Net.Road and starts or ends at the node (Edge.m_Start /
     //   m_End). An edge connected in its middle (a building's sub-net joint) is not an arm. Paths (no Road) do not count.
     // - Highway: the arm edge's prefab RoadData.m_Flags has RoadFlags.UseHighwayRules (Game.Prefabs/RoadFlags.cs).
-    // - Elevated / tunnel: the arm's EDGE composition NetCompositionData.m_Flags.m_General has Elevated or Tunnel
-    //   (Game.Prefabs/CompositionFlags.cs); the game itself never connects a building to such an edge
-    //   (Game.Buildings/RoadConnectionSystem.cs 358-361), and a node with a Game.Net.Elevation component whose height is
-    //   not ~0 is off the ground.
+    // - Elevated / tunnel: 1.11.0 (JR-T-070, owner 28 Nov 2026): no rule. Junctions and exits on bridges, elevated roads
+    //   and in tunnels take boxes like ground-level ones (0.4.0-1.10.0 refused them from the edge / node composition
+    //   flags Elevated / Tunnel and Game.Net.Elevation). The paint follows the road's 3D geometry and the hold is per lane.
     // - Roundabout / level crossing: node composition general flags Roundabout / LevelCrossing (or the node slice's
     //   m_MiddleRadius > 0 for a roundabout).
     // - Owned: the node or building has Game.Common.Owner (part of another object's sub-net or a building extension).
@@ -43,8 +42,6 @@ namespace JunctionRules.Core
         public int RoadArms;         // road edges that start or end here
         public int PathArms;         // non-road edges (paths) that start or end here
         public bool AnyHighwayArm;
-        public bool AnyElevatedOrTunnelArm;
-        public bool NodeOffGround;   // Game.Net.Elevation present with |height| > ElevationTolerance
         public bool Roundabout;
         public bool LevelCrossing;
         public bool Owned;
@@ -70,15 +67,23 @@ namespace JunctionRules.Core
         public bool RoadIsRoad;      // the road edge has Game.Net.Road (not a path / track)
         public bool RoadOwned;       // the road edge has Game.Common.Owner: a building's own sub-net road (RoadConnectionSystem.cs 463-486), inside its site
         public bool RoadHighway;
-        public bool RoadElevatedOrTunnel;
         public bool OnRoad;          // prefab CanBeOnRoad / CanBeOnRoadArea without CanBeRoadSide: stands on the road itself
         public bool AccessInsideEdge; // the exit point lies on the edge's own part, between its two node slices
     }
 
     public static class BoxSelection
     {
-        /// <summary>Height (m) above which a node's Game.Net.Elevation counts as off the ground.</summary>
-        public const double ElevationTolerance = 0.1;
+        /// <summary>1.11.0 (JR-T-070): roads closer than this (m) in height are one level for point picking.</summary>
+        public const float LevelTolerance = 2f;
+
+        /// <summary>1.11.0 (JR-T-070): point picking order (x,z only, e.g. a junction under a bridge): the higher
+        /// level wins, then the nearer centre (distance d) within one level.</summary>
+        public static bool TopMost(float y, float d, float bestY, float bestD)
+        {
+            if (y > bestY + LevelTolerance) return true;
+            if (y < bestY - LevelTolerance) return false;
+            return d < bestD;
+        }
 
         /// <summary>True when a yellow box may go on this node; otherwise 'why' says what rules it out.</summary>
         public static bool JunctionOk(JunctionFacts f, out string why)
@@ -96,7 +101,6 @@ namespace JunctionRules.Core
             if (f.RoadArms <= 1) { why = f.RoadArms == 1 ? "dead end" : "no road arms"; return false; }
             if (f.RoadArms == 2) { why = f.PathArms > 0 ? "a path joining a road, not a junction" : "a mid-road node, not a junction"; return false; }
             if (f.AnyHighwayArm) { why = "highway"; return false; }
-            if (f.AnyElevatedOrTunnelArm || f.NodeOffGround) { why = "not at ground level (bridge, elevated road or tunnel)"; return false; }
             if (f.Roundabout) { why = "roundabout (the box would cover the island)"; return false; }
             if (f.LevelCrossing) { why = "level crossing (rail through the junction)"; return false; }
             why = null;
@@ -151,7 +155,6 @@ namespace JunctionRules.Core
             if (f.RoadOwned) { why = "exit is on a road inside a building's own site (box the junction where that road meets the public road)"; return false; }
             if (f.OnRoad) { why = "stands on the road itself"; return false; }
             if (f.RoadHighway) { why = "exit on a highway"; return false; }
-            if (f.RoadElevatedOrTunnel) { why = "exit road not at ground level"; return false; }
             if (!f.AccessInsideEdge) { why = "exit is inside a junction (box that junction instead)"; return false; }
             why = null;
             return true;

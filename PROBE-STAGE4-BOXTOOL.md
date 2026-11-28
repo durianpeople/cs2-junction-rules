@@ -178,6 +178,8 @@ A save with boxes still loads after a rollback or with the mod removed (section 
 **Junction** = a `Game.Net.Node` with `Game.Net.Road`, at ground level, with **3 or more road arms** (a road edge that
 starts or ends at the node). Excluded, with the reason the tool logs:
 
+> 1.11.0 (JR-T-070): "at ground level" and the elevated / tunnel row below no longer apply; bridges, elevated roads and tunnels take boxes.
+
 | Excluded | Why |
 |---|---|
 | 1 road arm (dead end) | nothing to keep clear |

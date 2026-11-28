@@ -117,10 +117,22 @@ namespace JunctionRules.Tests
             Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("not a road node"), "junction: pure path node excluded");
             f = GoodJunction(); f.AnyHighwayArm = true;
             Check(!BoxSelection.JunctionOk(f, out why) && why == "highway", "junction: highway excluded");
-            f = GoodJunction(); f.AnyElevatedOrTunnelArm = true;
-            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("ground level"), "junction: bridge / elevated / tunnel arm excluded");
-            f = GoodJunction(); f.NodeOffGround = true;
-            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("ground level"), "junction: node off the ground excluded");
+            // 1.11.0 (JR-T-070): bridges, elevated roads and tunnels take boxes; there is no height fact left to refuse on
+            Check(typeof(JunctionFacts).GetMember("AnyElevatedOrTunnelArm").Length == 0 && typeof(JunctionFacts).GetMember("NodeOffGround").Length == 0
+                && typeof(EntranceFacts).GetMember("RoadElevatedOrTunnel").Length == 0, "JR-T-070: no elevated / tunnel facts left in the selection rules");
+            f = GoodJunction(); f.RoadArms = 4;   // elevated junction: same facts as at grade
+            Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-070: elevated (bridge deck) 4-arm junction is valid");
+            f = GoodJunction();                   // tunnel junction
+            Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-070: tunnel 3-arm junction is valid");
+            f = GoodJunction(); f.AnyHighwayArm = true;
+            Check(!BoxSelection.JunctionOk(f, out why) && why == "highway", "JR-T-070: elevated highway junction still excluded");
+            f = GoodJunction(); f.Roundabout = true;
+            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("roundabout"), "JR-T-070: elevated roundabout still excluded");
+            Check(BoxSelection.TopMost(12f, 3f, 0f, 0.5f) && !BoxSelection.TopMost(0f, 0.5f, 12f, 3f),
+                "JR-T-070 pick: a bridge deck 12 m above wins over the nearer ground road, and not the other way round");
+            Check(BoxSelection.TopMost(-15f, 1f, float.MinValue, float.MaxValue), "JR-T-070 pick: a tunnel road is pickable when nothing is above it");
+            Check(BoxSelection.TopMost(1f, 0.5f, 0f, 2f) && !BoxSelection.TopMost(1f, 2f, 0f, 0.5f),
+                "JR-T-070 pick: within one level (height gap under the tolerance) the nearer centre wins");
             f = GoodJunction(); f.Roundabout = true;
             Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("roundabout"), "junction: roundabout excluded");
             f = GoodJunction(); f.LevelCrossing = true;
@@ -140,8 +152,10 @@ namespace JunctionRules.Tests
             Check(!BoxSelection.EntranceOk(e, out _), "entrance: access on a path excluded");
             e = Good(); e.RoadHighway = true;
             Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("highway"), "entrance: highway access excluded");
-            e = Good(); e.RoadElevatedOrTunnel = true;
-            Check(!BoxSelection.EntranceOk(e, out _), "entrance: elevated / tunnel access excluded");
+            e = Good();   // 1.11.0 (JR-T-070): an exit onto an elevated road or in a tunnel has the same facts as at grade
+            Check(BoxSelection.EntranceOk(e, out why) && why == null, "JR-T-070: off-ground (elevated / tunnel) exit is valid");
+            e = Good(); e.RoadHighway = true;
+            Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("highway"), "JR-T-070: off-ground exit onto a highway still excluded");
             e = Good(); e.RoadOwned = true;
             Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("own site"), "entrance: access on a building's own sub-net road excluded (JR-T-007-r)");
             e = Good(); e.OnRoad = true;

@@ -322,6 +322,16 @@ namespace JunctionRules.Tests
             bool level = res.Ok;
             foreach (var p in res.Pieces) foreach (var q in p.Ring) level &= Math.Abs(q.Y - 23.5) < 1e-9;
             Check(level, "elevated: all paint at the deck height (23.5 m)");
+            // 1.11.0 (JR-T-070): bridge deck at +12 m and tunnel at -15 m: paint y comes from the geometry, never terrain (0).
+            foreach (double yLevel in new[] { 12.0, -15.0 })
+            {
+                var lv = Arms(new[] { 0.0, 90, 180, 270 }, Same(4, 4), 12, 12, yLevel);
+                var lr = G.BuildPieces(G.BuildOutline(lv, new V2(0, 0), 0.05, out _), new BoxPaintParams(), BoxPaintMode.Hatch);
+                bool atLevel = lr.Ok && lr.Pieces.Count > 0;
+                double lo = double.MaxValue, hi = double.MinValue;
+                foreach (var p in lr.Pieces) foreach (var q in p.Ring) { atLevel &= Math.Abs(q.Y - yLevel) < 1e-9; lo = Math.Min(lo, q.Y); hi = Math.Max(hi, q.Y); }
+                Check(atLevel, $"JR-T-070: {(yLevel > 0 ? "bridge deck" : "tunnel")} paint at y={yLevel} from the geometry (got {lo}..{hi})");
+            }
             // Sloped junction (plane y = 0.05 x + 0.02 z + 7): heights interpolated exactly.
             Func<V2, double> plane = p => 0.05 * p.X + 0.02 * p.Z + 7;
             var slope = Arms(new[] { 0.0, 70, 180 }, new[] { 4.0, 3, 4 }, 12, 12, 0, plane);

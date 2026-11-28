@@ -103,7 +103,8 @@ Paint and tool only: cars drive as in 0.4.1.
 
 Stage 4 probe (0.4.0-probe, JR-T-007; PROBE-STAGE4-BOXTOOL.md): the **yellow box tool** (toolbar button top left,
 Ctrl+Y, rebindable; Options > Yellow boxes). Click an at-grade road junction (3+ road arms; not highways, bridges,
-tunnels, elevated roads, roundabouts, level crossings, assets' own nodes) or a building's road access to add / remove a
+tunnels, elevated roads, roundabouts, level crossings, assets' own nodes; 1.11.0 JR-T-070 allows bridges, elevated
+roads and tunnels) or a building's road access to add / remove a
 box; it is painted at once and saved with the city as a component on the node / building (Boxes/BoxComponents.cs,
 Core/BoxRecord.cs; a save loads cleanly without the mod, the box is skipped). Entrance box: kerb to kerb across the
 road, 8 m along it at the access. Bulldozing the node / building drops the box; an in-place node update keeps it.
