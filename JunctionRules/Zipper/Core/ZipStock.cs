@@ -1,0 +1,83 @@
+using System;
+
+namespace JunctionRules.Zipper
+{
+    /// <summary>
+    /// JR-T-073 addendum C (1.11.1, owner 29 Nov): the game's own following distance, game-independent (unit-tested).
+    /// With "Use the game's following distance" ON, a follower behind its merge-order leader in the other lane aims at
+    /// the gap the stock car following would keep behind that leader on the same lane (JRCarLaneSpeedIterator
+    /// UpdateMaxSpeed, the CarData branch, mirrored line by line):
+    /// - v' = max(0, v_leader - b_leader * timeStep * 2);
+    /// - d = gap - <see cref="StockStopMargin"/> (CheckCurrentLane: <c>distance -= 0.9f</c>);
+    /// - b_follower &gt;= b_leader: d += v' * safeTimeStep, max speed = GetMaxBrakingSpeed(follower, d, v', safeTimeStep);
+    /// - otherwise: d += GetBrakingDistance(leader, v', safeTimeStep), max speed = GetMaxBrakingSpeed(follower, d, safeTimeStep).
+    /// timeStep = <see cref="NavTimeStep"/> (the nav copy's <c>4f / 15f</c>), safeTimeStep = timeStep + the driver's
+    /// safetyTime (VehicleUtils.GetDrivingStyle, per car, 0.1-0.5 s). The planner does not know a car's driving style, so it
+    /// uses <see cref="FollowSafeTimeStep"/>, the upper end (the most careful driver: the gap is never shorter than any
+    /// driver would keep). The equilibrium gap (<see cref="StockGap"/>) grows with speed: about the stop margin at
+    /// standstill, ~12 m at 50 km/h for two 15 m/s² cars. Same-lane following stays the game's own.
+    /// </summary>
+    public static class ZipStock
+    {
+        /// <summary>The navigation time step (s): JRCarNavigationSystem <c>float num = 4f / 15f;</c> (a repo test pins it).</summary>
+        public const float NavTimeStep = 4f / 15f;
+
+        /// <summary>The largest driver safetyTime (s) the planner assumes (VehicleUtils.GetDrivingStyle: 0.1-0.5 s).</summary>
+        public const float FollowSafetyTime = 0.5f;
+
+        /// <summary>safeTimeStep (s): JRCarNavigationSystem <c>m_SafeTimeStep = num + safetyTime;</c> at the careful end.</summary>
+        public const float FollowSafeTimeStep = NavTimeStep + FollowSafetyTime;
+
+        /// <summary>The stock stop margin (m) in front of the car ahead: CheckCurrentLane <c>math.select(0.9f, 0.4f, m_IsBicycle)</c>.</summary>
+        public const float StockStopMargin = 0.9f;
+
+        /// <summary>CarData.m_Braking (m/s²) when the caller has none (a typical car).</summary>
+        public const float DefaultBraking = 15f;
+
+        private static float B(float braking) => braking > 0.01f ? braking : DefaultBraking;
+
+        /// <summary>VehicleUtils.GetMaxBrakingSpeed(car, distance, maxResultSpeed, timeStep).</summary>
+        public static float BrakingSpeed(float braking, float distance, float maxResultSpeed, float timeStep)
+        {
+            float b = B(braking);
+            float tb = timeStep * b;
+            float r = tb * tb + 2f * b * distance + maxResultSpeed * maxResultSpeed;
+            float v = (float)Math.Sqrt(r > 0f ? r : 0f) - tb;
+            return v > 0f ? v : 0f;
+        }
+
+        /// <summary>VehicleUtils.GetBrakingDistance(car, speed, timeStep).</summary>
+        public static float BrakingDistance(float braking, float speed, float timeStep) =>
+            0.5f * speed * speed / B(braking) + speed * timeStep;
+
+        /// <summary>The leader speed the stock rule plans with: max(0, v_leader - b_leader * timeStep * 2).</summary>
+        public static float LeaderSpeed(float vLeader, float bLeader) => Math.Max(0f, vLeader - B(bLeader) * NavTimeStep * 2f);
+
+        /// <summary>The stock max speed (m/s) of a follower (braking <paramref name="bFollower"/>) <paramref name="gap"/> m
+        /// bumper to bumper behind a leader at <paramref name="vLeader"/> m/s (braking <paramref name="bLeader"/>).</summary>
+        public static float StockSpeed(float gap, float vLeader, float bLeader, float bFollower)
+        {
+            float vl = LeaderSpeed(Math.Max(0f, vLeader), bLeader);
+            float d = gap - StockStopMargin;
+            const float T = FollowSafeTimeStep;
+            if (B(bFollower) >= B(bLeader))
+                return BrakingSpeed(bFollower, d + vl * T, vl, T);
+            return BrakingSpeed(bFollower, d + BrakingDistance(bLeader, vl, T), 0f, T);
+        }
+
+        /// <summary>The stock equilibrium gap (m, bumper to bumper): the gap at which <see cref="StockSpeed"/> equals the
+        /// leader's speed, so a follower at the leader's speed keeps it. Never below <see cref="StockStopMargin"/>.</summary>
+        public static float StockGap(float vLeader, float bLeader, float bFollower)
+        {
+            float v = Math.Max(0f, vLeader);
+            float vl = LeaderSpeed(v, bLeader);
+            float bf = B(bFollower);
+            const float T = FollowSafeTimeStep;
+            // BrakingSpeed(D, vres, T) = v  <=>  D = (v² + 2 T b v - vres²) / (2 b)
+            float d = B(bFollower) >= B(bLeader)
+                ? (v * v + 2f * T * bf * v - vl * vl) / (2f * bf) - vl * T
+                : (v * v + 2f * T * bf * v) / (2f * bf) - BrakingDistance(bLeader, vl, T);
+            return Math.Max(0f, d) + StockStopMargin;
+        }
+    }
+}

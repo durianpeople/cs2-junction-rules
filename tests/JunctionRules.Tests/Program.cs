@@ -301,6 +301,11 @@ namespace JunctionRules.Tests
             ("MergeArrowRepoTests", MergeArrowRepoTests),
             ("MergeArrowRenderTests", MergeArrowRenderTests),
             ("MergeArrowRenderRepoTests", MergeArrowRenderRepoTests),
+            ("ZipLockTests", ZipLockTests),
+            ("ZipEaseTests", ZipEaseTests),
+            ("ZipStockTests", ZipStockTests),
+            ("ZipStockRepoTests", ZipStockRepoTests),
+            ("ZipZoneTests", ZipZoneTests),
         };
 
         private static int Main(string[] args)

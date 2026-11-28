@@ -51,8 +51,9 @@ namespace JunctionRules.Zipper
     public static class ZipperLimits
     {
         public const float PlanFromDefault = 120f, PlanFromMin = 50f, PlanFromMax = 250f, PlanFromStep = 10f;
-        /// <summary>JR-T-068 (1.10.1): bumper-to-bumper gap (m) a follower is eased to behind the car ahead in merge order.</summary>
-        public const float MinGapDefault = 5f, MinGapMin = 2f, MinGapMax = 15f, MinGapStep = 0.5f;
+        /// <summary>JR-T-068 (1.10.1): bumper-to-bumper gap (m) a follower is eased to behind the car ahead in merge order.
+        /// JR-T-073 (owner 29 Nov): floor lowered from 2 m to 0.5 m (range 0.5-15 m, step 0.5).</summary>
+        public const float MinGapDefault = 5f, MinGapMin = 0.5f, MinGapMax = 15f, MinGapStep = 0.5f;
         /// <summary>JR-T-068 (1.10.1): largest planned slow-down (m/s²) while easing a follower to its gap.</summary>
         public const float EasingRateDefault = 1.2f, EasingRateMin = 0.5f, EasingRateMax = 3.0f, EasingRateStep = 0.1f;
         public const float TimeoutDefault = 8f, TimeoutMin = 2f, TimeoutMax = 30f, TimeoutStep = 1f;

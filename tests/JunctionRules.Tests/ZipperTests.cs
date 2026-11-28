@@ -226,18 +226,23 @@ namespace JunctionRules.Tests
             Check(z.Turn == 0, "lock: A at 40 m before B at 45 m");
             d = ZD(new[] { 35f }, new[] { 34f });
             Check(z.Step(d, ids, false, false) == TurnReason.None && z.Turn == 0 && Letters(z.Order) == "AB", "lock: B creeps 1 m ahead -> no flip");
+            d = ZD(new[] { 35f }, new[] { 33.2f });
+            z.Step(d, ids, false, false);
+            Check(z.Turn == 0 && z.DroppedThisStep == 0 && Letters(z.Order) == "AB" && z.IsLocked(1, 1001), "lock: B 1.8 m ahead (within BreakMetres) -> still held behind A");
+            // JR-T-073 rule 2: B more than 2 m ahead of its locked leader -> the lock is dropped, the real order is used
             d = ZD(new[] { 35f }, new[] { 31f });
             z.Step(d, ids, false, false);
-            Check(z.Turn == 0 && z.Pick == PickReason.Held && Letters(z.Order) == "AB", "lock: B 4 m ahead -> still held behind A (Held)");
+            Check(z.Turn == 1 && Letters(z.Order) == "BA" && z.DroppedThisStep == 1 && !z.IsLocked(1, 1001) && z.IsLocked(1001, 1),
+                "lock: B 4 m ahead -> lock dropped, B first, re-locked only in the new order (" + Letters(z.Order) + ")");
             // a car new to the zone joins at its position
-            d = ZD(new[] { 30f, 60f }, new[] { 27f, 40f });
+            d = ZD(new[] { 35f, 60f }, new[] { 31f, 40f });
             ids = new IList<long>[] { new List<long> { 1, 2 }, new List<long> { 1001, 1002 } };
             z.Step(d, ids, false, false);
-            Check(Letters(z.Order) == "ABBA" && z.LockedSlot(1002) == 2 && z.LockedSlot(2) == 3, "lock: newcomers join by distance behind the locked cars");
+            Check(Letters(z.Order) == "BABA" && z.IsLocked(1, 1002) && z.IsLocked(1002, 2), "lock: newcomers join by distance behind the locked cars (" + Letters(z.Order) + ")");
             // a pass hands the turn on; idle resets
-            d = ZD(new float[0], new[] { 25f, 38f });
-            ids = new IList<long>[] { new List<long>(), new List<long> { 1001, 1002 } };
-            Check(z.Step(d, ids, true, false) == TurnReason.Passed && z.Turn == 1 && z.Prev == 0, "step: pass commits the lane and hands on");
+            d = ZD(new[] { 33f, 58f }, new[] { 38f });
+            ids = new IList<long>[] { new List<long> { 1, 2 }, new List<long> { 1002 } };
+            Check(z.Step(d, ids, true, false) == TurnReason.Passed && z.Turn == 0 && z.Prev == 1 && Letters(z.Order) == "ABA", "step: pass commits the lane and hands on");
             d = ZD(new float[0], new float[0]);
             Check(z.Step(d, ZIds(d), false, false) == TurnReason.None && z.Turn == -1 && z.Prev == -1 && z.LockedCount == 0, "step: idle resets");
             // timeout: the turn lane's car stood too long -> the other lane's closest car goes first
@@ -498,9 +503,9 @@ namespace JunctionRules.Tests
             // limits
             Check(ZipperLimits.PlanFrom(10f) == ZipperLimits.PlanFromMin && ZipperLimits.PlanFrom(999f) == ZipperLimits.PlanFromMax && ZipperLimits.PlanFrom(float.NaN) == ZipperLimits.PlanFromDefault, "limits: plan from clamped, NaN = default");
             // test 10: clamps and the 1.10.0 -> 1.10.1 settings migration
-            Check(ZipperLimits.MinGap(0.5f) == ZipperLimits.MinGapMin && ZipperLimits.MinGap(99f) == ZipperLimits.MinGapMax && ZipperLimits.MinGap(float.PositiveInfinity) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(float.NaN) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(7.5f) == 7.5f, "limits: minimum gap clamped 2..15, NaN/infinity = default, inside kept");
+            Check(ZipperLimits.MinGap(0.1f) == ZipperLimits.MinGapMin && ZipperLimits.MinGap(0.5f) == 0.5f && ZipperLimits.MinGap(99f) == ZipperLimits.MinGapMax && ZipperLimits.MinGap(float.PositiveInfinity) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(float.NaN) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(7.5f) == 7.5f, "limits: minimum gap clamped 0.5..15, NaN/infinity = default, inside kept");
             Check(ZipperLimits.EasingRate(0.1f) == ZipperLimits.EasingRateMin && ZipperLimits.EasingRate(9f) == ZipperLimits.EasingRateMax && ZipperLimits.EasingRate(float.NaN) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(float.NegativeInfinity) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(2f) == 2f, "limits: easing rate clamped 0.5..3.0, NaN/infinity = default, inside kept");
-            Check(ZipperLimits.MinGapMin == 2f && ZipperLimits.MinGapMax == 15f && ZipperLimits.MinGapStep == 0.5f && ZipperLimits.EasingRateMin == 0.5f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateStep == 0.1f, "limits: slider ranges 2-15 m step 0.5, 0.5-3.0 m/s2 step 0.1");
+            Check(ZipperLimits.MinGapMin == 0.5f && ZipperLimits.MinGapMax == 15f && ZipperLimits.MinGapStep == 0.5f && ZipperLimits.EasingRateMin == 0.5f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateStep == 0.1f, "limits: slider ranges 0.5-15 m step 0.5, 0.5-3.0 m/s2 step 0.1");
             Check(Array.IndexOf(JunctionRules.Core.ZipperSettingsMigration.RemovedKeys, "ZipperGapSeconds") >= 0 && JunctionRules.Core.ZipperSettingsMigration.Due(0) && !JunctionRules.Core.ZipperSettingsMigration.Due(JunctionRules.Core.ZipperSettingsMigration.Current), "migration: 1.10.0 settings (version 0) drop ZipperGapSeconds once");
             Check(ZipperLimits.Timeout(0f) == ZipperLimits.TimeoutMin && ZipperLimits.Timeout(99f) == ZipperLimits.TimeoutMax && ZipperLimits.Timeout(12f) == 12f, "limits: timeout clamped, inside kept");
             Check(ZipperLimits.PlanFromDefault == 120f && ZipperLimits.MinGapDefault == 5f && ZipperLimits.EasingRateDefault == 1.2f && ZipperLimits.TimeoutDefault == 8f, "limits: defaults 120 m, 5 m, 1.2 m/s2, 8 s");
