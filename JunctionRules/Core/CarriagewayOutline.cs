@@ -414,6 +414,9 @@ namespace JunctionRules.Core
         /// <summary>1.9.1 (JR-T-066r): smallest difference (m) between two through-side halves' own footways that counts as a
         /// footway step (the kerb really steps); below it the halves are one kerb and are joined as before (end to end).</summary>
         public const double FootwayStepMin = 0.1;
+        /// <summary>1.10.0 (JR-T-066b): two arms' kerb ends at most this far apart (m) meet there (float noise of the game's
+        /// shared node point; only where the two footways do not step (see FootwayStepMin), so a real footway step is never snapped).</summary>
+        public const double SeamSnap = 0.02;
 
         /// <summary>
         /// 0.4.0 (JR-T-007, T through-side defect at Moonflower x Anchor): the inset of each outer curve, with the two
@@ -877,6 +880,23 @@ namespace JunctionRules.Core
                             for (int z = q; z >= 0; z--) chain.Add(en[z]);
                             found = true;
                         }
+                // 1.10.0 (JR-T-066b, owner 28 Nov 2026: tight 4-ways lost their box since 1.9.0): two arms' kerbs that end at
+                // the same node point (the game gives both the node's corner point; float noise of ~1e-4 m between them) MEET
+                // there. Before, such a hair-wide miss fell through to "joined end to end": the join left a micro segment of
+                // arbitrary direction, InsetChain mitred it into a spike up to 1 m into the clearance line, and the allowed
+                // area and the closed corners followed the spike nearer the kerb than the clearance (the box was then refused).
+                // Ends within SeamSnap are one point (their midpoint): the kerb runs through it, the clearance line stays put.
+                // A real footway step (halves' footways differ by FootwayStepMin or more) is never snapped: it keeps the
+                // JR-T-066r "straight box over the step" handling below, even where both halves end on the same node point.
+                if (!found && Math.Abs(order[k].fwExit - order[(k + 1) % n].fwEntry) < FootwayStepMin
+                    && V2.Distance(ex[ex.Count - 1].XZ, en[en.Count - 1].XZ) <= SeamSnap)
+                {
+                    for (int z = 0; z < ex.Count - 1; z++) chain.Add(ex[z]);
+                    V3 a = ex[ex.Count - 1], b = en[en.Count - 1];
+                    chain.Add(V3.FromXZ((a.XZ + b.XZ) * 0.5, 0.5 * (a.Y + b.Y)));
+                    for (int z = en.Count - 2; z >= 0; z--) chain.Add(en[z]);
+                    found = true;
+                }
                 if (!found)
                 {
                     var rev = new List<V3>(en);

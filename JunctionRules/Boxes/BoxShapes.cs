@@ -35,6 +35,9 @@ namespace JunctionRules.Boxes
             /// <summary>0.4.4 exit box only: the road is divided and the box covers the building's side (Carriageways) only.</summary>
             public bool Divided;
             public uint Carriageways = MedianSplit.AllCarriageways;
+            /// <summary>1.10.0 (JR-T-066b): the hover's no-box highlight (Core BoxHover.NoBoxRing of the arms' road-edge mouth
+            /// points, or a marker circle); never painted.</summary>
+            public List<V3> Hint;
             /// <summary>0.4.8 (JR-T-014b): junction box only: one line naming the solved shape (CarriagewayResult.ShapeSummary), for logs.</summary>
             public string Summary;
         }
@@ -158,6 +161,10 @@ namespace JunctionRules.Boxes
                 armEdges.Add(e);
             }
             s.Arms = arms.Count;
+            // 1.10.0 (JR-T-066b): the hover highlight for a junction that gets no box (owner 28 Nov 2026)
+            var mouthPts = new List<V3> { s.Position };
+            foreach (ArmInput a in arms) { mouthPts.Add(a.OuterA[0]); mouthPts.Add(a.OuterB[0]); }
+            s.Hint = BoxHover.NoBoxRing(mouthPts);
             if (arms.Count < 2) { s.Failure = $"{arms.Count} arm(s)"; return s; }
             if (s.Roundabout)
             {

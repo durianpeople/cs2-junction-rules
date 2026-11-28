@@ -101,6 +101,7 @@ namespace JunctionRules.Boxes
         protected override void OnStopRunning()
         {
             m_Hover = default;
+            TooltipText = null;
             m_Cache.Reset();
             base.OnStopRunning();   // the game's ResetActions disables apply / cancel again
             Mod.log.Info("yellow box tool: off");
@@ -129,6 +130,7 @@ namespace JunctionRules.Boxes
                 }
                 m_Targeting.TickCache();
                 m_Hover = GetRaycastResult(out Entity hitEntity, out Game.Common.RaycastHit hit) ? m_Targeting.Resolve(hitEntity, hit.m_HitPosition) : default;
+                TooltipText = null;
                 if (m_Hover.Kind != Kind.None && (m_Hover.Valid || m_Hover.HasBox))
                 {
                     BoxTargeting.SolvedShape h = Outline(m_Hover);
@@ -137,8 +139,18 @@ namespace JunctionRules.Boxes
                         // F3 (shared rule, Boxes/BoxTargeting.ApplyShapeRule): no shape and no box yet = not selectable
                         if (m_NoShapeWarned.Add((m_Hover.Entity, ExitSub(m_Hover))))   // review F5: once per exit, not per building
                             Mod.log.Warn($"yellow box tool: {What(m_Hover)} not selectable: {m_Hover.Why}" + (string.IsNullOrEmpty(h.Notes) ? "" : $"; notes: {h.Notes}"));
+                        // 1.10.0 (JR-T-066b, owner 28 Nov 2026): the junction still shows: red highlight + plain-words tooltip
+                        DrawNoBox(h.Hint);
+                        TooltipText = BoxReasonText.For(m_Hover.Why);
                     }
                     else Draw(m_Hover, h.Segments, h.Ring);
+                }
+                else if (m_Hover.Kind != Kind.None && !m_Hover.HasBox && BoxReasonText.ShowOnHover(m_Hover.Why))
+                {
+                    // 1.10.0 (JR-T-066b): a real junction / exit the selection rules refuse (roundabout, highway, ...):
+                    // marker + tooltip; not for things that are no junction at all (BoxReasonText.ShowOnHover)
+                    DrawNoBox(BoxHover.Circle(new V3(m_Hover.Position.x, m_Hover.Position.y, m_Hover.Position.z), BoxHover.NoBoxMarkerRadius));
+                    TooltipText = BoxReasonText.For(m_Hover.Why);
                 }
                 if (m_Hover.Kind != Kind.None && !m_Hover.Valid && !m_Hover.HasBox && !m_Hover.NoShape && m_Hover.Why != m_LastWhy)
                 {
@@ -153,6 +165,28 @@ namespace JunctionRules.Boxes
                 m_ToolSystem.activeTool = m_DefaultToolSystem;
             }
             return inputDeps;
+        }
+
+        /// <summary>
+        /// 1.10.0 (JR-T-066b): the hovered target's no-box tooltip line (Core/BoxReasonText.For), null when the hover can
+        /// get a box or is no junction / exit. Read by Boxes/YellowBoxTooltipSystem in the UITooltip phase.
+        /// </summary>
+        internal string TooltipText { get; private set; }
+
+        /// <summary>1.10.0 (JR-T-066b): the no-box highlight ring in BoxHover.NoBoxColour, Traffic's line arguments as Draw.</summary>
+        private void DrawNoBox(List<V3> ring)
+        {
+            List<(V3 A, V3 B)> segs = BoxHover.Segments(ring);
+            if (segs.Count == 0) return;
+            float[] rgba = BoxHover.NoBoxColour;
+            var c = new Color(rgba[0], rgba[1], rgba[2], rgba[3]);
+            OverlayRenderSystem.Buffer buffer = m_Overlay.GetBuffer(out JobHandle deps);
+            deps.Complete();
+            foreach (var (a, b) in segs)
+            {
+                var line = new Line3.Segment(new float3((float)a.X, (float)a.Y, (float)a.Z), new float3((float)b.X, (float)b.Y, (float)b.Z));
+                buffer.DrawLine(c, c, 0f, (OverlayRenderSystem.StyleFlags)0, line, BoxHover.LineWidth, new float2(1f, 1f));
+            }
         }
 
         private static bool EscPressed()
