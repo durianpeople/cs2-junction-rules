@@ -62,6 +62,14 @@ namespace JunctionRules.Core
     // KerbMiss / StrictMiss re-solve (JR-T-046) is gone: corners close only where the mouth lines meet inside the allowed
     // area, and the final check refuses anything else.
     //
+    // 1.9.1 (JR-T-066, owner 28 Nov 2026, "this is wrong": no inward notch the kerb does not force): the final check also
+    // refuses any reflex corner of the box the inset kerb does not force there (UnforcedReflexCorners).
+    // Owner rule (owner, 28 Nov 2026): "straight box over the step". Where the kerb really steps at a through side (the
+    // two arms' footways differ), the box goes straight across the step, even where it then covers part of the wider
+    // pavement: the kerb chain there is one straight piece across the step (CarriagewayOutline.SeamHull, limited to the
+    // wider half and the step band; JR-T-066r). Only there: everywhere else the kerb chains are each arm's real inset
+    // kerb, and the clearance and notch checks measure against them.
+    //
     // Game-independent; unit-tested in StraightBoxTests and G5Tests.
 
     /// <summary>One mouth of the box: its two end points at shift 0 (Entry, then Exit, in CCW ring order) and the unit normal into the box.</summary>
@@ -435,34 +443,38 @@ namespace JunctionRules.Core
             int outside = 0;
             foreach (var c in cps) if (!BoxPaintGeometry.Contains(xz, c, 1e-3)) outside++;
             if (outside > 0) { res.Failure = $"no box: {outside} conflict point(s) outside the box"; return res; }
-            // 1.9.0 (owner point 5): one final check of the painted footprint against the allowed area; fail = no box.
-            // The border is painted inside the outline (BoxPaintGeometry.BorderPieces) and the hatch is clipped to it, so
-            // the footprint is the outline plus the paint's spill (KerbKeep.Spill = the render expand, already inside the inset chains).
-            if (!FootprintInside(xz, ctx.Allowed, out double over, out V2 where))
-            {
-                res.Failure = $"no box: the painted footprint would come {over:0.00} m nearer the kerb than the {cl:0.00} m clearance at ({where.X:0.0}, {where.Z:0.0})";
-                return res;
-            }
-            // ... and against the kerb lines themselves: where two arms' kerbs are joined end to end the offset line can pass
-            // nearer a kerb than C (city scan 117811 at C 0.25: 0.19 m).
-            double kc = KerbDistance(xz, ctx.Kerb);
-            if (!(kc >= ctx.Keep - FitTolerance))
-            {
-                res.Failure = $"no box: the painted footprint would come {Math.Max(0, ctx.Keep - kc):0.00} m nearer the kerb than the {cl:0.00} m clearance";
-                return res;
-            }
-            // 1.9.1 (JR-T-066, owner 28 Nov 2026: no inward notch the kerb does not force): a reflex corner only where the
-            // inset kerb itself turns into the box at that place; any other is refused (no box, with the place), never painted.
-            var notch = UnforcedReflexCorners(xz, ctx.Kerb, ctx.Keep);
-            if (notch.Count > 0)
-            {
-                res.Failure = $"no box: the box would have an inward notch the kerb does not force at ({notch[0].X:0.0}, {notch[0].Z:0.0})" + (notch.Count > 1 ? $" and {notch.Count - 1} more" : "");
-                return res;
-            }
+            // 1.9.0 (owner point 5) + 1.9.1 (JR-T-066): the final checks (footprint, kerb distance, unforced notch); fail = no box.
+            string fail = FinalCheck(xz, ctx.Allowed, ctx.Kerb, ctx.Keep, cl, out double kc);
+            if (fail != null) { res.Failure = fail; return res; }
             res.KerbClear = kc;
             res.KerbLines = ctx.Kerb;
             res.Outline = ring;
             return res;
+        }
+
+        /// <summary>
+        /// The final checks every box (junction, entrance, exit) passes at the end of Solve, in order; null = paint it,
+        /// else the reason for no box. 1.9.0 (owner point 5): the painted footprint stays inside the allowed area (the
+        /// border is painted inside the outline and the hatch clipped to it, so the footprint is the outline plus the
+        /// paint's spill, KerbKeep.Spill, already inside the inset chains), and at least keep off the kerb lines themselves
+        /// (where two arms' kerbs are joined end to end the offset line can pass nearer a kerb than C: city scan 117811 at
+        /// C 0.25, 0.19 m). 1.9.1 (JR-T-066, owner 28 Nov 2026: no inward notch the kerb does not force): a reflex corner
+        /// only where the inset kerb itself turns into the box at that place; any other is refused (no box, with the place),
+        /// never painted. 1.9.1 review (JR-T-066r, F5): its own method so the refusal is tested on a real fixture.
+        /// kerbClear = the footprint's distance to the kerb lines.
+        /// </summary>
+        public static string FinalCheck(IList<V2> xz, IList<V2> allowed, IList<List<V3>> kerb, double keep, double clearance, out double kerbClear)
+        {
+            kerbClear = double.NaN;
+            if (!FootprintInside(xz, allowed, out double over, out V2 where))
+                return $"no box: the painted footprint would come {over:0.00} m nearer the kerb than the {clearance:0.00} m clearance at ({where.X:0.0}, {where.Z:0.0})";
+            kerbClear = KerbDistance(xz, kerb);
+            if (!(kerbClear >= keep - FitTolerance))
+                return $"no box: the painted footprint would come {Math.Max(0, keep - kerbClear):0.00} m nearer the kerb than the {clearance:0.00} m clearance";
+            var notch = UnforcedReflexCorners(xz, kerb, keep);
+            if (notch.Count > 0)
+                return $"no box: the box would have an inward notch the kerb does not force at ({notch[0].X:0.0}, {notch[0].Z:0.0})" + (notch.Count > 1 ? $" and {notch.Count - 1} more" : "");
+            return null;
         }
 
         /// <summary>

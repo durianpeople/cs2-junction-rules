@@ -13,10 +13,14 @@ namespace JunctionRules.Tests
     /// JR-T-066 (1.9.1): no inward notch the kerb does not force (owner 28 Nov 2026, "this is wrong"). The live node
     /// Fernbrook Street T (data/jrt066_node117822.json) got an L-shaped box in 1.9.0: a ~2 m x 5 m bite out of one corner
     /// where there is only open carriageway. Cause: on the through side the two Fernbrook halves' kerbs (each with its own
-    /// footway, 5 m and 2 m) miss each other at the node and were joined end to end; the box followed that step. 1.9.1 joins
-    /// such a through-side seam by the outer hull of the two halves (CarriagewayOutline.SeamHull) and the solver's final
-    /// check refuses any reflex corner the inset kerb does not force (StraightBox.UnforcedReflexCorners), for junction and
-    /// entrance / exit boxes alike.
+    /// footway, 5 m and 2 m) miss each other at the node and were joined end to end; the box followed that step. The solver's
+    /// final check (StraightBox.FinalCheck) refuses any reflex corner the inset kerb does not force
+    /// (StraightBox.UnforcedReflexCorners), for junction and entrance / exit boxes alike.
+    /// 1.9.1 review (JR-T-066r) + owner rule (owner, 28 Nov 2026): "straight box over the step". Only where the kerb really
+    /// steps at a through side (the two halves' footways differ by FootwayStepMin or more) is the step bridged by one straight
+    /// piece along the WIDER half (SeamHull walk +1 / -1, no point deeper than the footway difference + JoinTolerance left
+    /// out), each recorded in CarriagewayResult.Steps. Everywhere else the box is measured against each arm's real inset kerb
+    /// (CarriagewayResult.Kerbs), never against the solver's own kerb lines alone (F2).
     /// </summary>
     internal static partial class Program
     {
@@ -68,6 +72,72 @@ namespace JunctionRules.Tests
         }
 
         private static string JrT066Pts(IEnumerable<V2> q) => string.Join(" ", q.Select(v => $"({v.X:0.00}, {v.Z:0.00})"));
+
+        private static double JrT066LineDist(V2 q, IList<V3> line)
+        {
+            if (line == null || line.Count == 0) return double.MaxValue;
+            if (line.Count == 1) return V2.Distance(q, line[0].XZ);
+            double best = double.MaxValue;
+            for (int i = 0; i + 1 < line.Count; i++) best = Math.Min(best, G.DistanceToSegment(q, line[i].XZ, line[i + 1].XZ));
+            return best;
+        }
+
+        /// <summary>
+        /// JR-T-066r F2: the REAL kerb, rebuilt from the result's own data and not from the solver's kerb lines: every arm's
+        /// inset kerb halves as they went into the merge (CarriagewayResult.Kerbs), with only the points each recorded footway
+        /// step (CarriagewayResult.Steps) left out removed, and each step's straight piece added. A box measured against this
+        /// cannot hide a hull that replaced real kerb points anywhere but across a step. Also returns why the steps are not
+        /// valid (a dropped point not on the wider arm's kerb, or deeper than the step allows), null when they are.
+        /// </summary>
+        internal static List<List<V3>> JrT066RealKerb(CarriagewayResult res, out string bad)
+        {
+            bad = null;
+            var dropped = new List<V2>();
+            foreach (var st in res.Steps)
+            {
+                if (st.WideArm < 0 || st.WideArm >= res.Kerbs.Count) { bad = $"step's wide arm {st.WideArm} not in the kerbs"; continue; }
+                var ks = res.Kerbs[st.WideArm];
+                if (!(st.WideFootway - st.NarrowFootway >= CW.FootwayStepMin - 1e-9)) bad = $"step {st.NarrowFootway:0.00}|{st.WideFootway:0.00} m is no step";
+                foreach (var v in st.Dropped)
+                {
+                    if (Math.Min(JrT066LineDist(v.XZ, ks.LeftKerb), JrT066LineDist(v.XZ, ks.RightKerb)) > 1e-6) bad = $"dropped point ({v.X:0.00}, {v.Z:0.00}) not on arm {st.WideArm + 1}'s kerb";
+                    double depth = G.DistanceToSegment(v.XZ, st.From, st.To);
+                    if (depth > st.MaxDepth + 1e-6) bad = $"dropped point ({v.X:0.00}, {v.Z:0.00}) {depth:0.00} m off the step piece (max {st.MaxDepth:0.00})";
+                    dropped.Add(v.XZ);
+                }
+            }
+            var r = new List<List<V3>>();
+            foreach (var ks in res.Kerbs)
+                foreach (var line in new[] { ks.LeftKerb, ks.RightKerb })
+                {
+                    if (line == null) continue;
+                    var run = new List<V3>();
+                    foreach (var v in line)
+                    {
+                        if (dropped.Any(d => V2.Distance(d, v.XZ) < 1e-6)) { if (run.Count > 0) r.Add(run); run = new List<V3>(); continue; }
+                        run.Add(v);
+                    }
+                    if (run.Count > 0) r.Add(run);
+                }
+            foreach (var st in res.Steps) r.Add(new List<V3> { V3.FromXZ(st.From, 0), V3.FromXZ(st.To, 0) });
+            return r;
+        }
+
+        /// <summary>A copy of a ring with a bite (along x along, across) cut out of corner k: a reflex corner off any kerb.</summary>
+        private static List<V2> JrT066Bite(IList<V2> ring, int k, double along, double across)
+        {
+            int n = ring.Count;
+            V2 v = ring[k], d1 = (ring[(k + n - 1) % n] - v).Normalized, d2 = (ring[(k + 1) % n] - v).Normalized;
+            var r = new List<V2>();
+            for (int i = 0; i < n; i++)
+            {
+                if (i != k) { r.Add(ring[i]); continue; }
+                r.Add(v + d1 * along);
+                r.Add(v + d1 * along + d2 * across);
+                r.Add(v + d2 * across);
+            }
+            return r;
+        }
 
         // ------------------------------------------------------------------ the node fixture
 
@@ -200,6 +270,16 @@ namespace JunctionRules.Tests
                 var h1 = CW.SeamHull(p1, q1, out int d1);
                 Check(d1 == 3 && h1.Count == 4 && V2.Distance(h1[0].XZ, new V2(-6, 0)) < 1e-9 && V2.Distance(h1[1].XZ, new V2(0, -2.5)) < 1e-9,
                     $"JR-T-066 SeamHull: a step out becomes the taper from the narrower half's mouth to the wider half ({d1} dropped)");
+                // JR-T-066r: the limited hull walks only the wider half (p1 here: its kerb sits 2.5 m nearer the box) and never
+                // chords deeper than maxDepth past a kerb point it leaves out
+                var w1 = CW.SeamHull(p1, q1, +1, 2.5 + CW.JoinTolerance, out int dw1);
+                Check(dw1 == 3 && w1.Count == 4 && V2.Distance(w1[1].XZ, new V2(0, -2.5)) < 1e-9, $"JR-T-066r SeamHull walk +1, step 2.5 m: the wider half's 3 points inside the step left out ({dw1})");
+                var w2 = CW.SeamHull(p1, q1, +1, 1.75, out int dw2);
+                Check(dw2 == 1 && w2.Count == 6, $"JR-T-066r SeamHull walk +1, max depth 1.75 m: stops where the next point lies deeper than the step band ({dw2} dropped)");
+                var w3 = CW.SeamHull(p1, q1, -1, 2.75, out int dw3);
+                Check(dw3 == 0 && w3.Count == 7, $"JR-T-066r SeamHull walk -1: the narrower half keeps every point ({dw3} dropped)");
+                var w4 = CW.SeamHull(p, q, -1, 2.75, out int dw4);
+                Check(dw4 == 0 && w4.Count == 9 && dropped == 2, $"JR-T-066r SeamHull walk -1: a tail into the box on the other half is NOT chorded away (limited {dw4}, free hull {dropped})");
                 // halves that miss each other only along the same line: unchanged
                 var p2 = new List<V3> { new V3(-4, 0, 0), new V3(-2, 0, 0), new V3(0, 0, 0) };
                 var q2 = new List<V3> { new V3(0.3, 0, 0), new V3(2, 0, 0), new V3(4, 0, 0) };
@@ -228,19 +308,49 @@ namespace JunctionRules.Tests
             if (res.Outline == null || res.Straight == null) return;
             var sb = res.Straight;
             var ring = G.ToXZ(res.Outline);
-            Check(res.Notes.Any(s => s.Contains("do not meet (through side): joined by the outer hull across the node")), "JR-T-066: the through-side seam (Fernbrook 5 m against 2 m footway) joined by the outer hull, not end to end");
+            Check(res.Notes.Any(s => s.Contains("do not meet (through side, footway step 2.00|5.00 m): straight across the step")), "JR-T-066r: the through-side seam (Fernbrook 2 m against 5 m footway) goes straight across the step, not end to end");
+            Check(res.Steps.Count == 1 && res.Steps[0].Dropped.Count == 11 && Math.Abs(res.Steps[0].NarrowFootway - 2) < 1e-6 && Math.Abs(res.Steps[0].WideFootway - 5) < 1e-6,
+                $"JR-T-066r: one step recorded, 11 kerb points of the 5 m half inside it ({res.Steps.Count} step(s), {res.Steps.Sum(x => x.Dropped.Count)} points)");
+
+            // F2: measured against the REAL kerb (each arm's inset kerb, only the step's own points replaced by the step piece)
+            var real = JrT066RealKerb(res, out string stepBad);
+            Check(stepBad == null, $"JR-T-066r F2: every left-out kerb point is on the wider arm's kerb and inside the step band ({stepBad})");
+            double realGap = JrT064fKerbGap(ring, real);
+            Check(realGap >= total - 1e-4, $"JR-T-066r F2: every side at least C + spill off the real kerb ({realGap:0.000} m, need {total:0.000})");
+            var unforcedReal = UnforcedReflexCorners(ring, real, total);
+            Check(unforcedReal.Count == 0, $"JR-T-066r F2: no unforced notch against the real kerb ({JrT066Pts(unforcedReal)})");
+            // the check above can fail: a step that also claims (drops) a real kerb point away from the step is caught
+            {
+                var st = res.Steps[0];
+                var far = res.Kerbs[st.WideArm].LeftKerb.Concat(res.Kerbs[st.WideArm].RightKerb).OrderByDescending(v => G.DistanceToSegment(v.XZ, st.From, st.To)).First();
+                st.Dropped.Add(far);
+                JrT066RealKerb(res, out string caught);
+                st.Dropped.RemoveAt(st.Dropped.Count - 1);
+                Check(caught != null && caught.Contains("off the step piece"), $"JR-T-066r F2: a kerb point away from the step taken by the hull is caught ({caught})");
+            }
 
             // the owner rule
             var unforced = UnforcedReflexCorners(ring, sb.KerbLines, total);
             Check(unforced.Count == 0 && StraightBox.UnforcedReflexCorners(ring, sb.KerbLines, total).Count == 0, $"JR-T-066 owner rule: no inward notch the kerb does not force ({JrT066Pts(unforced)})");
-            var old = UnforcedReflexCorners(n.Live190, sb.KerbLines, total);
+            var old = UnforcedReflexCorners(n.Live190, real, total);
             Check(old.Count == 1 && V2.Distance(old[0], new V2(1028.93, 690.36)) < 0.05 && StraightBox.UnforcedReflexCorners(n.Live190, sb.KerbLines, total).Count == 1,
-                $"JR-T-066 owner rule: the 1.9.0 box's bite corner is an unforced notch against the kerb ({JrT066Pts(old)})");
+                $"JR-T-066 owner rule: the 1.9.0 box's bite corner is an unforced notch against the real kerb ({JrT066Pts(old)})");
+            // F5: the solver's final check itself refuses that box (not just the helper), and passes the new one
+            // (the 1.9.0 shape shrunk 0.5 % about its centroid, a few cm: it was painted right on the 1.9.0 clearance line, so
+            // against 1.9.1's kerb the footprint check could catch a 0.00-0.01 m overlap first; the bite stays the same)
+            var c190 = new V2(n.Live190.Average(v => v.X), n.Live190.Average(v => v.Z));
+            var live190in = n.Live190.Select(v => c190 + (v - c190) * 0.995).ToList();
+            string refuse = StraightBox.FinalCheck(live190in, sb.Allowed, sb.KerbLines, total, keep.Clearance, out _);
+            var at = refuse == null ? null : System.Text.RegularExpressions.Regex.Match(refuse, @"does not force at \((-?[0-9.]+), (-?[0-9.]+)\)");
+            Check(refuse != null && refuse.StartsWith("no box: the box would have an inward notch the kerb does not force at") && at.Success
+                && V2.Distance(new V2(double.Parse(at.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), double.Parse(at.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture)), new V2(1028.93, 690.36)) < 0.15,
+                $"JR-T-066r F5: StraightBox.FinalCheck refuses the live 1.9.0 Fernbrook box at its bite corner ({refuse})");
+            Check(StraightBox.FinalCheck(ring, sb.Allowed, sb.KerbLines, total, keep.Clearance, out _) == null, "JR-T-066r F5: StraightBox.FinalCheck passes the 1.9.1 box");
 
             // every other rule kept
             Check(sb.Allowed != null && StraightBox.FootprintInside(ring, sb.Allowed, out _, out _) && JrT064fOutside(ring, sb.Allowed) <= 1e-3,
                 $"JR-T-066: footprint inside the allowed area ({JrT064fOutside(ring, sb.Allowed ?? new List<V2>()):0.0000} m out)");
-            double gap = JrT064fKerbGap(ring, sb.KerbLines);
+            double gap = Math.Min(JrT064fKerbGap(ring, sb.KerbLines), realGap);
             Check(gap >= total - 1e-4 && Math.Abs(sb.Clearance - keep.Clearance) < 1e-9, $"JR-T-066: every side at least C + spill off the kerb ({gap:0.000} m, need {total:0.000})");
             Check(G.IsSimple(ring) && ring.Count <= 8, $"JR-T-066: simple straight-sided ring ({ring.Count} vertices)");
             for (int m = 0; m < n.Marks.Count; m++)
@@ -261,7 +371,7 @@ namespace JunctionRules.Tests
             Check(area >= n.Offline190Area - 1e-6, $"JR-T-066: area at least the 1.9.0 notched box ({area:0.00} m2 against {n.Offline190Area:0.00})");
 
             // 1.8.0 comparison: bigger, five sides, but over the kerb (its 0.4.0 "one kerb" inset 5 m on both halves)
-            double gap180 = JrT064fKerbGap(n.Shape180, sb.KerbLines);
+            double gap180 = JrT064fKerbGap(n.Shape180, real);
             Check(n.Shape180.Count == 5 && gap180 < total, $"JR-T-066 comparison: 1.8.0 painted {n.Shape180Area:0.00} m2 with 5 sides but only {gap180:0.00} m off the kerb (needs {total:0.00})");
             Console.WriteLine($"    JR-T-066 Fernbrook Street T: 1.8.0 {n.Shape180Area:0.00} m2 (5 sides, {gap180:0.00} m off the kerb), 1.9.0 {n.Offline190Area:0.00} m2 (live {n.Live190Area:0.00}, L-shaped, notch at {JrT066Pts(old)}), 1.9.1 {area:0.00} m2 ({ring.Count} sides, {gap:0.00} m off the kerb, no notch)");
 
@@ -275,9 +385,49 @@ namespace JunctionRules.Tests
                 if (r.Outline != null)
                 {
                     var rr = G.ToXZ(r.Outline);
-                    var u = UnforcedReflexCorners(rr, r.Straight.KerbLines, total);
-                    Check(u.Count == 0, $"JR-T-066 synthetic T, 2 m against 5 m: no unforced notch ({JrT066Pts(u)})");
-                    Check(JrT064fKerbGap(rr, r.Straight.KerbLines) >= total - 1e-4, "JR-T-066 synthetic T, 2 m against 5 m: every side at least C + spill off the kerb");
+                    var rk = JrT066RealKerb(r, out string bad);
+                    Check(r.Steps.Count == 1 && bad == null && r.Steps[0].WideFootway - r.Steps[0].NarrowFootway > 2.9, $"JR-T-066r synthetic T, 2 m against 5 m: one step, its left-out points inside the step band ({r.Steps.Count}, {bad})");
+                    var u = UnforcedReflexCorners(rr, rk, total);
+                    Check(u.Count == 0 && UnforcedReflexCorners(rr, r.Straight.KerbLines, total).Count == 0, $"JR-T-066 synthetic T, 2 m against 5 m: no unforced notch ({JrT066Pts(u)})");
+                    Check(JrT064fKerbGap(rr, rk) >= total - 1e-4 && JrT064fKerbGap(rr, r.Straight.KerbLines) >= total - 1e-4, "JR-T-066 synthetic T, 2 m against 5 m: every side at least C + spill off the real kerb");
+                }
+            }
+
+            // ---- F3: no step, no hull. The same T with footways 3.00 against 3.05 m (under FootwayStepMin; live node 226015
+            // read 3|3 with the halves 0.01 m apart): joined end to end as in 1.9.0, no kerb point left out
+            {
+                var arms = Synth(new double[] { 0, 90, 180 }, 8, 20, 6, 3, new[] { false, true, false });
+                arms[0].InsetB = 3.05;
+                var r = CW.BuildStraight(arms, new V2(0, 0), null, 0.5, null, false, keep);
+                Check(r.Outline != null, $"JR-T-066r no step (3.00 against 3.05 m): builds ({r.Failure})");
+                Check(r.Steps.Count == 0 && !r.Notes.Any(x => x.Contains("straight across the step")), $"JR-T-066r no step: no step recorded, no hull ({r.Steps.Count}; {string.Join(" / ", r.Notes.Where(x => x.Contains("do not meet")))})");
+                if (r.Outline != null)
+                {
+                    var rr = G.ToXZ(r.Outline);
+                    var rk = JrT066RealKerb(r, out _);
+                    Check(JrT064fKerbGap(rr, rk) >= total - 1e-4 && UnforcedReflexCorners(rr, rk, total).Count == 0, "JR-T-066r no step: clear of the real kerb, no unforced notch");
+                }
+            }
+
+            // ---- F8: exit / entrance boxes go through the same final check
+            {
+                var straight = new List<V3> { new V3(-10, 0, 0), new V3(-5, 0, 0), new V3(0, 0, 0), new V3(5, 0, 0), new V3(10, 0, 0) };
+                var bend = Arc(30, 12);
+                foreach (var (name, c, exit) in new[] { ("straight road", straight, new V2(1, 2)), ("bend R 30 m", bend, OnArc(30, 6, -1.5)) })
+                {
+                    var r = EntranceBox.BuildStraight(c, 8, 3, 3, null, 0.5, exit, keep);
+                    Check(r.Outline != null, $"JR-T-066r F8 exit box, {name}: builds ({r.Failure})");
+                    if (r.Outline == null) continue;
+                    var xz = G.ToXZ(r.Outline);
+                    var u = UnforcedReflexCorners(xz, r.KerbLines, total);
+                    Check(u.Count == 0 && StraightBox.FinalCheck(xz, r.Allowed, r.KerbLines, total, keep.Clearance, out _) == null,
+                        $"JR-T-066r F8 exit box, {name}: no unforced notch, passes the final check ({JrT066Pts(u)})");
+                    // a bite out of a corner (open carriageway in it): the final check refuses it with the place
+                    int k = 0;
+                    var bit = JrT066Bite(xz, k, 2.0, 1.0);
+                    string why = StraightBox.FinalCheck(bit, r.Allowed, r.KerbLines, total, keep.Clearance, out _);
+                    Check(why != null && why.StartsWith("no box: the box would have an inward notch the kerb does not force at"),
+                        $"JR-T-066r F8 exit box, {name}: the same box with a 2 x 1 m bite out of a corner is refused ({why})");
                 }
             }
         }
@@ -288,17 +438,31 @@ namespace JunctionRules.Tests
             string R(params string[] p) => File.ReadAllText(Path.Combine(new[] { root, "JunctionRules" }.Concat(p).ToArray()));
             string sb = R("Core", "StraightBox.cs"), cw = R("Core", "CarriagewayOutline.cs"), eb = R("Core", "EntranceBox.cs");
             // the final check in Solve: after the kerb distance check, before the result is filled; refuses with a reason
-            int kd = sb.IndexOf("res.Failure = $\"no box: the painted footprint would come", StringComparison.Ordinal);
-            int nt = sb.IndexOf("var notch = UnforcedReflexCorners(xz, ctx.Kerb, ctx.Keep);", StringComparison.Ordinal);
+            int call = sb.IndexOf("string fail = FinalCheck(xz, ctx.Allowed, ctx.Kerb, ctx.Keep, cl, out double kc);", StringComparison.Ordinal);
             int fill = sb.IndexOf("res.KerbClear = kc;", StringComparison.Ordinal);
-            Check(kd > 0 && nt > kd && fill > nt && sb.Contains("no box: the box would have an inward notch the kerb does not force at"), "JR-T-066 repo: Solve's final check refuses an unforced notch (no box, with the place)");
+            int fc = sb.IndexOf("public static string FinalCheck(", StringComparison.Ordinal);
+            int kd = sb.IndexOf("return $\"no box: the painted footprint would come", fc, StringComparison.Ordinal);
+            int nt = sb.IndexOf("var notch = UnforcedReflexCorners(xz, kerb, keep);", fc, StringComparison.Ordinal);
+            Check(call > 0 && fill > call && fc > 0 && kd > fc && nt > kd && sb.Contains("no box: the box would have an inward notch the kerb does not force at"), "JR-T-066 repo: Solve's final check (StraightBox.FinalCheck: footprint, kerb distance, then notch) refuses an unforced notch (no box, with the place)");
             // junction and entrance / exit boxes both go through Solve
             Check(cw.Contains("StraightBox.Solve(") && eb.Contains("StraightBox.Solve("), "JR-T-066 repo: junction and entrance / exit boxes both end in StraightBox.Solve's final check");
-            Check(cw.Contains("chain.AddRange(SeamHull(ex, rev, out int dropped));") && cw.Contains("if (!IsCorner(arms[order[k].idx], arms[order[(k + 1) % n].idx], ex[ex.Count - 1].XZ))"),
-                "JR-T-066 repo: through-side seams join by SeamHull, corners keep the plain join");
+            Check(cw.Contains("var hull = SeamHull(ex, rev, walk, maxDepth, out int dropped);") && cw.Contains("if (step && !IsCorner(arms[order[k].idx], arms[order[(k + 1) % n].idx], ex[ex.Count - 1].XZ))")
+                && !cw.Contains("chain.AddRange(SeamHull(ex, rev, out int dropped));"),
+                "JR-T-066r repo: only through-side footway steps go straight across (limited SeamHull); corners and no-step seams keep the plain join");
             Check(sb.Contains("1.9.1 (JR-T-066") && cw.Contains("1.9.1 (JR-T-066"), "JR-T-066 repo: changes carry their 1.9.1 (JR-T-066) comment");
-            string fixture = File.ReadAllText(Path.Combine(root, "tests", "JunctionRules.Tests", "data", "jrt066_node117822.json"));
-            Check(!fixture.Contains("/home/") && !fixture.Contains("/tmp/") && !fixture.Contains("C:\\\\"), "JR-T-066 repo: the fixture carries no private paths");
+            string dev = File.ReadAllText(Path.Combine(root, "DEVIATIONS.md"));
+            Check(cw.Contains("owner, 28 Nov 2026") && sb.Contains("owner, 28 Nov 2026") && dev.Contains("owner, 28 Nov 2026") && dev.Contains("straight box over the step"),
+                "JR-T-066r repo: the owner rule \"straight box over the step\" (owner, 28 Nov 2026) is recorded in CarriagewayOutline, StraightBox and DEVIATIONS");
+            // F7: no private paths in any file this change commits (public repo)
+            var files = new[] { Path.Combine(root, "tests", "JunctionRules.Tests", "data", "jrt066_node117822.json"), Path.Combine(root, "tests", "JunctionRules.Tests", "JrT066Tests.cs"),
+                Path.Combine(root, "JunctionRules", "Core", "StraightBox.cs"), Path.Combine(root, "JunctionRules", "Core", "CarriagewayOutline.cs"), Path.Combine(root, "DEVIATIONS.md") };
+            string[] priv = { "/" + "home/", "/" + "tmp/", "C:" + "\\\\Users", "steam" + "apps", "compat" + "data" };
+            foreach (var f in files)
+            {
+                string t = File.ReadAllText(f);
+                var hit = priv.Where(x => t.IndexOf(x, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                Check(hit.Count == 0, $"JR-T-066r repo F7: {Path.GetFileName(f)} carries no private paths ({string.Join(", ", hit)})");
+            }
         }
     }
 }
