@@ -476,9 +476,9 @@ namespace JunctionRules.Tests
             Check(update.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(update, @"GetComponentTypeHandle<[^>]+>\(false\)") && !update.Contains("GetComponentTypeHandle<HumanCurrentLane>()")
                 && update.Contains("}.ScheduleParallel(m_HumanQuery, h);") && !update.Contains(".Schedule(m_HumanQuery"),
                 "no chunk write handle; the only chunk pass over the slice (PRE) runs on the worker threads");
-            Check(sys.Split(": IJobChunk").Length - 1 == 3 && sys.Contains("private struct PreJob : IJobChunk") && !sys.Contains("private struct CollectJob")
+            Check(sys.Split(": IJobChunk").Length - 1 == 4 && sys.Contains("private struct CarPassJob : IJobChunk") && sys.Contains("private struct PreJob : IJobChunk") && !sys.Contains("private struct CollectJob")
                 && sys.Contains("private struct MaxHalfJob : IJobChunk") && sys.Contains("private struct BlockedJob : IJobChunk"),
-                "one chunk job over the walkers (PRE; JR-T-065a: plus the two reach reads over car prefabs / cars); 1.6.9's serial COLLECT chunk pass is gone");
+                "one chunk job over the walkers (PRE; JR-T-065a: plus the two reach reads over car prefabs / cars); 1.6.9's serial COLLECT chunk pass is gone (JR-T-078: plus the car pass)");
             Check(update.Contains("m_LaneW = GetComponentLookup<HumanCurrentLane>(false),") && update.Contains("m_BlockerW = GetComponentLookup<Blocker>(false),")
                 && sys.Contains("if (m_Held) m_BlockerW[e] = blockers[s];") && sys.Contains("if (changed) m_LaneW[e] = lane;") && sys.Contains("if (!changed && !m_Held) continue;"),
                 "APPLY writes only the walkers it changed, through lookups");
@@ -497,7 +497,7 @@ namespace JunctionRules.Tests
             int iComb = update.IndexOf("h = JobHandle.CombineDependencies(h, caches, statics);", StringComparison.Ordinal);
             Check(iCache > 0 && iStatic > iCache && iClear > iStatic && iTree > iClear && iComb > iTree && !update.Contains("}.Schedule(caches") && !update.Contains("}.Schedule(statics"),
                 "cache writes (lane lists, near results, mouth statics) run beside the chain, joined only at its end (the moving-tree reader = the apply)");
-            Check(sys.Contains("private const int kBuildBatch = 16;") && update.Contains("}.Schedule(m_Keys, kBuildBatch, h);"), "BUILD: 16 keys per work item (JR-T-078 step 1; was 1)");
+            Check(sys.Contains("private const int kBuildBatch = 16;") && update.Contains("}.Schedule(m_Keys, kBuildBatch, JobHandle.CombineDependencies(h, carPass));"), "BUILD: 16 keys per work item (JR-T-078 step 1; was 1)");
             Check(sys.Contains("NativeArray<int> baseIndex = m_HumanQuery.CalculateBaseEntityIndexArrayAsync(Allocator.TempJob, Dependency, out JobHandle baseDeps);")
                 && sys.Contains("int slot = b + i;") && sys.Contains("baseIndex.Dispose(h);"), "deterministic walker slots = the query's chunk order (1.6.9's serial walker order)");
             Check(sys.Contains("for (int slot = 0; slot < planned; slot++)") && sys.Contains("ref routeBuilds);"), "KEYS: the route cap in slot order (1.6.9's walker x key order)");

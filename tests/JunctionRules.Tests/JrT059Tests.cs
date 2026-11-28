@@ -155,7 +155,7 @@ namespace JunctionRules.Tests
                 && sys.Contains("private struct KeyJob : IJob") && sys.Contains("private struct BuildJob : IJobParallelForDefer")
                 && sys.Contains("private struct JudgeJob : IJobParallelForDefer") && sys.Contains("private struct ClearJob : IJob") && sys.Contains("private struct PrepareJob : IJob"),
                 "phases: prepare, collect (JR-T-062: parallel pre / lanes / assemble, serial keys), build and judge (parallel, IJobParallelForDefer), apply (serial)");
-            Check(sys.Contains("}.Schedule(m_Keys, kBuildBatch, h);") && sys.Contains("}.Schedule(m_Plans, kBatch, h);") && sys.Contains("m_Keys.AsDeferredJobArray()") && sys.Contains("m_Plans.AsDeferredJobArray()"),
+            Check(sys.Contains("}.Schedule(m_Keys, kBuildBatch, JobHandle.CombineDependencies(h, carPass));") && sys.Contains("}.Schedule(m_Plans, kBatch, h);") && sys.Contains("m_Keys.AsDeferredJobArray()") && sys.Contains("m_Plans.AsDeferredJobArray()"),
                 "build and judge scheduled in parallel over the collected keys / walkers");
             int iChain = sys.IndexOf("JobHandle h = new PrepareJob", StringComparison.Ordinal);
             int iTree = sys.IndexOf("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);", StringComparison.Ordinal);
@@ -174,7 +174,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("System.Threading.Interlocked.Add(ref p[slot], v);") && !sys.Contains("m_Counts[slot] = m_Counts[slot] + v"), "counters added atomically (threads)");
             // static cache + invalidation
             Check(sys.Contains("public void BuildCorridor(Entity access, in MouthStatic s, bool track,") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
-                && sys.Contains("bool hit = m_UseStatic && m_Static.TryGetValue(key, out s)") && sys.Contains("m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);"), "the mouth corridor is built from the cached static part (only cars read per update)");
+                && sys.Contains("bool hit = m_UseStatic && m_Static.TryGetValue(key, out s)") && sys.Contains("bool tracked = m_Track && m_WhyKeys.Contains(key);") && sys.Contains("m_B.BuildCorridor(key, in s, tracked, ref sink, ref cor, ref body);"), "the mouth corridor is built from the cached static part (only cars read per update)");
             int iBc = sys.IndexOf("public void BuildCorridor(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iFc = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iEnd = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);
