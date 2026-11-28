@@ -324,6 +324,10 @@ namespace JunctionRules.Settings
         [SettingsUISection(kSection, kZipperGroup)]
         public bool ZipperOn { get; set; }
 
+        /// <summary>JR-T-069 (1.11.0): draw the stock curved merge arrows on the merging lanes of every active zipper (render only, nothing saved). Default on.</summary>
+        [SettingsUISection(kSection, kZipperGroup)]
+        public bool ZipperShowMergeArrows { get; set; } = true;
+
         private float m_ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
         private float m_ZipperGapSeconds = ZipperLimits.GapDefault;
         private float m_ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
@@ -535,6 +539,7 @@ namespace JunctionRules.Settings
             PaintLayers = PaintSettingsMigration.Default;
             NoParkingInBoxes = true;
             ZipperOn = false;                                             // JR-T-067: off by default
+            ZipperShowMergeArrows = true;                                 // JR-T-069: arrows on by default
             ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
             ZipperGapSeconds = ZipperLimits.GapDefault;
             ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
@@ -681,6 +686,8 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionGroupLocaleID(JunctionRulesSettings.kZipperGroup), "Zipper merge" },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Zipper merge" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Off (default): zipper connections stay saved with the city but do nothing; cars merge as the game does. On: where you placed a zipper with the zipper tool (two or more lanes merging into one), the cars of those lanes take turns into the target lane, one from each lane in order, and cars that would arrive together are eased off early so they meet the merge one by one instead of braking at it. Traffic lights at the merge still decide first; between the linked lanes the zip turn replaces their STOP/YIELD sign priority. Works only while Car driving is set to the Junction Rules copy. Changes take effect at the next simulation step." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "Show merge arrows" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "On (default): while the zipper merge is on, every working zipper gets the game's own curved merge arrows painted on its merging lanes, from just before the merge point back to the 'Plan the zip from' distance, alternating between the lanes so drivers see they take turns. Also on bridges and in tunnels. The arrows are only drawn, never saved: they go away when you remove the zipper, switch this or the zipper off, or remove the mod. Off: no arrows." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperGapSeconds)), "Gap between merging cars (s)" },

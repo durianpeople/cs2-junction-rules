@@ -295,6 +295,8 @@ namespace JunctionRules.Tests
             ("ZipPlannerTests", ZipPlannerTests),
             ("ZipPriorityTests", ZipPriorityTests),
             ("ZipperRepoTests", ZipperRepoTests),
+            ("MergeArrowTests", MergeArrowTests),
+            ("MergeArrowRepoTests", MergeArrowRepoTests),
         };
 
         private static int Main(string[] args)
