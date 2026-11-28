@@ -397,12 +397,12 @@ namespace JunctionRules.Tests
                 "an ease-only test (the 1.7.0 hold not yet biting) never touches the JR-T-057 memory");
             foreach (string f in new[] { "JRExitGiveWay.cs", "JRExitZebraWait.cs", "JRZebraDriveUp.cs" })
                 Check(!File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", f)).Contains("couldStop"), $"{f}: exits / zebras unchanged (no could-stop rule)");
-            Check(wj.Contains("scan.CouldStop = couldStop && scan.LookPast;") && wj.Contains("bool couldStop = false)"), "HasRoomPast: the rule only with the look-past (box tests)");
+            Check(wj.Contains("scan.CouldStop = couldStop && scan.LookPast;") && wj.Contains("bool couldStop = false,"), "HasRoomPast: the rule only with the look-past (box tests)");
             Check(wj.Contains("BoxEase.MemoryKey(ProvedBlocked.BoxKey(lane.Index, boxNode.Index))") && yb.Contains("m_EventFrame, BoxEase.MemoryFrames)"),
                 "hysteresis memory: the proved-blocked table under the ease key, 48 frames (JR-T-063f: PutFor)");
             Check(wj.Contains("AddQueuedSeen(") && wj.Contains("qCredit = VehicleUtils.GetBrakingDistance(lcd, qv, safeTimeStep)"),
                 "a followed vehicle's credit: its own stock braking distance (CarData, GetBrakingDistance)");
-            Check(yb.Contains("if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))") && yb.Contains("WhyNote(WhyRule.JrBoxEased, distance, m_BoxEaseCredit)"),
+            Check(yb.Contains("if (!BoxEase.CanEase(currentSpeed, wait, margin, safeTimeStep))") && yb.Contains("WhyNote(WhyRule.JrBoxEased, distance, BoxEase.PackCredit(m_BoxEaseCredit, m_BoxEaseTravel))"),
                 "BoxEaseApply: can ease else carries on; why = eased with the leader's credit");
             // S2-60
             Check(nav.Contains("// JR-STAGE2 BEGIN S2-60:") && nav.Contains("laneIterator.m_JR.BoxEaseAhead(") && nav.IndexOf("S2-60:", StringComparison.Ordinal) < nav.IndexOf("BEGIN S2-30:", StringComparison.Ordinal)

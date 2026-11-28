@@ -300,8 +300,8 @@ namespace JunctionRules.Tests
                 "job: buildings from the static object search tree near the line only, Building entities only, footprint = prefab bounds placed by the Transform; one line test per vehicle read");
             Check(wj.Contains("if (hasEye) scan.SetEye(eye.x, eye.y);") && wj.Contains("m_SightEye = hasEye && m_SightLookups;")
                 && wj.Contains("if (sight != null) scan.AddSeen(rear, MathUtils.Size(g.m_Bounds.z), credit, who.Index, who.Version, stop, tiers, in vb,")   // JR-T-061s: size tiers
-                && wj.Contains("ref sight->Buildings, ref sight->Moving);") && !wj.Contains("scan.BuildingHides(") && !wj.Contains("scan.VehicleHides(")
-                && wj.Contains("SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit);")
+                && wj.Contains("ref sight->Buildings, ref sight->Moving, fwd);") && !wj.Contains("scan.BuildingHides(") && !wj.Contains("scan.VehicleHides(")
+                && wj.Contains("SightTiers(e, lw, pr.m_Prefab, g, ref prefabCars, sight), in qb, qCredit, qv);")
                 && !wj.Contains("BuildingSightCheck") && !wj.Contains("GuaranteedTravel"),
                 "job: the eye set on the scan, each vehicle past the box gets its footprint and the sight module decides at read time (JR-T-045: one Add with both sources); queued vehicles pass their footprints");
             Check(nav.Contains("carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,")

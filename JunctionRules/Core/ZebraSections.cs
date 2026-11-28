@@ -542,11 +542,20 @@ namespace JunctionRules.Core
         /// <summary>JR-T-063: the binding candidate (the leader the car eases for), its braking credit (m) and its could-stop room (m).</summary>
         public int EaseIndex, EaseVersion;
         public float EaseCredit, EaseRoom;
+        /// <summary>
+        /// JR-T-071 (owner-approved 28 Nov 2026): the follower's time to its box line (s, <see cref="BoxEase.TravelTime"/>; set by
+        /// <see cref="SetEaseTravel"/>; 0 = none = 1.10.0). A candidate read with its speed keeps moving that long: its could-stop
+        /// point is rear + braking credit + speed x this. Reasons (a stop point read) never get it: they are never candidates.
+        /// </summary>
+        public float EaseTravelTime;
+        /// <summary>JR-T-071 (after <see cref="FinishLookPast"/>): the binding candidate's travel credit (m; 0 = none).</summary>
+        public float EaseTravel;
         /// <summary>JR-T-063 (probe / tests): candidates read, and how many a visible reason further ahead cleared.</summary>
         public int EaseCandidates, EaseReasoned;
         /// <summary>JR-T-063: most candidates kept (the least binding one gives way to a more binding newcomer).</summary>
         public const int MaxCandidates = 4;
         private float m_C0Rear, m_C1Rear, m_C2Rear, m_C3Rear, m_C0Pred, m_C1Pred, m_C2Pred, m_C3Pred, m_C0Credit, m_C1Credit, m_C2Credit, m_C3Credit;
+        private float m_C0Travel, m_C1Travel, m_C2Travel, m_C3Travel;   // JR-T-071
         private int m_C0Index, m_C1Index, m_C2Index, m_C3Index, m_C0Version, m_C1Version, m_C2Version, m_C3Version;
         private int m_CandN;
         /// <summary>
@@ -936,6 +945,12 @@ namespace JunctionRules.Core
         /// <summary>JR-T-022: the look-past acts (setting on, a box room test).</summary>
         public readonly bool LookPastOn => LookPast && FreeNow;
 
+        /// <summary>
+        /// JR-T-071: the follower is <paramref name="distance"/> m (front bumper) from its box line at <paramref name="speed"/> m/s:
+        /// could-stop candidates read with their speed get a travel credit for that time (<see cref="BoxEase.TravelTime"/>).
+        /// </summary>
+        public void SetEaseTravel(float distance, float speed) => EaseTravelTime = BoxEase.TravelTime(distance, speed);
+
         /// <summary>The next vehicle ahead on the path (in path order).</summary>
         public void Add(float rear, float length, float credit) => Add(rear, length, credit, 0, 0);
 
@@ -948,7 +963,7 @@ namespace JunctionRules.Core
         {
             // JR-T-022: with the look-past on, a vehicle given without its speed (a light's stop line, an unnamed obstacle) is
             // a standing one: judged free now, as before. JR-T-045 (rulings item 4): never asked to the sight module.
-            if (LookPastOn) { FlagBuildings nb = default; NoMovingSight nm = default; AddLook(rear, length, credit, index, version, 0f, VehicleTier.Tiers(false), true, default, ref nb, ref nm); return; }
+            if (LookPastOn) { FlagBuildings nb = default; NoMovingSight nm = default; AddLook(rear, length, credit, index, version, 0f, VehicleTier.Tiers(false), true, default, ref nb, ref nm, float.NaN); return; }
             if (Blocked) return;
             float c = credit > 0f ? credit : 0f;
             float room = rear + (FreeNow ? 0f : c) - m_Occupied;
@@ -995,11 +1010,18 @@ namespace JunctionRules.Core
         /// hides, and its whole vehicle's, which decides what hides it).
         /// </summary>
         public void AddSeen(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box)
+            => AddSeen(rear, length, credit, index, version, stop, tiers, box, float.NaN);
+
+        /// <summary>
+        /// JR-T-071: as above with the vehicle's forward speed (m/s; NaN = not known: no travel credit). Used only if it becomes a
+        /// could-stop candidate (<see cref="EaseTravelTime"/>).
+        /// </summary>
+        public void AddSeen(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box, float speed)
         {
             // JR-T-045: offline scans: no vehicles beyond the footprints given; box.BuildingHidden = the caller's building verdict
             FlagBuildings b = default; b.AllHidden = box.BuildingHidden;
             NoMovingSight m = default;
-            AddSeen(rear, length, credit, index, version, stop, tiers, box, ref b, ref m);
+            AddSeen(rear, length, credit, index, version, stop, tiers, box, ref b, ref m, speed);
         }
 
         /// <summary>
@@ -1018,9 +1040,14 @@ namespace JunctionRules.Core
         /// <summary>JR-T-061s: as above with the size tiers (<see cref="VehicleTier.Pack"/>).</summary>
         public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box, ref TB buildings, ref TM moving)
             where TB : struct, ISightTest where TM : struct, IMovingSight
+            => AddSeen(rear, length, credit, index, version, stop, tiers, box, ref buildings, ref moving, float.NaN);
+
+        /// <summary>JR-T-071: as above with the vehicle's forward speed (m/s; NaN = not known: no travel credit as a could-stop candidate).</summary>
+        public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, int tiers, in VehicleBox box, ref TB buildings, ref TM moving,
+            float speed) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             if (!LookPastOn) { Add(rear, length, credit, index, version); return; }
-            AddLook(rear, length, credit, index, version, stop, tiers, false, box, ref buildings, ref moving);
+            AddLook(rear, length, credit, index, version, stop, tiers, false, box, ref buildings, ref moving, speed);
         }
 
         /// <summary>
@@ -1029,7 +1056,7 @@ namespace JunctionRules.Core
         /// (<see cref="StopPoint"/>).
         /// </summary>
         private void AddLook<TB, TM>(float rear, float length, float credit, int index, int version, float stop, int tiers, bool fixedObstacle, in VehicleBox box,
-            ref TB buildings, ref TM moving) where TB : struct, ISightTest where TM : struct, IMovingSight
+            ref TB buildings, ref TM moving, float speed) where TB : struct, ISightTest where TM : struct, IMovingSight
         {
             if (Blocked) return;
             float len = length > 0f ? length : 0f;
@@ -1103,7 +1130,7 @@ namespace JunctionRules.Core
             if (CouldStop)
             {
                 if (!carriesOn) NoteReason(rear);
-                else AddCandidate(rear, c, index, version);
+                else AddCandidate(rear, c, speed, index, version);   // JR-T-071: + its travel while the car drives up
             }
             // JR-T-029 (owner rule 3 + 4): a vehicle that stops the queue (standing / stopping, a red stop line): the vehicles
             // before it pack nose to tail behind its stop point, never in a no-stop zone (zebra, other box, junction)
@@ -1201,13 +1228,17 @@ namespace JunctionRules.Core
         /// carries on with no visible reason further ahead could stop at its rear + credit (<see cref="EaseShort"/>).
         /// </summary>
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box, float credit)
+            => AddQueuedSeen(length, rear, stop, index, version, tiers, box, credit, float.NaN);
+
+        /// <summary>JR-T-071: as above with its forward speed (m/s; NaN = not known: no travel credit as a could-stop candidate).</summary>
+        public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box, float credit, float speed)
         {
             if (ReasonOnly) return;   // JR-T-063f: never past 1.7.0's reach (queued vehicles are fed first); frozen if so
             if (LookPastOn && !Blocked && CouldStop)
             {
                 float qr = float.IsNaN(rear) ? 0f : rear;
                 if (stop < StopPoint.CarriesOn) NoteReason(qr);
-                else if (!float.IsNaN(credit)) AddCandidate(qr, credit, index, version);
+                else if (!float.IsNaN(credit)) AddCandidate(qr, credit, speed, index, version);
             }
             if (LookPastOn && !Blocked)
             {
@@ -1279,9 +1310,9 @@ namespace JunctionRules.Core
             float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
             for (int k = 0; k < m_CandN; k++)
             {
-                GetCandidate(k, out float r, out float p, out float cr, out int ci, out int cv);
+                GetCandidate(k, out float r, out float p, out float cr, out int ci, out int cv, out float tr);
                 if (m_HasReason && r < m_ReasonFar) { EaseReasoned++; continue; }
-                if (p < EaseRoom) { EaseRoom = p; EaseIndex = ci; EaseVersion = cv; EaseCredit = cr; }
+                if (p < EaseRoom) { EaseRoom = p; EaseIndex = ci; EaseVersion = cv; EaseCredit = cr; EaseTravel = tr; }
             }
             EaseShort = EaseRoom < need;
         }
@@ -1296,11 +1327,14 @@ namespace JunctionRules.Core
         /// <summary>
         /// JR-T-063: a vehicle that carries on, read at <paramref name="rear"/> with braking credit <paramref name="credit"/>: if no
         /// reason is read beyond it, it could stop at rear + credit; the vehicles read before it pack behind that point.
+        /// JR-T-071: moving at <paramref name="speed"/>, it also travels speed x <see cref="EaseTravelTime"/> while the car drives up
+        /// to its line (<see cref="BoxEase.TravelCredit"/>; NaN speed or no travel time = 1.10.0).
         /// </summary>
-        private void AddCandidate(float rear, float credit, int index, int version)
+        private void AddCandidate(float rear, float credit, float speed, int index, int version)
         {
             EaseCandidates++;
-            float at = rear + (credit > 0f ? credit : 0f);
+            float travel = BoxEase.TravelCredit(speed, EaseTravelTime);
+            float at = rear + (credit > 0f ? credit : 0f) + travel;
             float pred = at - m_Occupied;
             if (m_ZoneS.Count > 0)
             {
@@ -1315,7 +1349,7 @@ namespace JunctionRules.Core
                 float worst = pred;
                 for (int k = 0; k < MaxCandidates; k++)
                 {
-                    GetCandidate(k, out _, out float p, out _, out _, out _);
+                    GetCandidate(k, out _, out float p, out _, out _, out _, out _);
                     if (p > worst) { worst = p; slot = k; }
                 }
                 if (slot < 0) return;
@@ -1323,21 +1357,21 @@ namespace JunctionRules.Core
             else m_CandN++;
             switch (slot)
             {
-                case 0: m_C0Rear = rear; m_C0Pred = pred; m_C0Credit = credit; m_C0Index = index; m_C0Version = version; break;
-                case 1: m_C1Rear = rear; m_C1Pred = pred; m_C1Credit = credit; m_C1Index = index; m_C1Version = version; break;
-                case 2: m_C2Rear = rear; m_C2Pred = pred; m_C2Credit = credit; m_C2Index = index; m_C2Version = version; break;
-                default: m_C3Rear = rear; m_C3Pred = pred; m_C3Credit = credit; m_C3Index = index; m_C3Version = version; break;
+                case 0: m_C0Rear = rear; m_C0Pred = pred; m_C0Credit = credit; m_C0Index = index; m_C0Version = version; m_C0Travel = travel; break;
+                case 1: m_C1Rear = rear; m_C1Pred = pred; m_C1Credit = credit; m_C1Index = index; m_C1Version = version; m_C1Travel = travel; break;
+                case 2: m_C2Rear = rear; m_C2Pred = pred; m_C2Credit = credit; m_C2Index = index; m_C2Version = version; m_C2Travel = travel; break;
+                default: m_C3Rear = rear; m_C3Pred = pred; m_C3Credit = credit; m_C3Index = index; m_C3Version = version; m_C3Travel = travel; break;
             }
         }
 
-        private readonly void GetCandidate(int k, out float rear, out float pred, out float credit, out int index, out int version)
+        private readonly void GetCandidate(int k, out float rear, out float pred, out float credit, out int index, out int version, out float travel)
         {
             switch (k)
             {
-                case 0: rear = m_C0Rear; pred = m_C0Pred; credit = m_C0Credit; index = m_C0Index; version = m_C0Version; return;
-                case 1: rear = m_C1Rear; pred = m_C1Pred; credit = m_C1Credit; index = m_C1Index; version = m_C1Version; return;
-                case 2: rear = m_C2Rear; pred = m_C2Pred; credit = m_C2Credit; index = m_C2Index; version = m_C2Version; return;
-                default: rear = m_C3Rear; pred = m_C3Pred; credit = m_C3Credit; index = m_C3Index; version = m_C3Version; return;
+                case 0: rear = m_C0Rear; pred = m_C0Pred; credit = m_C0Credit; index = m_C0Index; version = m_C0Version; travel = m_C0Travel; return;
+                case 1: rear = m_C1Rear; pred = m_C1Pred; credit = m_C1Credit; index = m_C1Index; version = m_C1Version; travel = m_C1Travel; return;
+                case 2: rear = m_C2Rear; pred = m_C2Pred; credit = m_C2Credit; index = m_C2Index; version = m_C2Version; travel = m_C2Travel; return;
+                default: rear = m_C3Rear; pred = m_C3Pred; credit = m_C3Credit; index = m_C3Index; version = m_C3Version; travel = m_C3Travel; return;
             }
         }
 
@@ -1376,7 +1410,7 @@ namespace JunctionRules.Core
             float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
             for (int k = 0; k < m_CandN; k++)
             {
-                GetCandidate(k, out float r, out float p, out _, out _, out _);
+                GetCandidate(k, out float r, out float p, out _, out _, out _, out _);
                 if (p < need && !(m_HasReason && r < m_ReasonFar)) return true;
             }
             return false;

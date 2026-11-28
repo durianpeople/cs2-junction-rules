@@ -258,6 +258,8 @@ namespace JunctionRules.Tests
             ("JrT063fMemoryTests", JrT063fMemoryTests),
             ("JrT063fIdentityTests", JrT063fIdentityTests),
             ("JrT063fRepoTests", JrT063fRepoTests),
+            ("JrT071CoreTests", JrT071CoreTests),
+            ("JrT071RepoTests", JrT071RepoTests),
             ("JrT065CoreTests", JrT065CoreTests),
             ("JrT065SceneTests", JrT065SceneTests),
             ("JrT065BenchTests", JrT065BenchTests),
