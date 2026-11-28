@@ -151,7 +151,7 @@ namespace JunctionRules.Tests
             string plan = File.ReadAllText(Path.Combine(root, "JunctionRules", "Core", "CorridorPlan.cs"));
             // phases and threads
             // JR-T-062: COLLECT split into PRE / LANES / ASSEMBLE (parallel) and KEYS (serial over planned walkers only)
-            Check(sys.Contains("private struct PreJob : IJobChunk") && sys.Contains("private struct LaneJob : IJobParallelForDefer") && sys.Contains("private struct AssembleJob : IJobParallelForDefer")
+            Check(sys.Contains("private struct PreJob : IJobChunk") && sys.Contains("private struct LaneWork") && sys.Contains("private struct AssembleJob : IJobParallelForDefer")
                 && sys.Contains("private struct KeyJob : IJob") && sys.Contains("private struct BuildJob : IJobParallelForDefer")
                 && sys.Contains("private struct JudgeJob : IJobParallelForDefer") && sys.Contains("private struct ClearJob : IJob") && sys.Contains("private struct PrepareJob : IJob"),
                 "phases: prepare, collect (JR-T-062: parallel pre / lanes / assemble, serial keys), build and judge (parallel, IJobParallelForDefer), apply (serial)");
@@ -163,7 +163,7 @@ namespace JunctionRules.Tests
             int iSweep = sys.IndexOf("if (sweep) h = new SweepJob", StringComparison.Ordinal);
             Check(iChain > 0 && iClear > iChain && iTree > iClear && iSweep > iTree && sys.Contains("JobHandle.CombineDependencies(Dependency, treeDeps, baseDeps)"),
                 "one chain: the moving tree reader handle = the end of every phase that reads it; the sweep after it");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("for (int slot = 0; slot < m_HasPlan.Length; slot++)")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("for (int slot = 0; slot < planned; slot++)")
                 && sys.Contains("for (int k = 0; k < accs.Length; k++)"),
                 "the route build cap is applied in KEYS on each key's first encounter, walker x key order (1.6.8's serial semantics)");
             Check(!sys.Contains("GetCorridor(") && !sys.Contains("m_Corridors") && !sys.Contains("cor.Frame == m_Frame"),

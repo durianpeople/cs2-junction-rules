@@ -550,7 +550,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (atWay) { limit = wayLimit; entryD = wayD; }") && sys.Contains("Add(AccessClearCounts.CorridorStopSpanFree, 1);"),
                 "R1: held before the stop span when it comes first; walkers let on in it counted");
             // JR-T-062: once per lane in LANES (Near); the skip is counted per walker in ASSEMBLE
-            int iNear = sys.IndexOf("private void Near(Entity walkLane, Curve c, int pedFlags)");
+            int iNear = sys.IndexOf("private void Near(ref Body m_B, Entity walkLane, Curve c, int pedFlags)");
             string near = iNear > 0 ? sys.Substring(iNear, Math.Min(5000, sys.Length - iNear)) : "";
             Check(near.IndexOf("na.Gate = (byte)(AccessNear(") > 0 && near.IndexOf("if (na.Gate != 1 &&") > near.IndexOf("na.Gate = (byte)(AccessNear(")
                 && near.IndexOf("if (na.Gate != 1 &&") < near.IndexOf("m_MovingTree.Iterate(ref it);") && sys.Contains("if (nr.Na.Gate == 1) Add(AccessClearCounts.CorridorNearSkipped, 1);") && sys.Contains("bool AccessNear(Entity walkLane, int pedFlags, bool pedStreet, Bounds2 box)")

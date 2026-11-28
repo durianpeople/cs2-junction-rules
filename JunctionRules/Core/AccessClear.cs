@@ -942,11 +942,11 @@ namespace JunctionRules.Core
         /// <summary>JR-T-078 step 0: walkers of the slice summed over the people updates (walkers per update = this / (on + off)).</summary>
         public const int UpdateWalkers = 69;
         /// <summary>JR-T-078 step 0: sampled updates (both instances; 16 consecutive updates in every 256 frames) and the wall time in
-        /// microseconds between the chain's phase boundaries on them: PRE (prepare + pre), LANE (lanes + assemble), KEY, BUILD,
+        /// microseconds between the chain's phase boundaries on them: PRE (prepare + pre with the lanes fused in, step 1), ASM (assemble), KEY, BUILD,
         /// JUDGE (statics + judge), APPLY (clear), PAVE (pave + pave cache), TOTAL (start to the whole chain's end). Per update = time / samples.</summary>
         public const int TimeSamples = 70;
         public const int TimePre = 71;
-        public const int TimeLane = 72;
+        public const int TimeAssemble = 72;
         public const int TimeKey = 73;
         public const int TimeBuild = 74;
         public const int TimeJudge = 75;
@@ -966,7 +966,7 @@ namespace JunctionRules.Core
             return ruleOn ? " (keep accesses clear: on)" : " (keep accesses clear: off, counting only)";
         }
 
-        /// <summary>JR-T-078 step 0: ", per update: walkers W, us pre/lane/key/build/judge/apply/pave/total ... (N sampled)" and, given the
+        /// <summary>JR-T-078 step 0: ", per update: walkers W, us pre/asm/key/build/judge/apply/pave/total ... (N sampled)" and, given the
         /// interval's sim frames, ", per frame: planned P, built B, closed C"; empty when no update was counted.</summary>
         public static string Perf(long[] d, long frames)
         {
@@ -977,7 +977,7 @@ namespace JunctionRules.Core
             long n = d[TimeSamples];
             if (n > 0)
             {
-                r += ", us pre/lane/key/build/judge/apply/pave/total ";
+                r += ", us pre/asm/key/build/judge/apply/pave/total ";
                 for (int i = TimePre; i <= TimeTotal; i++) r += (i > TimePre ? "/" : "") + (d[i] / n).ToString(ci);
                 r += " (" + n.ToString(ci) + " sampled)";
             }

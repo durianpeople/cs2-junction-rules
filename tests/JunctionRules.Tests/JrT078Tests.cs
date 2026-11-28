@@ -31,7 +31,7 @@ namespace JunctionRules.Tests
             for (int i = AccessClearCounts.TimePre; i <= AccessClearCounts.TimeTotal; i++) p[i] = 20 * (i - AccessClearCounts.TimePre + 1);
             p[AccessClearCounts.PlannedKeys] = 1500; p[AccessClearCounts.CorridorsBuilt] = 600; p[AccessClearCounts.KeysClosed] = 3;
             string perf = AccessClearCounts.Perf(p, 300);
-            Check(perf == ", per update: walkers 250, us pre/lane/key/build/judge/apply/pave/total 10/20/30/40/50/60/70/80 (2 sampled), per frame: planned 5, built 2, closed 0.01",
+            Check(perf == ", per update: walkers 250, us pre/asm/key/build/judge/apply/pave/total 10/20/30/40/50/60/70/80 (2 sampled), per frame: planned 5, built 2, closed 0.01",
                 "perf segment: " + perf);
             Check(AccessClearCounts.Format(p, true, 300).Contains(perf + " (keep accesses clear: on)") && !AccessClearCounts.Format(p, true).Contains("per frame"),
                 "the segment sits before the label on the one line; no frames = no per-frame part");
@@ -50,6 +50,18 @@ namespace JunctionRules.Tests
             Check(sys.Contains("bool timing = ((frame >> 4) & 15u) == 0u;") && sys.Contains("private struct StampJob : IJob") && sys.Contains("private struct TallyJob : IJob")
                 && sys.Contains("AccessClearCounts.Format(d, s_RuleOn, frames)"),
                 "step 0: phase stamps on sampled updates, tallied after the chain; the interval's frames on the log line");
+            Check(sys.Contains("private const int kBuildBatch = 16;") && sys.Contains("}.Schedule(m_Keys, kBuildBatch, h);"),
+                "step 1: the build runs 16 keys a work item (was 1)");
+            Check(sys.Contains("private struct LaneWork") && !sys.Contains("private struct LaneJob")
+                && sys.Contains("if (w.Valid != 0) m_LaneWork.Run(ref m_B, in w);") && sys.Contains("public LaneWork m_LaneWork;"),
+                "step 1: LANES fused into PRE (run per judged walker right after its read; claimed per lane as before)");
+            Check(sys.Contains("bool chain = on && walkers > 0;") && sys.Contains("if (chain || whyWalker != Entity.Null)")
+                && sys.Contains("m_NoPlans = !chain") && sys.Contains("int planned = m_NoPlans ? 0 : m_HasPlan.Length;"),
+                "step 1: the corridor chain is skipped with the rule off or an empty slice; KEYS still clears the why readout (no plans read)");
+            Check(sys.Contains("if (!map.IsEmpty) map.Clear();") && sys.Contains("if (!m_Blocked.IsEmpty) m_Blocked.Clear();"),
+                "step 1: PrepareJob clears only maps that were used");
+            int prep = sys.IndexOf("JobHandle prepared = h;"), pre = sys.IndexOf("h = new PreJob");
+            Check(prep > 0 && pre > prep, "step 1: the prefilter inputs (MaxHalf, Blocked) start beside PRE, after PREPARE");
         }
     }
 }

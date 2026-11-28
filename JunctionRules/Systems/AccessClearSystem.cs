@@ -58,9 +58,11 @@ namespace JunctionRules.Systems
         private const uint kSweepEvery = 4096u;
         /// <summary>Frames between the log lines (when anything was counted): 10 simulation minutes at 60 frames/s.</summary>
         private const uint kLogEvery = 36000u;
-        /// <summary>JR-T-062: keys per work item of the parallel build (1: ~300 keys an update, each a moving-tree search; JR-T-059's
-        /// batch of 4 ran mostly on one worker live) and walker slots per work item of the parallel per-walker phases.</summary>
-        private const int kBuildBatch = 1;
+        /// <summary>JR-T-062: keys per work item of the parallel build and walker slots per work item of the parallel per-walker phases.
+        /// JR-T-078 step 1: 16 (was 1): ~300+ keys an update (1.11.1: 40.3M planned keys / 600 s), 87% of them dropped by the prefilter
+        /// or a cache hit and cheap, so one key a work item paid the job system's per-item cost on every key; 16 still gives ~20 work
+        /// items to share (JR-T-059's batch of 4 ran mostly on one worker live: tune here if the build phase shows that again).</summary>
+        private const int kBuildBatch = 16;
         private const int kBatch = 8;
         /// <summary>JR-T-078 step 0: phase stamps per sampled update (start, pre, assemble, key, build, judge, apply, pave).</summary>
         private const int kStamps = 8;
@@ -517,7 +519,22 @@ namespace JunctionRules.Systems
                 m_Static = m_Static, m_LaneAccs = m_LaneAccs, m_PaveAccs = m_PaveAccs,
                 m_Counts = s_Counts, m_Drop = drop, m_CountDrop = useStatic, m_Count = walkers,
             }.Schedule(start);   // JR-T-065b: the last chain read the lists swapped above
+            // JR-T-078 step 1: the corridor chain (prefilter inputs, ASSEMBLE, CACHES, KEYS, BUILD, STATICS, JUDGE) runs only when the
+            // rule is on and the slice has walkers. Off, PRE marks no walker judged (Valid needs the rule), so ASSEMBLE would only
+            // zero HasPlan, the lane maps stay empty, KEYS would find no key and APPLY reads HasPlan / Judged only with the rule on:
+            // skipping them changes nothing. KEYS still runs (no plans) for the why readout's per-update clear.
+            bool chain = on && walkers > 0;
+            // the prefilter's inputs read only cars and car prefabs: beside PRE (ASSEMBLE waits)
+            JobHandle prepared = h;
+            JobHandle reach = default;
+            if (chain)
+            {
+                reach = new MaxHalfJob { m_GeometryType = GetComponentTypeHandle<ObjectGeometryData>(true), m_MaxHalf = m_MaxHalf }.Schedule(m_CarPrefabQuery, prepared);
+                reach = new BlockedJob { m_BlockerType = GetComponentTypeHandle<Blocker>(true), m_Blocked = m_Blocked.AsParallelWriter() }.ScheduleParallel(m_CarBlockerQuery, reach);
+            }
             // 1. PRE (worker threads, read-only walker handles): every walker of the slice read once into its slot
+            // 2. LANES, fused into PRE (JR-T-078 step 1): each walking lane met once: its access lanes (lane cache) and, for a current
+            //    lane, its proximity result (m_Near: pre-gate, 16-frame search); the caches are only read here (written in CACHES)
             h = new PreJob
             {
                 m_EntityType = GetEntityTypeHandle(),
@@ -533,13 +550,16 @@ namespace JunctionRules.Systems
                 m_Pre = m_Pre.AsDeferredJobArray(), m_Navs = m_Navs.AsDeferredJobArray(), m_Blockers = m_Blockers.AsDeferredJobArray(),
                 m_RuleOn = on,
                 m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_Frame = frame,
+                m_LaneWork = new LaneWork
+                {
+                    m_Near = m_Near, m_LaneAccs = m_LaneAccs,
+                    m_LaneClaim = m_LaneClaim.AsParallelWriter(), m_LaneRes = m_LaneRes.AsParallelWriter(),
+                    m_NearClaim = m_NearClaim.AsParallelWriter(), m_NearRes = m_NearRes.AsParallelWriter(),
+                    m_Frame = frame, m_UseStatic = useStatic,
+                },
             }.ScheduleParallel(m_HumanQuery, h);
             baseIndex.Dispose(h);
             if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(1, h));
-            // JR-T-065a (step 1): the prefilter's inputs, beside PRE / LANES (they read only cars and car prefabs; ASSEMBLE waits)
-            JobHandle prepared = h;
-            JobHandle reach = new MaxHalfJob { m_GeometryType = GetComponentTypeHandle<ObjectGeometryData>(true), m_MaxHalf = m_MaxHalf }.Schedule(m_CarPrefabQuery, prepared);
-            reach = new BlockedJob { m_BlockerType = GetComponentTypeHandle<Blocker>(true), m_Blocked = m_Blocked.AsParallelWriter() }.ScheduleParallel(m_CarBlockerQuery, reach);
             // JR-T-065a (step 6): B2's pavement spans for APPLY, read on the worker threads beside the corridor phases (off the
             // serial path); the new cache entries written after (nothing later this update reads the cache)
             JobHandle pave = new PaveJob
@@ -548,60 +568,62 @@ namespace JunctionRules.Systems
                 m_PaveClaim = m_PaveClaim.AsParallelWriter(), m_PaveNew = m_PaveNew.AsParallelWriter(), m_UseStatic = useStatic,
             }.Schedule(m_Pre, kBatch, h);
             JobHandle paveCache = new PaveCacheJob { m_PaveNew = m_PaveNew, m_PaveAccs = m_PaveAccs }.Schedule(pave);
-            // 2. LANES (worker threads): each walking lane met once: its access lanes (lane cache) and, for a current lane, its
-            //    proximity result (m_Near: pre-gate, 16-frame search); the caches are only read here (written in CACHES)
-            h = new LaneJob
+            JobHandle caches = default, statics = default;
+            if (chain)
             {
-                m_B = body,
-                m_Pre = m_Pre.AsDeferredJobArray(),
-                m_Near = m_Near, m_LaneAccs = m_LaneAccs,
-                m_LaneClaim = m_LaneClaim.AsParallelWriter(), m_LaneRes = m_LaneRes.AsParallelWriter(),
-                m_NearClaim = m_NearClaim.AsParallelWriter(), m_NearRes = m_NearRes.AsParallelWriter(),
-                m_Frame = frame, m_UseStatic = useStatic,
-            }.Schedule(m_Pre, kBatch, h);
-            // 3. ASSEMBLE (worker threads): each walker's corridor keys from its lanes' results, in 1.6.8's order
-            h = new AssembleJob
-            {
-                m_B = body,
-                m_Pre = m_Pre.AsDeferredJobArray(), m_LaneRes = m_LaneRes, m_NearRes = m_NearRes,
-                m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(),
-                m_UseStatic = useStatic,
-                m_Blocked = m_Blocked, m_MaxHalf = m_MaxHalf, m_WhyWalker = whyWalker,
-            }.Schedule(m_Pre, kBatch, JobHandle.CombineDependencies(h, reach));
+                // 3. ASSEMBLE (worker threads): each walker's corridor keys from its lanes' results, in 1.6.8's order
+                h = new AssembleJob
+                {
+                    m_B = body,
+                    m_Pre = m_Pre.AsDeferredJobArray(), m_LaneRes = m_LaneRes, m_NearRes = m_NearRes,
+                    m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(),
+                    m_UseStatic = useStatic,
+                    m_Blocked = m_Blocked, m_MaxHalf = m_MaxHalf, m_WhyWalker = whyWalker,
+                }.Schedule(m_Pre, kBatch, JobHandle.CombineDependencies(h, reach));
+            }
             if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(2, h));
             // the lane results into the caches (serial, once per lane met; off the critical path: nothing later this update reads them)
-            JobHandle caches = new CacheJob { m_LaneRes = m_LaneRes, m_NearRes = m_NearRes, m_LaneAccs = m_LaneAccs, m_Near = m_Near }.Schedule(h);
+            if (chain) caches = new CacheJob { m_LaneRes = m_LaneRes, m_NearRes = m_NearRes, m_LaneAccs = m_LaneAccs, m_Near = m_Near }.Schedule(h);
             // 4. KEYS (serial, walker slot order = 1.6.8's): every key once, classified on its first encounter (the route cap)
-            h = new KeyJob
+            if (chain || whyWalker != Entity.Null)
             {
-                m_B = body,
-                m_Plans = m_Plans, m_HasPlan = m_HasPlan,
-                m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
-                m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars, m_Frame = frame,
-            }.Schedule(h);
+                h = new KeyJob
+                {
+                    m_B = body,
+                    m_Plans = m_Plans, m_HasPlan = m_HasPlan, m_NoPlans = !chain,
+                    m_Keys = m_Keys, m_Kinds = m_Kinds, m_KeyIndex = m_KeyIndex, m_Built = m_Built, m_Bodies = m_Bodies, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag,
+                    m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars, m_Frame = frame,
+                }.Schedule(h);
+            }
             if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(3, h));
-            // 5. BUILD every key once, on the worker threads (a corridor reads the net and the cars, never a walker this system writes)
-            h = new BuildJob
+            if (chain)
             {
-                m_B = body,
-                m_Keys = m_Keys.AsDeferredJobArray(), m_Kinds = m_Kinds.AsDeferredJobArray(), m_Static = m_Static,
-                m_Fresh = m_Fresh.AsDeferredJobArray(), m_FreshFlag = m_FreshFlag.AsDeferredJobArray(),
-                m_Built = m_Built.AsDeferredJobArray(), m_Bodies = m_Bodies.AsDeferredJobArray(), m_Frame = frame, m_UseStatic = useStatic,
-                m_Reuse = reuse, m_PrevKeyIndex = m_PrevKeyIndex, m_PrevBuilt = m_PrevBuilt.AsDeferredJobArray(), m_PrevBodies = m_PrevBodies.AsDeferredJobArray(),
-                m_Track = whyWalker != Entity.Null, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars.AsParallelWriter(),
-            }.Schedule(m_Keys, kBuildBatch, h);
+                // 5. BUILD every key once, on the worker threads (a corridor reads the net and the cars, never a walker this system writes)
+                h = new BuildJob
+                {
+                    m_B = body,
+                    m_Keys = m_Keys.AsDeferredJobArray(), m_Kinds = m_Kinds.AsDeferredJobArray(), m_Static = m_Static,
+                    m_Fresh = m_Fresh.AsDeferredJobArray(), m_FreshFlag = m_FreshFlag.AsDeferredJobArray(),
+                    m_Built = m_Built.AsDeferredJobArray(), m_Bodies = m_Bodies.AsDeferredJobArray(), m_Frame = frame, m_UseStatic = useStatic,
+                    m_Reuse = reuse, m_PrevKeyIndex = m_PrevKeyIndex, m_PrevBuilt = m_PrevBuilt.AsDeferredJobArray(), m_PrevBodies = m_PrevBodies.AsDeferredJobArray(),
+                    m_Track = whyWalker != Entity.Null, m_WhyKeys = m_WhyKeys, m_WhyCars = m_WhyCars.AsParallelWriter(),
+                }.Schedule(m_Keys, kBuildBatch, h);
+            }
             if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(4, h));
-            // the mouth statics read this update into the cache (serial, per miss; off the critical path)
-            JobHandle statics = new StaticJob { m_Keys = m_Keys, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag, m_Static = m_Static }.Schedule(h);
-            // 6. JUDGE every planned walker, on the worker threads (a judgement reads the walker's own lane / path / position and the corridors)
-            h = new JudgeJob
+            if (chain)
             {
-                m_B = body,
-                m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(), m_KeyIndex = m_KeyIndex, m_Built = m_Built.AsDeferredJobArray(),
-                m_Bodies = m_Bodies.AsDeferredJobArray(),
-                m_Judged = m_Judged.AsDeferredJobArray(),
-                m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec,
-            }.Schedule(m_Plans, kBatch, h);
+                // the mouth statics read this update into the cache (serial, per miss; off the critical path)
+                statics = new StaticJob { m_Keys = m_Keys, m_Fresh = m_Fresh, m_FreshFlag = m_FreshFlag, m_Static = m_Static }.Schedule(h);
+                // 6. JUDGE every planned walker, on the worker threads (a judgement reads the walker's own lane / path / position and the corridors)
+                h = new JudgeJob
+                {
+                    m_B = body,
+                    m_Plans = m_Plans.AsDeferredJobArray(), m_HasPlan = m_HasPlan.AsDeferredJobArray(), m_KeyIndex = m_KeyIndex, m_Built = m_Built.AsDeferredJobArray(),
+                    m_Bodies = m_Bodies.AsDeferredJobArray(),
+                    m_Judged = m_Judged.AsDeferredJobArray(),
+                    m_WhyWalker = whyWalker, m_WhyRec = m_WhyRec,
+                }.Schedule(m_Plans, kBatch, h);
+            }
             if (timing) stamps = JobHandle.CombineDependencies(stamps, Stamp(5, JobHandle.CombineDependencies(h, statics)));
             // 7. APPLY (serial, walker slot order, only the walkers with work): B2 and the corridor holds, as 1.6.8; a changed walker is
             //    written through lookups (no chunk write handles over the slice)
@@ -679,7 +701,7 @@ namespace JunctionRules.Systems
                 long end = Stopwatch.GetTimestamp();
                 Body.AddTo(m_Counts, AccessClearCounts.TimeSamples, 1);
                 Add(AccessClearCounts.TimePre, m_Stamps[1] - m_Stamps[0]);
-                Add(AccessClearCounts.TimeLane, m_Stamps[2] - m_Stamps[1]);
+                Add(AccessClearCounts.TimeAssemble, m_Stamps[2] - m_Stamps[1]);
                 Add(AccessClearCounts.TimeKey, m_Stamps[3] - m_Stamps[2]);
                 Add(AccessClearCounts.TimeBuild, m_Stamps[4] - m_Stamps[3]);
                 Add(AccessClearCounts.TimeJudge, m_Stamps[5] - m_Stamps[4]);
@@ -2940,7 +2962,7 @@ namespace JunctionRules.Systems
                 m_Bodies.Clear();
                 m_Fresh.Clear();
                 m_FreshFlag.Clear();
-                m_Blocked.Clear();
+                if (!m_Blocked.IsEmpty) m_Blocked.Clear();   // JR-T-078 step 1: no memset over an unused map
                 if (m_Blocked.Capacity < m_CarCount + 16) m_Blocked.Capacity = m_CarCount + 16;
                 m_MaxHalf.Value = 0f;
                 int n = m_Count;
@@ -2969,7 +2991,8 @@ namespace JunctionRules.Systems
 
             private static void Reset<T>(ref NativeParallelHashMap<Entity, T> map, int capacity) where T : unmanaged
             {
-                map.Clear();
+                // JR-T-078 step 1: Clear is a memset over the whole capacity; an empty map (off, an empty slice, no lanes met) skips it
+                if (!map.IsEmpty) map.Clear();
                 if (map.Capacity < capacity) map.Capacity = capacity;
             }
         }
@@ -2999,6 +3022,8 @@ namespace JunctionRules.Systems
             public Entity m_WhyWalker;
             [NativeDisableParallelForRestriction] public NativeArray<WhyRec> m_WhyRec;
             public uint m_Frame;
+            /// <summary>JR-T-078 step 1: phase 2 (LANES) fused in: run for each judged walker right after its read.</summary>
+            public LaneWork m_LaneWork;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
             {
@@ -3018,6 +3043,7 @@ namespace JunctionRules.Systems
                     m_Blockers[slot] = blockers[i];
                     var w = new WalkerPre { Person = entities[i], Lane = lanes[i], Transform = transforms[i], Prefab = prefabs[i], Chunk = unfilteredChunkIndex, Animal = animal };
                     Read(ref w);
+                    if (w.Valid != 0) m_LaneWork.Run(ref m_B, in w);   // JR-T-078 step 1: LANES fused (Valid needs the rule on)
                     m_Pre[slot] = w;
                 }
                 if (animalLanes.IsCreated) lanes.Dispose();   // an animal chunk's Temp copies
@@ -3077,11 +3103,12 @@ namespace JunctionRules.Systems
         /// wrote the caches, every later walker on the lane that update read that same result: computed once here, same value.
         /// The caches are only read here; CACHES writes the results after.
         /// </summary>
-        [BurstCompile]
-        private struct LaneJob : IJobParallelForDefer
+        /// <remarks>
+        /// JR-T-078 step 1: no longer its own job: PRE runs it for each judged walker right after reading it (a lane is claimed, so
+        /// the first walker on it computes the result whatever the thread order; the result depends only on the lane and the cars).
+        /// </remarks>
+        private struct LaneWork
         {
-            public Body m_B;
-            [ReadOnly] public NativeArray<WalkerPre> m_Pre;
             [ReadOnly] public NativeParallelHashMap<Entity, NearAccesses> m_Near;
             [ReadOnly] public NativeParallelHashMap<Entity, LaneAccs> m_LaneAccs;
             public NativeParallelHashMap<Entity, byte>.ParallelWriter m_LaneClaim;
@@ -3091,20 +3118,19 @@ namespace JunctionRules.Systems
             public uint m_Frame;
             public bool m_UseStatic;
 
-            public void Execute(int slot)
+            /// <summary>The walker's lanes (w.Valid != 0: a judged walker; the caller checks).</summary>
+            public void Run(ref Body m_B, in WalkerPre w)
             {
-                ref WalkerPre w = ref Body.At(m_Pre, slot);   // JR-T-065a: by reference (no copy)
-                if (w.Valid == 0) return;
                 if (m_UseStatic)
                 {
-                    Lane(w.Lane.m_Lane);
-                    for (int n = 0; n < w.NextLanes; n++) Lane(w.Next[n]);
+                    Lane(ref m_B, w.Lane.m_Lane);
+                    for (int n = 0; n < w.NextLanes; n++) Lane(ref m_B, w.Next[n]);
                 }
-                if (m_NearClaim.TryAdd(w.Lane.m_Lane, 1)) Near(w.Lane.m_Lane, w.Curve, w.PedFlags);
+                if (m_NearClaim.TryAdd(w.Lane.m_Lane, 1)) Near(ref m_B, w.Lane.m_Lane, w.Curve, w.PedFlags);
             }
 
             /// <summary>1.6.9 LaneAccesses' cache read (the first call of the update on this lane): hit, or read now (a miss).</summary>
-            private void Lane(Entity walkLane)
+            private void Lane(ref Body m_B, Entity walkLane)
             {
                 if (!m_LaneClaim.TryAdd(walkLane, 1)) return;
                 int ovLen = m_B.m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov) ? ov.Length : -1;
@@ -3122,7 +3148,7 @@ namespace JunctionRules.Systems
             }
 
             /// <summary>1.6.9 NearLane + PedStreetWalk + NearAccessLanes for the first walker on the lane (the m_Near writes kept local).</summary>
-            private void Near(Entity walkLane, Curve c, int pedFlags)
+            private void Near(ref Body m_B, Entity walkLane, Curve c, int pedFlags)
             {
                 var r = default(NearRes);
                 bool known = m_Near.TryGetValue(walkLane, out NearAccesses na);
@@ -3345,6 +3371,9 @@ namespace JunctionRules.Systems
             public Body m_B;
             [ReadOnly] public NativeList<WalkerPlan> m_Plans;
             [ReadOnly] public NativeList<byte> m_HasPlan;
+            /// <summary>JR-T-078 step 1: the chain is skipped (rule off or an empty slice): ASSEMBLE did not run, HasPlan is not written
+            /// this update (no walker has a plan); only the why readout's clear runs.</summary>
+            public bool m_NoPlans;
             public NativeList<Entity> m_Keys;
             public NativeList<byte> m_Kinds;
             public NativeParallelHashMap<Entity, int> m_KeyIndex;
@@ -3371,7 +3400,8 @@ namespace JunctionRules.Systems
                     if (track) m_WhyCars.Clear();
                 }
                 NativeArray<WalkerPlan> plans = m_Plans.AsArray();
-                for (int slot = 0; slot < m_HasPlan.Length; slot++)
+                int planned = m_NoPlans ? 0 : m_HasPlan.Length;
+                for (int slot = 0; slot < planned; slot++)
                 {
                     if (m_HasPlan[slot] == 0) continue;
                     // 1.6.8 built every key of the walker (the anyClosed loop) before judging: same keys, same first-encounter order

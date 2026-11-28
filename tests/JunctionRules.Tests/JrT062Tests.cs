@@ -484,23 +484,23 @@ namespace JunctionRules.Tests
                 "APPLY writes only the walkers it changed, through lookups");
             // early-out
             Check(sys.Contains("if (pre[s].Candidate == 0) continue;") && sys.Contains("w.Candidate = (byte)((m_RuleOn && walking) || pave ? 1 : 0);")
-                && sys.Split("if (w.Valid == 0) return;").Length - 1 == 2 && sys.Contains("if (m_HasPlan[slot] == 0) continue;") && sys.Contains("if (m_HasPlan[i] == 0) return;"),
+                && sys.Split("if (w.Valid == 0) return;").Length - 1 == 1 && sys.Contains("if (w.Valid != 0) m_LaneWork.Run(ref m_B, in w);") && sys.Contains("if (m_HasPlan[slot] == 0) continue;") && sys.Contains("if (m_HasPlan[i] == 0) return;"),
                 "early-out: a walker without work is read once in PRE and skipped by every later phase");
             // each lane once per update, caches off the critical path
-            Check(sys.Contains("if (!m_LaneClaim.TryAdd(walkLane, 1)) return;") && sys.Contains("if (m_NearClaim.TryAdd(w.Lane.m_Lane, 1)) Near(w.Lane.m_Lane, w.Curve, w.PedFlags);")
+            Check(sys.Contains("if (!m_LaneClaim.TryAdd(walkLane, 1)) return;") && sys.Contains("if (m_NearClaim.TryAdd(w.Lane.m_Lane, 1)) Near(ref m_B, w.Lane.m_Lane, w.Curve, w.PedFlags);")
                 && sys.Contains("[ReadOnly] public NativeParallelHashMap<Entity, NearAccesses> m_Near;") && sys.Contains("[ReadOnly] public NativeParallelHashMap<Entity, LaneAccs> m_LaneAccs;"),
                 "LANES: each walking lane read once per update (claimed), the caches only read");
-            int iCache = update.IndexOf("JobHandle caches = new CacheJob", StringComparison.Ordinal);
-            int iStatic = update.IndexOf("JobHandle statics = new StaticJob", StringComparison.Ordinal);
+            int iCache = update.IndexOf("if (chain) caches = new CacheJob", StringComparison.Ordinal);
+            int iStatic = update.IndexOf("statics = new StaticJob", StringComparison.Ordinal);
             int iClear = update.IndexOf("h = job.Schedule(JobHandle.CombineDependencies(h, pave));", StringComparison.Ordinal);
             int iTree = update.IndexOf("m_ObjectSearchSystem.AddMovingSearchTreeReader(h);", StringComparison.Ordinal);
             int iComb = update.IndexOf("h = JobHandle.CombineDependencies(h, caches, statics);", StringComparison.Ordinal);
             Check(iCache > 0 && iStatic > iCache && iClear > iStatic && iTree > iClear && iComb > iTree && !update.Contains("}.Schedule(caches") && !update.Contains("}.Schedule(statics"),
                 "cache writes (lane lists, near results, mouth statics) run beside the chain, joined only at its end (the moving-tree reader = the apply)");
-            Check(sys.Contains("private const int kBuildBatch = 1;") && update.Contains("}.Schedule(m_Keys, kBuildBatch, h);"), "BUILD: one key per work item (live: batch 4 ran on one worker most of the time)");
+            Check(sys.Contains("private const int kBuildBatch = 16;") && update.Contains("}.Schedule(m_Keys, kBuildBatch, h);"), "BUILD: 16 keys per work item (JR-T-078 step 1; was 1)");
             Check(sys.Contains("NativeArray<int> baseIndex = m_HumanQuery.CalculateBaseEntityIndexArrayAsync(Allocator.TempJob, Dependency, out JobHandle baseDeps);")
                 && sys.Contains("int slot = b + i;") && sys.Contains("baseIndex.Dispose(h);"), "deterministic walker slots = the query's chunk order (1.6.9's serial walker order)");
-            Check(sys.Contains("for (int slot = 0; slot < m_HasPlan.Length; slot++)") && sys.Contains("ref routeBuilds);"), "KEYS: the route cap in slot order (1.6.9's walker x key order)");
+            Check(sys.Contains("for (int slot = 0; slot < planned; slot++)") && sys.Contains("ref routeBuilds);"), "KEYS: the route cap in slot order (1.6.9's walker x key order)");
             Check(sys.Contains("m_B.Add(AccessClearCounts.LaneCacheMisses, 1);\n                    m_B.Add(AccessClearCounts.LaneCacheHits, -1);") || sys.Contains("m_B.Add(AccessClearCounts.LaneCacheMisses, 1);\r\n                    m_B.Add(AccessClearCounts.LaneCacheHits, -1);"),
                 "lane cache counters: one miss per lane read, every other call a hit (1.6.9's totals)");
             // animals: lanes and navigations at the chunk end (1.6.9's Temp copies), blockers at once
