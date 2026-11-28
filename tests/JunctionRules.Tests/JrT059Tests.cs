@@ -174,7 +174,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("System.Threading.Interlocked.Add(ref p[slot], v);") && !sys.Contains("m_Counts[slot] = m_Counts[slot] + v"), "counters added atomically (threads)");
             // static cache + invalidation
             Check(sys.Contains("public void BuildCorridor(Entity access, in MouthStatic s, bool track,") && sys.Contains("public MouthStatic MouthStaticOf(Entity access, bool hasCurve, in Curve ac)")
-                && sys.Contains("if (m_UseStatic && m_Static.TryGetValue(key, out MouthStatic s)") && sys.Contains("m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);"), "the mouth corridor is built from the cached static part (only cars read per update)");
+                && sys.Contains("bool hit = m_UseStatic && m_Static.TryGetValue(key, out s)") && sys.Contains("m_B.BuildCorridor(key, in s, m_Track && m_WhyKeys.Contains(key), ref sink, ref cor, ref body);"), "the mouth corridor is built from the cached static part (only cars read per update)");
             int iBc = sys.IndexOf("public void BuildCorridor(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iFc = sys.IndexOf("public bool FindCorridorCar(Entity access, in MouthStatic s", StringComparison.Ordinal);
             int iEnd = sys.IndexOf("public LaneAccs LaneAccessList(", StringComparison.Ordinal);

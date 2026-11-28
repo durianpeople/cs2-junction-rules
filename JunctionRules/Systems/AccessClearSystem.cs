@@ -865,6 +865,10 @@ namespace JunctionRules.Systems
             /// <summary>Belt: the overlap buffer length it was read from (-1 = no buffer).</summary>
             public int Overlaps;
             public byte Overflow;
+            /// <summary>JR-T-065b step 5: bit k = overlap k's other lane is a SideConnection car lane (Core CorridorPlan.MaskBit);
+            /// MaskValid = every overlap read (at most CorridorPlan.MaskOverlaps).</summary>
+            public ulong AccessMask;
+            public byte MaskValid;
         }
 
         /// <summary>JR-T-059: B2's access spans of one pavement lane (ReadAccesses), with the overlap count and lane length they were read for (belt).</summary>
@@ -1547,7 +1551,8 @@ namespace JunctionRules.Systems
                 {
                     Entity f = it.m_Found[k];
                     if (!m_CarLaneObjData.TryGetComponent(f, out CarCurrentLane fl) || fl.m_Lane == access || (roadRead != Entity.Null && fl.m_Lane == roadRead)) continue;
-                    if (m_ParkedCarData.HasComponent(f) || !Candidate(f, out CarData data, out float front, out float back) || !Takes(f, access)) continue;
+                    // JR-T-065b step 5: Takes first (one navigation-buffer read, rarely true) before ParkedCar / Candidate; all pure tests, no counter between
+                    if (!Takes(f, access) || m_ParkedCarData.HasComponent(f) || !Candidate(f, out CarData data, out float front, out float back)) continue;
                     if (!m_TransformData.TryGetComponent(f, out Game.Objects.Transform t)) continue;
                     // JR-T-061: another level (a car-park deck above / below the crossing)
                     if (!PavementRoute.SameLevel(t.m_Position.y, point.y)) { Add(AccessClearCounts.HeightSkips, 1); continue; }
@@ -1571,6 +1576,13 @@ namespace JunctionRules.Systems
                 la.Overlaps = -1;
                 if (!m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov)) return la;
                 la.Overlaps = ov.Length;
+                // JR-T-065b step 5: the access flag of every overlap, once per lane read (WayClearOf's per-walker CarLane reads)
+                if (ov.Length <= CorridorPlan.MaskOverlaps)
+                {
+                    for (int k = 0; k < ov.Length; k++)
+                        la.AccessMask = CorridorPlan.WithBit(la.AccessMask, k, m_CarLaneData.TryGetComponent(ov[k].m_Other, out Game.Net.CarLane mcl) && AccessCrossing.IsAccessLane((uint)mcl.m_Flags));
+                    la.MaskValid = 1;
+                }
                 for (int k = 0; k < ov.Length; k++)
                 {
                     if (!IsAccess(ov[k], out _, out _, out _)) continue;
@@ -2219,15 +2231,18 @@ namespace JunctionRules.Systems
             /// JR-T-065a (step 1): <see cref="CarStopSpan"/> over EVERY overlap of the walker's current lane (a superset of any car's
             /// lanes): no corridor's stop span can decide (Core CorridorReach.WayClear). Same inputs and arithmetic as CarStopSpan.
             /// </summary>
-            public bool WayClearOf(Entity walkLane, float x, float y, float len, bool walkerIsBlocker)
+            public bool WayClearOf(Entity walkLane, float x, float y, float len, bool walkerIsBlocker, in LaneAccs la, bool hasLa)
             {
                 if (!m_LaneOverlaps.TryGetBuffer(walkLane, out DynamicBuffer<LaneOverlap> ov)) return true;
                 float p = x * len, target = y * len;
                 float nearest = float.PositiveInfinity;
+                // JR-T-065b step 5: the lane cache's access flags when it was read from this buffer length (else one read per overlap)
+                bool useMask = hasLa && CorridorPlan.MaskUsable(la.MaskValid != 0, la.Overlaps, ov.Length);
                 for (int k = 0; k < ov.Length; k++)
                 {
                     Entity other = ov[k].m_Other;
-                    bool access = m_CarLaneData.TryGetComponent(other, out Game.Net.CarLane ocl) && AccessCrossing.IsAccessLane((uint)ocl.m_Flags);
+                    bool access = useMask ? CorridorPlan.MaskBit(la.AccessMask, k)
+                        : m_CarLaneData.TryGetComponent(other, out Game.Net.CarLane ocl) && AccessCrossing.IsAccessLane((uint)ocl.m_Flags);
                     AccessCorridor.StopSpan(ov[k].m_ThisStart * (1f / 255f), ov[k].m_ThisEnd * (1f / 255f), len, access, out float lo, out float hi);
                     float d = AccessCorridor.WayAhead(p, target, lo, hi, out bool inNow);
                     if (inNow) return false;
@@ -3140,6 +3155,8 @@ namespace JunctionRules.Systems
                 LaneAccesses(w.Lane.m_Lane, ref accs);
                 for (int n = 0; n < w.NextLanes; n++) LaneAccesses(w.Next[n], ref accs);
                 bool hadAccs = accs.Length > 0;
+                // JR-T-065b step 5: the overlap accesses are access lanes by construction (IsAccess: a SideConnection car lane)
+                int laneAccs = accs.Length;
                 if (m_NearRes.TryGetValue(w.Lane.m_Lane, out NearRes nr) && nr.IsNear != 0)
                 {
                     if (nr.Na.Gate == 1) m_B.Add(AccessClearCounts.CorridorNearSkipped, 1);
@@ -3152,7 +3169,7 @@ namespace JunctionRules.Systems
                 p.Person = w.Person; p.Lane = w.Lane; p.Transform = w.Transform; p.Curve = w.Curve; p.First = w.First; p.NextLanes = w.NextLanes;
                 p.Accs = accs;
                 ulong mouth = 0;
-                for (int k = 0; k < accs.Length; k++) if (m_B.m_CarLaneData.HasComponent(accs[k])) mouth |= 1ul << k;
+                for (int k = 0; k < accs.Length; k++) if (k < laneAccs || m_B.m_CarLaneData.HasComponent(accs[k])) mouth |= 1ul << k;
                 p.Mouth = mouth;
                 m_B.Add(AccessClearCounts.PlannedWalkers, 1);
                 m_B.Add(AccessClearCounts.PlannedKeys, accs.Length);
@@ -3169,7 +3186,9 @@ namespace JunctionRules.Systems
             /// </summary>
             private void Prefilter(ref WalkerPlan p)
             {
-                bool way = m_B.WayClearOf(p.Lane.m_Lane, p.Lane.m_CurvePosition.x, p.Lane.m_CurvePosition.y, p.Curve.m_Length, m_Blocked.Contains(p.Person));
+                LaneRes lr = default;
+                bool hasLa = m_UseStatic && m_LaneRes.TryGetValue(p.Lane.m_Lane, out lr);
+                bool way = m_B.WayClearOf(p.Lane.m_Lane, p.Lane.m_CurvePosition.x, p.Lane.m_CurvePosition.y, p.Curve.m_Length, m_Blocked.Contains(p.Person), in lr.La, hasLa);
                 float radius = CorridorReach.Radius(m_MaxHalf.Value);
                 bool routeRead = false;
                 RoutePts r = default;

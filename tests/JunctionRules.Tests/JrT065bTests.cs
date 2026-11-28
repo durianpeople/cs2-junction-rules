@@ -173,6 +173,48 @@ namespace JunctionRules.Tests
                 + $"closed share {(r.KeysBuilt + r.ReuseHits > 0 ? (r.Built + r.ReusedClosed) / (r.KeysBuilt + r.ReuseHits) : 0):0.000}, reuse {r.ReuseHits / st:0.000}/update, cost {us:0.0} us/update";
         }
 
+        /// <summary>JR-T-065b steps 4 + 5: the identical cuts (fallback sharing, lookup order, cached access flags).</summary>
+        private static void JrT065bLookupTests()
+        {
+            // step 5 (b): the cached access-overlap mask equals the per-overlap read for every buffer it is usable on
+            var rng = new Random(65_005);
+            bool maskOk = true, beltOk = true;
+            for (int t = 0; t < 4000; t++)
+            {
+                int len = rng.Next(0, 90);
+                var flags = new bool[len];
+                for (int k = 0; k < len; k++) flags[k] = rng.Next(4) == 0;
+                ulong mask = 0; bool valid = len <= CorridorPlan.MaskOverlaps;
+                if (valid) for (int k = 0; k < len; k++) mask = CorridorPlan.WithBit(mask, k, flags[k]);
+                bool usable = CorridorPlan.MaskUsable(valid, len, len);
+                if (usable != (len <= 64)) maskOk = false;
+                if (usable) for (int k = 0; k < len; k++) if (CorridorPlan.MaskBit(mask, k) != flags[k]) maskOk = false;
+                int live = len + rng.Next(1, 3) * (rng.Next(2) == 0 ? -1 : 1);
+                if (CorridorPlan.MaskUsable(valid, len, live)) beltOk = false;   // buffer length changed: read the lanes
+                if (CorridorPlan.MaskUsable(false, len, len)) beltOk = false;    // no mask read (no buffer / not computed)
+            }
+            Check(maskOk, "step 5: LaneAccs.AccessMask bit k = overlap k is a SideConnection car lane, for every buffer of at most 64 overlaps");
+            Check(beltOk, "step 5: the mask is used only when it was complete and the live overlap buffer has the length it was read from");
+            Check(!CorridorPlan.MaskBit(ulong.MaxValue, 64) && !CorridorPlan.MaskBit(ulong.MaxValue, -1) && CorridorPlan.WithBit(0, 64, true) == 0, "step 5: out-of-range bits never read or written");
+
+            // step 5 (a): an overlap access (IsAccess = AccessOverlap) is always a car lane, so its mouth bit needs no CarLane lookup
+            bool impl = true;
+            foreach (bool road in new[] { false, true }) foreach (bool merge in new[] { false, true }) foreach (bool car in new[] { false, true })
+                foreach (uint f in new uint[] { 0u, AccessCrossing.SideConnection, ~0u, ~AccessCrossing.SideConnection })
+                    if (AccessClear.AccessOverlap(road, merge, car, f) && !(car && AccessCrossing.IsAccessLane(f))) impl = false;
+            Check(impl, "step 5: AccessOverlap => car lane with SideConnection (the lane-cache accesses' mouth bit is the old lookup's answer)");
+
+            // step 5 (c): FindFallback's box test is a pure conjunction; any order of its three tests keeps every decision
+            bool order = true;
+            for (int m = 0; m < 8; m++)
+            {
+                bool parked = (m & 1) != 0, cand = (m & 2) != 0, takes = (m & 4) != 0;
+                bool oldSkip = parked || !cand || !takes, newSkip = !takes || parked || !cand;
+                if (oldSkip != newSkip) order = false;
+            }
+            Check(order, "step 5: Takes first in the fallback box loop = same skip decision for every car");
+        }
+
         private static void JrT065bRepoTests()
         {
             string root = RepoRoot();
@@ -193,6 +235,19 @@ namespace JunctionRules.Tests
                 "step 3: reuse counted; the readout states each corridor's build frame");
             string dev = File.ReadAllText(Path.Combine(root, "DEVIATIONS.md"));
             Check(dev.Contains("JR-T-065b") && dev.Contains("ReuseFrames"), "DEVIATIONS.md: the 1.8.1 reuse documented");
+            // step 4: one feeder search per access per update, shared by every walker (KEYS dedup; FindFallback only from the mouth finder)
+            Check(sys.Contains("if (!m_KeyIndex.TryAdd(key, m_Keys.Length)) continue;") && System.Text.RegularExpressions.Regex.Matches(raw, @"FindFallback\(").Count == 2,
+                "step 4: each access key is built once per update for all its walkers, so its fallback feeder search runs once");
+            Check(sys.Contains("if (s.Route.Length == 0)") && sys.Contains("return FindFallback(access, in s, ref found, read, track, ref why);"),
+                "step 4: the route walk itself is unchanged (a correct walk would change behaviour: owner ruling needed)");
+            // step 5
+            Check(sys.Contains("if (!Takes(f, access) || m_ParkedCarData.HasComponent(f) || !Candidate(f, out CarData data, out float front, out float back)) continue;"),
+                "step 5: fallback box loop tests Takes before ParkedCar / Candidate (no counter between)");
+            Check(sys.Contains("int laneAccs = accs.Length;") && sys.Contains("if (k < laneAccs || m_CarLaneData.HasComponent(accs[k])) mouth |= 1ul << k;"),
+                "step 5: mouth bits of the lane-cache accesses without a lookup; near accesses keep it");
+            Check(sys.Contains("bool useMask = hasLa && CorridorPlan.MaskUsable(la.MaskValid != 0, la.Overlaps, ov.Length);") && sys.Contains("bool access = useMask ? CorridorPlan.MaskBit(la.AccessMask, k)"),
+                "step 5: WayClearOf reads the lane cache's access mask when it matches the live buffer");
+            Check(sys.Contains("if (ov.Length <= CorridorPlan.MaskOverlaps)") && sys.Contains("la.MaskValid = 1;"), "step 5: the mask is computed in the lane read for buffers of at most 64 overlaps");
         }
     }
 }

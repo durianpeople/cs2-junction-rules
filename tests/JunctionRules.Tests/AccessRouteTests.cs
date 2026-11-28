@@ -349,7 +349,7 @@ namespace JunctionRules.Tests
             Check(sys.Contains("if (cor.Route != 0 && !RouteClosed(ref cor, ref body, ref r, enters, insideNow, e, f, entryD, wayD))")
                 && sys.Contains("AccessCorridor.RouteCloses(cor.Lead, along, cor.Speed, cor.Braking, AccessCorridor.ClearSeconds, cor.ForWalkers != 0, cor.Length, out _, out _)"),
                 "route corridors close per walker: their crossing point along the car's route (coming / waiting / standing for walkers)");
-            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("else { cor = default; cor.Route = 1; Add(AccessClearCounts.RouteCapHits, 1); }")
+            Check(sys.Contains("byte kind = CorridorPlan.Classify(((p.Mouth >> k) & 1ul) != 0, ref routeBuilds);") && sys.Contains("cor = default; cor.Route = 1; Add(AccessClearCounts.RouteCapHits, 1); }")
                 && sys.Contains("Add(AccessClearCounts.RouteCapHits, 1); }") && sys.Contains("m_Cap = AccessCorridor.MaxRouteCars"),
                 "bounded: route builds per frame and cars per search capped, cap hits counted");
             Check(sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(cl.m_Lane, ref pr0, ref accM, ref bldM))") && sys.Contains("AccessCorridor.MouthSamples(ped, IsRouteLane(nav[k].m_Lane, ref prk, ref accM, ref bldM))"),

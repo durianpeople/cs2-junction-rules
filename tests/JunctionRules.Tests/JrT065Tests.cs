@@ -317,7 +317,7 @@ namespace JunctionRules.Tests
                 && asm.Contains("bool isMouth = ((p.Mouth >> k) & 1ul) != 0;") && asm.Contains("kept.Add(a);"),
                 "step 1: ASSEMBLE drops mouth keys through Core CorridorReach (route keys always kept, order kept)");
             Check(asm.Contains("if (mouth != 0 && w.Person != m_WhyWalker) Prefilter(ref p);"), "step 1: the tracked readout walker keeps every key");
-            Check(sys.Contains("public bool WayClearOf(Entity walkLane, float x, float y, float len, bool walkerIsBlocker)") && sys.Contains("CorridorReach.WayClear(")
+            Check(sys.Contains("public bool WayClearOf(Entity walkLane, float x, float y, float len, bool walkerIsBlocker, in LaneAccs la, bool hasLa)") && sys.Contains("CorridorReach.WayClear(")
                 && sys.Contains("public static bool Beyond(in Curve ac, ref RoutePts r, float radius)") && sys.Contains("CorridorReach.Outside("),
                 "step 1: the stop span over every overlap of the walker's lane and the access curve's control-point box");
             Check(sys.Contains("private struct MaxHalfJob : IJobChunk") && sys.Contains("private struct BlockedJob : IJobChunk") && sys.Contains("ComponentType.ReadOnly<CarData>(), ComponentType.ReadOnly<ObjectGeometryData>()"),

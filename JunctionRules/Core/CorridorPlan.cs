@@ -70,6 +70,17 @@ namespace JunctionRules.Core
         /// frame, so a key is rebuilt at least every <paramref name="reuseFrames"/> frames whatever the reuse chain. The caller
         /// checks <see cref="CarGone"/> last (one lookup, only for a candidate).
         /// </summary>
+        /// <summary>
+        /// JR-T-065b step 5 (pure performance): the access flag of overlap k of a walking lane, cached once per lane read
+        /// (LaneAccs.AccessMask: bit k = overlap k's other lane is a SideConnection car lane) instead of one CarLane read per
+        /// overlap per walker. Usable only when the mask was complete (valid: at most <see cref="MaskOverlaps"/> overlaps) and the
+        /// live buffer has the length it was read from (the lane cache's own belt); else the caller reads the lane.
+        /// </summary>
+        public const int MaskOverlaps = 64;
+        public static bool MaskUsable(bool valid, int cachedOverlaps, int liveOverlaps) => valid && cachedOverlaps == liveOverlaps && liveOverlaps <= MaskOverlaps;
+        public static bool MaskBit(ulong mask, int k) => k >= 0 && k < MaskOverlaps && ((mask >> k) & 1ul) != 0;
+        public static ulong WithBit(ulong mask, int k, bool on) => on && k >= 0 && k < MaskOverlaps ? mask | (1ul << k) : mask;
+
         public static bool Reusable(bool allowed, bool wasMouth, bool isMouth, uint frame, uint built, int reuseFrames)
         {
             if (!allowed || !wasMouth || !isMouth || reuseFrames <= 1) return false;
