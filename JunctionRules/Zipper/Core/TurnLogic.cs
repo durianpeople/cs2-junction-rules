@@ -281,7 +281,8 @@ namespace JunctionRules.Zipper
 
         /// <summary>Locks dropped by <see cref="BreakMetres"/> in the last step.</summary>
         public int DroppedThisStep;
-        /// <summary>Pairs locked in the reverse order in the last step.</summary>
+        /// <summary>Pairs locked in the reverse order in the last step that survived the step (a reverse lock the final
+        /// order then contradicts, removed by <see cref="RemoveContradicted"/>, is not counted).</summary>
         public int ReversedThisStep;
         /// <summary>Pairs newly left unlocked (neither order feasible) in the last step.</summary>
         public int UnlockedThisStep;
@@ -294,6 +295,7 @@ namespace JunctionRules.Zipper
         private readonly Dictionary<CarPair, long> m_Locks = new Dictionary<CarPair, long>();     // pair -> leader
         private readonly Dictionary<CarPair, long> m_Hyst = new Dictionary<CarPair, long>();      // pair -> allowed leader
         private readonly HashSet<CarPair> m_Unlocked = new HashSet<CarPair>();
+        private readonly List<CarPair> m_NewReverse = new List<CarPair>();                        // reverse locks made this step
         private readonly Dictionary<long, int> m_Pos = new Dictionary<long, int>();               // id -> lane << 20 | k
         private readonly Dictionary<long, int> m_Slot = new Dictionary<long, int>();              // id -> slot in Order
         private readonly List<CarPair> m_Remove = new List<CarPair>();
@@ -359,6 +361,7 @@ namespace JunctionRules.Zipper
             int n = dist.Length;
             if (Served.Length != n) Reset(n);
             DroppedThisStep = ReversedThisStep = UnlockedThisStep = 0;
+            m_NewReverse.Clear();
             int old = Turn;
             bool any = false;
             for (int i = 0; i < n; i++) if (dist[i].Count > 0) any = true;
@@ -501,9 +504,7 @@ namespace JunctionRules.Zipper
                 {
                     m_Locks[key] = b;
                     m_Unlocked.Remove(key);
-                    ReversedThisStep++;
-                    LastReverseLeader = b;
-                    LastReverseFollower = a;
+                    m_NewReverse.Add(key);   // counted in RemoveContradicted, only if it survives the step
                     reorder = true;
                 }
                 else if (m_Unlocked.Add(key)) UnlockedThisStep++;
@@ -569,6 +570,21 @@ namespace JunctionRules.Zipper
                 if (m_Slot.TryGetValue(e.Value, out int sl) && m_Slot.TryGetValue(e.Key.Other(e.Value), out int sf) && sf < sl)
                     m_Remove.Add(e.Key);
             foreach (CarPair p in m_Remove) m_Locks.Remove(p);
+            CountReversed();
+        }
+
+        /// <summary>1.11.1 follow-up: <see cref="ReversedThisStep"/> and the last-reverse note count only the reverse locks of
+        /// this step that are still held after <see cref="RemoveContradicted"/>.</summary>
+        private void CountReversed()
+        {
+            foreach (CarPair p in m_NewReverse)
+            {
+                if (!m_Locks.TryGetValue(p, out long leader)) continue;
+                ReversedThisStep++;
+                LastReverseLeader = leader;
+                LastReverseFollower = p.Other(leader);
+            }
+            m_NewReverse.Clear();
         }
 
         bool IOrderBlock.Blocked(int lane, int k, int[] idx)

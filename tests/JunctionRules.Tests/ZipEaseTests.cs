@@ -38,6 +38,17 @@ namespace JunctionRules.Tests
             Check(z.IsLocked(1001, 1) && !z.IsLocked(1, 1001) && z.ReversedThisStep == 1, "lock: only the reverse is feasible -> reverse lock (B before A)");
             Check(Letters(z.Order) == "BA", "lock: the reverse lock orders B first (" + Letters(z.Order) + ")");
             Check(z.LockNote().Contains("reversed 1 (car 1001 before 1)"), "lock: the turn log names the reversed lock (" + z.LockNote() + ")");
+            // 1.11.1 follow-up 1: a reverse lock the final order contradicts (the stopped timeout forces A's lane first) is
+            // removed by RemoveContradicted in the same step and is NOT counted as reversed
+            z = new ZipState();
+            d = LF(new float[0], new[] { 60f });
+            z.Step(d, ZIds(d), LF(new float[0], new[] { 14f }), LLen(d, len), ZG, ZA, false, false);
+            Check(z.Turn == 1, "lock follow-up: setup, lane 1 has the turn");
+            d = LF(new[] { 30f }, new[] { 31.5f });
+            z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, true);
+            Check(Letters(z.Order) == "AB", "lock follow-up: the timeout forces A first (" + Letters(z.Order) + ")");
+            Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && z.LockNote() == "",
+                "lock follow-up: a reverse lock removed by the final order is not counted (reversed " + z.ReversedThisStep + ", note '" + z.LockNote() + "')");
             // a reverse lock rule 2 would drop at once (B 15 m behind A) is not made: the pair stays unlocked, tried each update
             z = new ZipState();
             d = LF(new[] { 30f }, new[] { 45f });

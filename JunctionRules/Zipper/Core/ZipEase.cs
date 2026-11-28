@@ -8,17 +8,26 @@ namespace JunctionRules.Zipper
     /// (unit-tested). Owner report: easing cars "keep throttling and braking, not just slowing down". A raw per-update cap
     /// flapped on and off at the release margin and copied the leader's own speed wobble. With this state the planner
     /// (<see cref="ZipPlanner.Plan(List{int}, IList{float}[], IList{float}[], IList{float}[], float[], IList{long}[], IList{float}[], ZipEase, bool, float, float, float, float, List{float}[], List{float}[], ref int[])"/>)
-    /// publishes an eased speed v_e per car instead:
-    /// - leader speed: an exponential moving average per car, time constant <see cref="LeaderTau"/>;
-    /// - v_e moves toward the target (<see cref="ZipPlanner.Target"/> at the smoothed leader speed) by at most a * dt per
-    ///   update when falling and <see cref="RiseRate"/> * dt when rising, so the cap never vanishes in one step;
-    /// - release (no cap, the state is dropped) only when v_e reached the lane limit or the car's speed plus
-    ///   <see cref="ZipPlanner.ReleaseMargin"/>, AND the gap is at least G + <see cref="ReleaseBuffer"/>, AND the car is not
-    ///   closing on its leader (at most <see cref="ClosingEps"/> faster than the smoothed leader speed).
-    /// Lifecycle: an entry is created the first time a car is seen (leader average) or first capped (v_e, starting at the
-    /// car's speed); the v_e is dropped when the car is released or is not capped in an update (it became the first car,
-    /// follows on its own lane, or its leader left); the whole entry is dropped when the car is no longer in the zone (it
-    /// passed the merge point or left). The planner system keeps one per group in memory; nothing is saved.
+    /// publishes an eased speed v_e per cross-lane follower instead (the step itself is <see cref="ZipPlanner.Eased"/>):
+    /// - smoothed speed: every car in the zone has an exponential moving average of its own speed (<see cref="Observe"/>,
+    ///   time constant <see cref="LeaderTau"/>); a follower's target uses its leader's average, not the leader's raw speed;
+    /// - G: the "Minimum gap" setting, or with "Use the game's following distance" on, the stock equilibrium gap behind
+    ///   that leader (<see cref="ZipStock.StockGap"/>);
+    /// - target: <see cref="ZipPlanner.SoftTarget"/> (settling time <see cref="SettleTime"/>) at the leader's smoothed speed,
+    ///   judged on the gap one evaluation period ahead (<see cref="ZipPlanner.GapAhead"/>); with the following-distance
+    ///   option on it is also at most the stock follow speed (<see cref="ZipStock.StockSpeed"/>);
+    /// - entry: a car without a v_e gets one only where the stateless <see cref="ZipPlanner.Cap"/> would cap it (the
+    ///   JR-T-068f rule); v_e then starts at the car's own speed;
+    /// - each plan v_e moves toward the target by at most rate * dt when falling (rate = the "Easing rate" setting a) and
+    ///   <see cref="RiseRate"/> * dt when rising (<see cref="Approach"/>), never below 0, so the cap never vanishes in one step;
+    /// - release (no cap, v_e dropped) only when all three hold: v_e reached the lane limit or the car's speed plus
+    ///   <see cref="ZipPlanner.ReleaseMargin"/>; the gap is at least G + <see cref="ReleaseBuffer"/>; and the car is not
+    ///   closing on its leader (at most <see cref="ClosingEps"/> faster than the leader's smoothed speed).
+    /// Lifecycle: an entry is created the first time a car is seen (average starts at its speed); its v_e counts only if
+    /// it was set in this or the previous plan (<see cref="TryGetEased"/>), so a car not capped in a plan (it became the
+    /// first car, follows on its own lane, or its leader left) re-enters by the entry rule; the whole entry is dropped at
+    /// <see cref="End"/> when the car was not in the zone in that plan (it passed the merge point or left);
+    /// <see cref="Clear"/> runs on a group reset or rebuild. The planner system keeps one per group in memory; nothing is saved.
     /// </summary>
     public sealed class ZipEase
     {
@@ -127,7 +136,8 @@ namespace JunctionRules.Zipper
             m_Cars[id] = e;
         }
 
-        /// <summary>Ends an update: forgets cars not in the zone any more and the v_e of cars not capped in it.</summary>
+        /// <summary>Ends an update: forgets cars not in the zone in it (a v_e not set in it goes stale by itself, see
+        /// <see cref="TryGetEased"/>).</summary>
         public void End()
         {
             m_Remove.Clear();
