@@ -142,6 +142,17 @@ namespace JunctionRules.Zipper
             return (p.X - target.X) * rx + (p.Z - target.Z) * rz;
         }
 
+        /// <summary>
+        /// 1.11.0 (JR-T-069 nit 4): the lateral offset of a merging source node lane taken at its MERGE POINT (curve offset
+        /// <paramref name="mergeStart"/>, where it meets the other sources, clamped 0..1), not at its upstream end (bezier.a),
+        /// so a lane that swings in from a bend is judged by the side it actually merges from.
+        /// </summary>
+        public static float LateralAtMerge(Bez3 nodeLane, float mergeStart, P3 target, P3 dir)
+        {
+            float t = float.IsNaN(mergeStart) ? 0.5f : Math.Min(1f, Math.Max(0f, mergeStart));
+            return Lateral(nodeLane.Point(t), target, dir);
+        }
+
         /// <summary>Arrow direction for each source lane from the lateral offsets (+ = right of the target lane centre).</summary>
         public static ArrowCurve[] Curves(IReadOnlyList<float> laterals)
         {

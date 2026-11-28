@@ -73,6 +73,8 @@ namespace JunctionRules.Tests
             // one pick for tool and API
             Check(tool.Contains("m_Targeting.Resolve(hitEntity, hit.m_HitPosition)") && api.Contains("tg.Resolve(any ? hit : Entity.Null, pos)"), "tool and API x,z pick share BoxTargeting.Resolve (API: nothing hit = ground point)");
             Check(tool.Contains("TypeMask.Net | TypeMask.StaticObjects | TypeMask.Terrain"), "tool raycast takes the terrain (ground point between road and building)");
+            Check(tool.Contains("m_ToolRaycastSystem.typeMask = underground ? TypeMask.Net | TypeMask.StaticObjects : TypeMask.Net | TypeMask.StaticObjects | TypeMask.Terrain;"),
+                "JR-T-070 F1: underground mode raycasts nets + objects only (no Terrain, so the ground above a tunnel cannot beat the tunnel road); above ground keeps Terrain");
             Check(tg.Contains("AccessPick.Pick(m_PickAreas, new V2(xz.x, xz.y), BoxStore.EntranceLength)") && !tg.Contains("NearestExitOnRoad"), "PickAt uses Core AccessPick with the box length; 1.0.2's road-only reach is gone");
             Check(!tg.Contains("BoxStore.EntranceLength * 0.5 + 2.0"), "no separate road reach");
             // junction targets unchanged: node hit, and a road hit inside an end node's area, before the access areas

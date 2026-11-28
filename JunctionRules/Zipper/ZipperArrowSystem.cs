@@ -215,8 +215,9 @@ namespace JunctionRules.Zipper
                 float mergeStart = MergeGroups.MergeStart(em, lane, m_Lanes, out bool found);
                 if (!found) settled = false;
                 float sed = mergeStart * curve.m_Length;
-                var src = new ArrowSource(MergeArrowLayout.Lateral(ToP3(curve.m_Bezier.a), tPos, tDir));
-                var pieces = new List<Bez3> { ToBez(curve.m_Bezier) };
+                Bez3 nodeBez = ToBez(curve.m_Bezier);
+                var src = new ArrowSource(MergeArrowLayout.LateralAtMerge(nodeBez, mergeStart, tPos, tDir));   // side + in-line test at the merge point
+                var pieces = new List<Bez3> { nodeBez };
                 src.Add(0, 0f, sed, SpanKind.Junction);   // the merging node lane up to the merge point
                 MergeGroups.WalkBack(em, node, lane, sed, planFrom, kMaxScanLanes, m_Scan, m_Temp);
                 foreach (MergeGroups.ScanLane s in m_Scan)
@@ -325,6 +326,8 @@ namespace JunctionRules.Zipper
                         mat.SetVector(s_MeshSize, new float4(a.Size, 0f));
                         mat.SetFloat(s_DecalLayerMask, math.asfloat((int)decal.m_LayerMask));
                         a.Priority = decal.m_RendererPriority;
+                        // as stock (ManagedBatchSystem: template.shader.renderQueue + DecalProperties.m_RendererPriority)
+                        mat.renderQueue = mat.shader.renderQueue + decal.m_RendererPriority;
                     }
                     a.Materials[i] = mat;
                 }
@@ -383,7 +386,7 @@ namespace JunctionRules.Zipper
                 if (!Wanted(m_InCity) || !MeshesAlive(m_Left) || !MeshesAlive(m_Right)) return;
                 foreach (Camera cam in cameras)
                 {
-                    if (cam == null || cam.cameraType == CameraType.Preview) continue;
+                    if (cam == null || (cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView)) continue;   // as PaintGpu
                     Draw(cam, m_Left, m_LeftBatch);
                     Draw(cam, m_Right, m_RightBatch);
                 }

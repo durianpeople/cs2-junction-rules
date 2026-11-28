@@ -175,10 +175,11 @@ A save with boxes still loads after a rollback or with the mod removed (section 
 
 ## 3. What can take a box
 
-**Junction** = a `Game.Net.Node` with `Game.Net.Road`, at ground level, with **3 or more road arms** (a road edge that
+**Junction** = a `Game.Net.Node` with `Game.Net.Road`, at any height (ground, bridge deck, elevated road or tunnel), with **3 or more road arms** (a road edge that
 starts or ends at the node). Excluded, with the reason the tool logs:
 
-> 1.11.0 (JR-T-070): "at ground level" and the elevated / tunnel row below no longer apply; bridges, elevated roads and tunnels take boxes.
+> 1.11.0 (JR-T-070): bridges, elevated roads and tunnels take boxes (the old elevated / tunnel refusal is gone); use the
+> underground view (the elevation keys in the tool) to point at a tunnel junction.
 
 | Excluded | Why |
 |---|---|
@@ -186,7 +187,6 @@ starts or ends at the node). Excluded, with the reason the tool logs:
 | 2 road arms | a mid-road node, not a junction (an entrance box is the tool there) |
 | road + paths only | a path joining a road is a crossing, not a junction |
 | any highway arm (RoadFlags.UseHighwayRules) | no box on highways (the brief) |
-| any elevated / tunnel arm, or node Elevation not ~0 | bridges, elevated roads, tunnels |
 | roundabout (Roundabout component / node composition flag) | the box would cover the island |
 | level crossing (node composition flag) | rail runs through it; the game's own rail rules apply |
 | node with an Owner | part of a building's / asset's own network (not the city's road) |
@@ -197,7 +197,7 @@ curve nearest the middle of the lot front (lot depth x 4 m forward of the buildi
 371-385, 455-458, 505-509; BuildingUtils.CalculateFrontPosition 88-92). The game itself never connects a building to an
 elevated / tunnel edge (358-361) or a Raised / Lowered side (375-381). Excluded: a sub-building / extension (pick the
 main building: the tool does that when you point at the extension), no road access, access on a path / track, highway,
-elevated / tunnel road, access on a road the building owns (its own sub-net inside its site; JR-T-007-r), a building that stands on the road itself (CanBeOnRoad / CanBeOnRoadArea without CanBeRoadSide),
+access on a road the building owns (its own sub-net inside its site; JR-T-007-r), a building that stands on the road itself (CanBeOnRoad / CanBeOnRoadArea without CanBeRoadSide),
 an access inside a junction's node area.
 
 ## 4. Box shapes

@@ -135,7 +135,9 @@ namespace JunctionRules.Boxes
             // 1.0.3 (JR-T-023): + Terrain, so a cursor on the pavement / driveway / verge / lot between road and building has a
             // ground point (Boxes/BoxTargeting.PickAt). The game ranks a terrain hit just behind a net or object at the same
             // spot (Game.Common/RaycastSystem RaycastTerrainJob: distance + 1 / ray length), so road and building hits win as before.
-            m_ToolRaycastSystem.typeMask = TypeMask.Net | TypeMask.StaticObjects | TypeMask.Terrain;
+            // 1.11.0 (JR-T-070 F1): in the underground view the terrain above a tunnel must not beat the tunnel road, so the
+            // terrain is dropped there, as the stock Default / Net / Bulldoze tool systems do.
+            m_ToolRaycastSystem.typeMask = underground ? TypeMask.Net | TypeMask.StaticObjects : TypeMask.Net | TypeMask.StaticObjects | TypeMask.Terrain;
             m_ToolRaycastSystem.netLayerMask = Layer.Road;
         }
 

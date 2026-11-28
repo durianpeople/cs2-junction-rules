@@ -50,6 +50,19 @@ namespace JunctionRules.Tests
             Check(ANear(MergeArrowLayout.Lateral(new P3(-1, 0, 0), o, new P3(0, 0, 1)), -1f), "lateral: mirrored point is left (-)");
             Check(ANear(MergeArrowLayout.Lateral(new P3(1, 0, 0), o, new P3(0, 0, -1)), -1f), "lateral: same point, opposite travel direction is left");
             Check(ANear(MergeArrowLayout.Lateral(new P3(1, 7, 5), o, new P3(0, 3, 4)), 1f), "lateral ignores height and distance along");
+            // nit 4: side and in-line test at the merge point. A lane that starts 4 m left of the target line on a bend but
+            // crosses to 1.75 m right of it before it meets the other sources merges from the right.
+            var mTgt = new P3(0, 0, 0); var mDir = new P3(0, 0, 1);
+            var swing = new Bez3(new P3(-4, 0, -40), new P3(-4, 0, -25), new P3(1.75f, 0, -15), new P3(1.75f, 0, -10));
+            float atA = MergeArrowLayout.Lateral(swing.A, mTgt, mDir), atMerge = MergeArrowLayout.LateralAtMerge(swing, 1f, mTgt, mDir);
+            Check(atA < -3.9f && ANear(atMerge, 1.75f), "nit 4: lateral taken at the merge point (+1.75 m), not at bezier.a (-4 m)");
+            ArrowCurve[] cm = MergeArrowLayout.Curves(new[] { atMerge, -1.75f });
+            Check(cm[0] == ArrowCurve.Left && cm[1] == ArrowCurve.Right, "nit 4: the swinging lane curves left (from its merge-point side)");
+            var inl = new Bez3(new P3(-3.5f, 0, -40), new P3(-3.5f, 0, -30), new P3(0.2f, 0, -20), new P3(0.2f, 0, -10));
+            ArrowCurve[] ci = MergeArrowLayout.Curves(new[] { MergeArrowLayout.LateralAtMerge(inl, 1f, mTgt, mDir), 3.5f });
+            Check(ci[0] == ArrowCurve.Right, "nit 4: in-line test at the merge point (0.2 m there, -3.5 m at bezier.a): toward the other lane");
+            Check(ANear(MergeArrowLayout.LateralAtMerge(swing, 2f, mTgt, mDir), atMerge) && ANear(MergeArrowLayout.LateralAtMerge(swing, -1f, mTgt, mDir), atA)
+                && ANear(MergeArrowLayout.LateralAtMerge(swing, float.NaN, mTgt, mDir), MergeArrowLayout.Lateral(swing.Point(0.5f), mTgt, mDir)), "nit 4: merge offset clamped 0..1, NaN = middle");
 
             // --- direction (pure geometry: the same rule for left- and right-hand traffic)
             ArrowCurve[] c = MergeArrowLayout.Curves(new[] { -1.75f, 1.75f });
@@ -190,6 +203,9 @@ namespace JunctionRules.Tests
             if (!File.Exists(sysPath) || !File.Exists(corePath)) return;
             string sys = StripComments(File.ReadAllText(sysPath));
             string core = StripComments(File.ReadAllText(corePath));
+            Check(sys.Contains("MergeArrowLayout.LateralAtMerge(nodeBez, mergeStart, tPos, tDir)") && !sys.Contains("Lateral(ToP3(curve.m_Bezier.a)"), "nit 4: the system takes the lateral at the merge point, not at bezier.a");
+            Check(sys.Contains("mat.renderQueue = mat.shader.renderQueue + decal.m_RendererPriority;"), "nit 2: arrow material render queue = shader queue + decal priority (stock)");
+            Check(sys.Contains("cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView") && !sys.Contains("cam.cameraType == CameraType.Preview"), "nit 3: arrows drawn only into Game and SceneView cameras (as PaintGpu)");
 
             // No save entities: the arrows are drawn, never placed. No structural change, no component write, no
             // serialised component, no game object.
