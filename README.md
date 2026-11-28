@@ -68,8 +68,9 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
   from 1.7.0 people on a road pavement also wait for a car still coming along the road or the car park lanes to that
   access, early enough for it to stop (a faster car is seen from further back, up to 100 m; a car driving straight past
   is ignored), keep waiting while a car pulling out or in still spans the pavement, wait at the near edge of a drive
-  rather than on its other lane, and ignore cars on another floor of a car park. Cars still always stop for anyone in
-  their way.
+  rather than on its other lane, and ignore cars on another floor of a car park; from 1.8.1 a drive's check of the
+  cars coming may be used for one more frame (1/60 s) before it is made again (never after a road or building change).
+  Cars still always stop for anyone in their way.
 - Pets and other animals on pavements and crossings now follow every people rule: they pass a standing car after the people-pass wait, give way at unmarked crossings and keep building accesses clear, at their own speed. The why readout names them 'animal'.
 
 **Unboxed junctions** behave like normal junctions: a turning vehicle may enter and wait inside for space in its

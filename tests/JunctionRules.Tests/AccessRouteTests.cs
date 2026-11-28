@@ -498,6 +498,8 @@ namespace JunctionRules.Tests
             public Action<RCar> OnDwell;
             /// <summary>JR-T-061: the car's level (world y).</summary>
             public float Y;
+            /// <summary>JR-T-065b: the car as a corridor build saw it (a reused corridor reads its build, never the live car).</summary>
+            public RCar Snap() => (RCar)MemberwiseClone();
 
             public float Braking => V * V / 10f + V * (4f / 15f);
             public float Look => 1.0f + V * 0.8f + V * V / 8f;
@@ -528,6 +530,8 @@ namespace JunctionRules.Tests
             public float S, Speed;
             public bool Pet, Done, HeldOnce;
             public int Lane;
+            /// <summary>JR-T-065b: the walker's update slice (sliced runs: updated on frames with frame index % slices == Slot).</summary>
+            public int Slot;
             public AccessCorridor.WalkerState St;
             public bool Has;
             public float Waited, ClampWait;
@@ -571,6 +575,7 @@ namespace JunctionRules.Tests
                 }
             }
 
+            public MCor Clone() => (MCor)MemberwiseClone();
             public bool Near(float x, float z, float pad) => x >= MinX - pad && x <= MaxX + pad && z >= MinZ - pad && z <= MaxZ + pad;
         }
 
@@ -629,6 +634,8 @@ namespace JunctionRules.Tests
             public double StopSpanFree, WalkersDone, MouthCalls, CarsChecked, MouthClosed;
             /// <summary>JR-T-061: occupied entries by walkers the max wait / hard cap had released (the kept 20 s rule, not the finder).</summary>
             public int EnteredReleased;
+            /// <summary>JR-T-065b: mouth keys served from the previous update's build (not in KeysBuilt / Built), of them closed.</summary>
+            public double ReuseHits, ReusedClosed;
 
             public void Add(RouteResult o)
             {
@@ -642,6 +649,7 @@ namespace JunctionRules.Tests
                 Steps += o.Steps; Built += o.Built; RouteBuilt += o.RouteBuilt; RoutePts += o.RoutePts; Judged += o.Judged; Searches += o.Searches;
                 KeysBuilt += o.KeysBuilt; MouthBuilds += o.MouthBuilds; RouteBuilds += o.RouteBuilds; RouteCapped += o.RouteCapped;
                 PlannedWalkers += o.PlannedWalkers; PlannedKeys += o.PlannedKeys; Dropped += o.Dropped; PhaseTicks += o.PhaseTicks;
+                ReuseHits += o.ReuseHits; ReusedClosed += o.ReusedClosed;
             }
 
             public int EnteredAll => Entered[0] + Entered[1] + Entered[2];
@@ -737,7 +745,15 @@ namespace JunctionRules.Tests
         /// "Entered occupied" is measured the same way under both: a walker stepping into a car's route corridor (rear .. spot /
         /// road) while that car closes it for them (Core RouteCloses), split by the scene's zone at their position.
         /// </summary>
-        internal static RouteResult RouteRun(RouteScene sc, int seed, int ver, float seconds = 600f, int mode = ModeEager, int routeCap = AccessCorridor.MaxRouteBuildsPerFrame, List<string> trace = null, int finder = FinderIdeal)
+        /// <remarks>
+        /// JR-T-065b: slices = 1 (default) updates every walker each 16 frames, cars stepping 16 frames (all earlier rows); slices = 16
+        /// is the system's update slicing: one model step per frame (cars step 1/60 s), the walkers of slice frame % 16 judged and
+        /// moved by their 16-frame step. reuseFrames (phased modes): a mouth key built at frame F is served from that build at F+1
+        /// (age 1 .. reuseFrames - 1; AccessCorridor.ReuseFrames) unless netChange(frame) (the system's static-cache drop) or its car
+        /// is gone; the reused corridor reads the car as built (RCar.Snap). reuseFrames = 1 never reuses (the 1.8.0 path).
+        /// </remarks>
+        internal static RouteResult RouteRun(RouteScene sc, int seed, int ver, float seconds = 600f, int mode = ModeEager, int routeCap = AccessCorridor.MaxRouteBuildsPerFrame, List<string> trace = null, int finder = FinderIdeal,
+            int slices = 1, int reuseFrames = 1, Func<uint, bool> netChange = null, Action<string> reuseDecided = null, int slotShift = 0)
         {
             // JR-T-061: two levels meet only within the height band (the truth for every version: a car on another deck is no conflict)
             bool Level(float a, float b) => PavementRoute.SameLevel(a, b);
@@ -1016,9 +1032,15 @@ namespace JunctionRules.Tests
             int steps = (int)(seconds / RDt);
             var routeCors = new List<MCor>();
             var cors = new List<MCor>();
-            for (int step = 0; step < steps; step++, frame += 16)
+            // JR-T-065b: the car step (RDt unsliced) and the frames per model step; the last update's mouth builds (reuse source)
+            float cdt = slices == 1 ? RDt : RDt / slices;
+            uint fstep = (uint)(16 / slices);
+            int walkerSeq = 0;
+            var prevMouth = new Dictionary<long, (MCor M, RCar Live, uint Frame)>();
+            for (int step = 0; step < steps * slices; step++, frame += fstep)
             {
-                float t = step * RDt;
+                float t = step * cdt;
+                bool InSlice(RWalker x) => slices == 1 || x.Slot == step % slices;
                 // spawn cars (start clear) and walkers
                 for (int k = 0; k < sc.Cars.Count; k++)
                 {
@@ -1044,7 +1066,7 @@ namespace JunctionRules.Tests
                             for (int p = 0; p < 2; p++)
                             {
                                 var path = RPath.Of(new[] { (f.x + 0.5f * p, f.z + 1.6f), (f.x + 0.5f * p, f.z + 14f) }, 1f, (x, z) => 1);
-                                walkers.Add(new RWalker { Path = path, Speed = 1.2f, Lane = 99 });
+                                walkers.Add(new RWalker { Path = path, Speed = 1.2f, Lane = 99, Slot = (walkerSeq++ + slotShift) % slices });
                                 res.Walkers++;
                             }
                         };
@@ -1056,7 +1078,7 @@ namespace JunctionRules.Tests
                     if (t < nextWalk[k]) continue;
                     var tpl = sc.Walkers[k];
                     bool pet = rng.NextDouble() < tpl.PetShare;
-                    walkers.Add(new RWalker { Path = tpl.Path(rng), Speed = pet ? 1.1f : 1.15f + 0.3f * (float)rng.NextDouble(), Pet = pet, Lane = k, Y = k < sc.WalkerY.Count ? sc.WalkerY[k] : 0f });
+                    walkers.Add(new RWalker { Path = tpl.Path(rng), Speed = pet ? 1.1f : 1.15f + 0.3f * (float)rng.NextDouble(), Pet = pet, Lane = k, Y = k < sc.WalkerY.Count ? sc.WalkerY[k] : 0f, Slot = (walkerSeq++ + slotShift) % slices });
                     res.Walkers++;
                     if (pet) res.Pets++;
                     nextWalk[k] = t + Exp(tpl.Every);
@@ -1163,7 +1185,7 @@ namespace JunctionRules.Tests
                 if (phased)
                 {
                     // 1. collect (serial, walker order): keys classified on first encounter (the route cap keeps 1.6.8's order)
-                    var live = walkers.Where(x => !x.Done).ToList();
+                    var live = walkers.Where(x => !x.Done && InSlice(x)).ToList();
                     var needs = new List<long>[live.Count];
                     for (int wi = 0; wi < live.Count; wi++)
                     {
@@ -1177,13 +1199,58 @@ namespace JunctionRules.Tests
                     CorridorPlan.Plan(needs, k => k < RouteKeyBase, routeCap, plannedKeys, plannedKinds);
                     // 2. build every key once (parallel; a corridor reads only the cars, never a walker)
                     var cs = new MCor[plannedKeys.Count];
-                    Parallel.For(0, plannedKeys.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => cs[i] = BuildKey(plannedKeys[i], plannedKinds[i]));
-                    for (int i = 0; i < cs.Length; i++) { built[plannedKeys[i]] = cs[i]; CountBuild(plannedKinds[i], cs[i]); }
+                    // JR-T-065b: a mouth key built last update (age 1) is served from that build (Core CorridorPlan.Reusable / CarGone)
+                    var reused = new bool[plannedKeys.Count];
+                    bool reuseOk = reuseFrames > 1 && CorridorPlan.ReuseAllowed(netChange != null && netChange(frame));
+                    if (reuseOk)
+                        for (int i = 0; i < cs.Length; i++)
+                            if (plannedKinds[i] == CorridorPlan.Mouth && prevMouth.TryGetValue(plannedKeys[i], out var pe)
+                                && CorridorPlan.Reusable(true, true, true, frame, pe.Frame, reuseFrames) && !CorridorPlan.CarGone(pe.M != null, pe.M == null || !pe.Live.Done))
+                            { cs[i] = pe.M; reused[i] = true; }
+                    Parallel.For(0, plannedKeys.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => { if (!reused[i]) cs[i] = BuildKey(plannedKeys[i], plannedKinds[i]); });
+                    for (int i = 0; i < cs.Length; i++)
+                    {
+                        built[plannedKeys[i]] = cs[i];
+                        if (reused[i]) { res.ReuseHits++; if (cs[i] != null) res.ReusedClosed++; }
+                        else CountBuild(plannedKinds[i], cs[i]);
+                    }
+                    if (reuseFrames > 1)
+                    {
+                        // the next update's source: this update's mouth corridors (a reused one keeps its build frame), the car as built
+                        var next = new Dictionary<long, (MCor M, RCar Live, uint Frame)>();
+                        for (int i = 0; i < cs.Length; i++)
+                        {
+                            if (plannedKinds[i] != CorridorPlan.Mouth) continue;
+                            if (reused[i]) { next[plannedKeys[i]] = prevMouth[plannedKeys[i]]; continue; }
+                            MCor m = cs[i], snap = null;
+                            if (m != null) { snap = m.Clone(); snap.Car = m.Car.Snap(); }
+                            next[plannedKeys[i]] = (snap, m?.Car, frame);
+                        }
+                        prevMouth = next;
+                    }
                     // 3. judge every walker (parallel; a judgement reads the walker's own state and the corridors)
                     judged = new RJudge[live.Count];
                     Parallel.For(0, live.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, wi =>
                         judged[wi] = JudgeWalker(live[wi], needs[wi].Select(k => built[k]).Where(m => m != null)));
                     res.PhaseTicks += phaseClock.ElapsedTicks;
+                    // JR-T-065b (the R = 2 explanation, off the clock): the judgements a reused corridor decided, i.e. that differ from a
+                    // fresh build of the same keys this frame (the finder counters are put back: the shadow builds are not the run's)
+                    if (reuseDecided != null && reused.Any(x => x))
+                    {
+                        var fresh = new Dictionary<long, MCor>(built);
+                        double mc = res.MouthCalls, ck = res.CarsChecked, mcl = res.MouthClosed;
+                        for (int i = 0; i < cs.Length; i++) if (reused[i]) fresh[plannedKeys[i]] = MouthCor((int)plannedKeys[i]);
+                        res.MouthCalls = mc; res.CarsChecked = ck; res.MouthClosed = mcl;
+                        for (int wi = 0; wi < live.Count; wi++)
+                        {
+                            bool usesReused = false;
+                            foreach (long k in needs[wi]) for (int i = 0; i < cs.Length; i++) if (reused[i] && plannedKeys[i] == k) usesReused = true;
+                            if (!usesReused) continue;
+                            RJudge jf = JudgeWalker(live[wi], needs[wi].Select(k => fresh[k]).Where(m => m != null)), jr = judged[wi];
+                            if (jf.Best != jr.Best || jf.Key != jr.Key || jf.Fam != jr.Fam || jf.Limit != jr.Limit || jf.StopFree != jr.StopFree || jf.Any != jr.Any)
+                                reuseDecided($"{step}: fresh {jf.Best} key {jf.Key} limit {jf.Limit:R} | reused {jr.Best} key {jr.Key} limit {jr.Limit:R}");
+                        }
+                    }
                 }
                 IEnumerable<MCor> Lazy(RWalker w)
                 {
@@ -1206,7 +1273,7 @@ namespace JunctionRules.Tests
                 int ord = 0;
                 foreach (var w in walkers)
                 {
-                    if (w.Done) continue;
+                    if (w.Done || !InSlice(w)) continue;
                     var p0 = w.Path.At(w.S);
                     float remain = w.Path.Len - w.S;
                     RJudge jw = phased ? judged[walkerIndex[w]] : JudgeWalker(w, mode == ModeSerialLazy ? Lazy(w) : cors);
@@ -1336,7 +1403,7 @@ namespace JunctionRules.Tests
                     {
                         float d = c.GiveWayS - c.S;
                         if (d < stopAt) { stopAt = d; blocker = null; }
-                        if (d < 0.4f && c.V < 0.3f) c.GiveWayLeft -= RDt;
+                        if (d < 0.4f && c.V < 0.3f) c.GiveWayLeft -= cdt;
                     }
                     if (c.DwellS >= 0f && !c.Dwelt)
                     {
@@ -1345,18 +1412,18 @@ namespace JunctionRules.Tests
                         if (d < 0.4f && c.V < 0.3f)
                         {
                             if (!c.Dwelling) { c.Dwelling = true; c.OnDwell?.Invoke(c); }
-                            c.DwellLeft -= RDt;
+                            c.DwellLeft -= cdt;
                             if (c.DwellLeft <= 0f) { c.Dwelt = true; c.Dwelling = false; }
                         }
                     }
                     float vmax = c.Path.KindAt(c.S) == 0 ? c.VRoad : c.VLot;
                     float vt = Math.Min(vmax, (float)Math.Sqrt(2f * 4f * Math.Max(0f, stopAt)));
-                    c.V = Math.Max(0f, Math.Min(vt, c.V + 2f * RDt));
+                    c.V = Math.Max(0f, Math.Min(vt, c.V + 2f * cdt));
                     // the game never pushes: no move that puts a walker into the car's body (the car stops for them)
                     if (c.V > 0f)
                     {
                         var fr = c.Front;
-                        float s1 = c.S + c.V * RDt;
+                        float s1 = c.S + c.V * cdt;
                         foreach (var w in walkers)
                         {
                             if (w.Done) continue;
@@ -1367,12 +1434,12 @@ namespace JunctionRules.Tests
                         }
                     }
                     c.Blocker = c.V < 0.5f ? blocker : null;
-                    if (c.V < 0.5f && blocker != null) { res.CarHeldSteps++; c.StoodWalker += RDt; }
+                    if (c.V < 0.5f && blocker != null) { res.CarHeldSteps++; c.StoodWalker += cdt; }
                     else if (c.V >= 0.5f) c.StoodWalker = 0f;
-                    c.S += c.V * RDt;
+                    c.S += c.V * cdt;
                     if (c.S >= c.Path.Len) { c.Done = true; res.Cars++; }
                 }
-                if (step % 64 == 0) { cars.RemoveAll(c => c.Done); walkers.RemoveAll(w => w.Done); }
+                if (step % (64 * slices) == 0) { cars.RemoveAll(c => c.Done); walkers.RemoveAll(w => w.Done); }
             }
             foreach (var c in cars)
                 if (!c.Done)
