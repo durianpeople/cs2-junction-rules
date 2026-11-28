@@ -129,6 +129,36 @@ namespace JunctionRules.Paint
         private List<MarkingHider.Group> m_MarkGroups = new List<MarkingHider.Group>();
         private int m_MarkVersion = -1;
 
+        // ------------------------------------------------------------------ JR-T-074: incremental rebuild, shape cache, off-thread solve
+        /// <summary>Solved shapes by input fingerprint (Core/BoxSolve.cs). Kept across loads (the key holds every solver input).</summary>
+        private readonly ShapeCache m_Cache = new ShapeCache();
+        /// <summary>Worker threads for the solves the cache does not have (managed C#, no ECS access).</summary>
+        private readonly BoxSolveQueue m_Queue = new BoxSolveQueue();
+        /// <summary>Per box, the fingerprint its last gather submitted: a worker result is applied only to boxes still expecting it.</summary>
+        private readonly PendingSolves<Box> m_Pending = new PendingSolves<Box>();
+        private readonly Dictionary<Box, PendingCtx> m_PendingCtx = new Dictionary<Box, PendingCtx>();
+        /// <summary>The gathered (main-thread) half of a box waiting for its solve.</summary>
+        private sealed class PendingCtx
+        {
+            public BoxShapes.Shape Shape;
+            public string ExitSource;
+            public List<string> ExitNotes;
+            public BoxFacts.Access Access;
+            public V2 BuildingPos;
+        }
+        /// <summary>Box -> its drawn group of the last regroup (BoxMerge group: merged, touching, exit-junction bridge).</summary>
+        private Dictionary<Box, int> m_GroupOf = new Dictionary<Box, int>();
+        /// <summary>A BoxStore add / remove: re-read the saved boxes and rebuild only the changed ones and their groups.</summary>
+        private bool m_ResolveIncremental;
+        /// <summary>Joint exit-box windows (JointBoxes) waiting for a worker; their last good outline is kept meanwhile.</summary>
+        private readonly HashSet<ShapeKey> m_JointWanted = new HashSet<ShapeKey>();
+        private readonly Dictionary<string, List<V3>> m_LastJoint = new Dictionary<string, List<V3>>();
+        private bool m_RegroupDue;
+        private float m_LastRegroup;
+        private int m_OffThreadBatch;
+        /// <summary>Worker results arriving close together are drawn together, at most this often (s), until all are in.</summary>
+        private const float RegroupEverySeconds = 0.25f;
+
         // ------------------------------------------------------------------ control (settings call these; never throw)
 
         /// <summary>Settings changed (toggle, mode, layers): turns the system on or off and marks what to redo.</summary>
@@ -210,7 +240,7 @@ namespace JunctionRules.Paint
                 s_SavedPresent = true;   // re-counted by the resolve that follows
                 YellowBoxPaintSystem s = s_Instance;
                 if (s == null) return;
-                if (s.m_Active) s.m_NeedResolve = true;
+                if (s.m_Active) s.m_ResolveIncremental = true;   // JR-T-074: only the changed boxes and their groups
                 else ApplySettings();
             }
             catch (Exception e) { Fail("taking the tool's change", e); }
@@ -367,6 +397,7 @@ namespace JunctionRules.Paint
             MergedBoxes.Clear();
             m_Tracked.Clear();
             m_Pace.Cancel();   // 1.9.0 (JR-T-064f review): a pass over the old city's boxes stops here (no misleading "rebuilt" log)
+            CancelSolves();    // JR-T-074: the old city's worker results are dropped
             m_PassBoxes = new List<Box>();
             m_Hider.Forget();   // 0.4.4: the old city's lanes / objects went with it
             PublishParking();
@@ -408,12 +439,27 @@ namespace JunctionRules.Paint
             MergedBoxes.Clear();
             m_Tracked.Clear();
             m_Pace.Cancel();   // 1.9.0 (JR-T-064f)
+            CancelSolves();    // JR-T-074
             m_PassBoxes = new List<Box>();
             m_NeedSettledRebuild = false;
             m_TriangleCount = 0;
             PublishParking();
             s_Status = "off";
             if (wasActive && why != null) Mod.log.Info("yellow box painting OFF (" + why + "); nothing drawn, nothing left behind");
+        }
+
+        /// <summary>JR-T-074: drops every queued / running solve (its result never applies) and every waiting box. The cache stays.</summary>
+        private void CancelSolves()
+        {
+            m_Queue.Cancel();
+            m_Pending.Clear();
+            m_PendingCtx.Clear();
+            m_JointWanted.Clear();
+            m_LastJoint.Clear();
+            m_GroupOf = new Dictionary<Box, int>();
+            m_RegroupDue = false;
+            m_ResolveIncremental = false;
+            m_OffThreadBatch = 0;
         }
 
         private void Subscribe()
@@ -483,11 +529,21 @@ namespace JunctionRules.Paint
                 {
                     step = "finding the test list nodes";
                     m_NeedResolve = false;
+                    m_ResolveIncremental = false;   // JR-T-074: a full resolve covers the tool's change too
+                    m_Pending.Clear();              // new Box objects: results still arriving only fill the cache
+                    m_PendingCtx.Clear();
                     ResolveAll();
                     m_NeedRebuildAll = true;
                     if (!m_TestOn && !s_SavedPresent) { Deactivate("paint test off and no saved boxes"); return; }
                 }
                 bool changed = false;
+                if (m_ResolveIncremental)
+                {
+                    step = "taking the tool's box change";
+                    m_ResolveIncremental = false;
+                    ResolveIncremental();
+                    changed = true;
+                }
                 // 1.9.0 (JR-T-064f, review finding 3): "rebuild every box" no longer runs in one frame (1.9.0 shapes take
                 // 15-50 ms each: 1-3 s for a city's boxes, once per slider tick). A slider move waits until the slider
                 // settles; then the pass rebuilds boxes until PacedRebuild.BudgetMs is spent per frame (at least one box),
@@ -521,7 +577,9 @@ namespace JunctionRules.Paint
                             foreach (Box b in m_Boxes) saved |= b.Kind != BoxKind.ListJunction;
                             s_SavedPresent = saved;
                         }
-                        Mod.log.Info($"yellow boxes: {m_PassBoxes.Count} box(es) rebuilt over {m_PassFrames} frame(s), {m_PassTotalMs:0} ms in all, worst frame {m_PassWorstMs:0.0} ms");
+                        int solving = m_Pending.Count;
+                        Mod.log.Info($"yellow boxes: {m_PassBoxes.Count} box(es) rebuilt over {m_PassFrames} frame(s), {m_PassTotalMs:0} ms in all, worst frame {m_PassWorstMs:0.0} ms"
+                            + (solving > 0 ? $", {solving} shape(s) solving off-thread (old paint kept until each is ready)" : ""));
                         m_PassBoxes = new List<Box>();
                         changed = true;
                     }
@@ -531,9 +589,22 @@ namespace JunctionRules.Paint
                     step = "checking for road edits";
                     changed |= CheckEdits();
                 }
+                // JR-T-074: finished worker solves (current inputs only) go into the cache and onto their boxes
+                step = "taking the off-thread shapes";
+                m_Queue.Drain(OnSolved);
+                float nowRg = UnityEngine.Time.realtimeSinceStartup;
+                bool waiting = m_Pending.Count > 0 || m_JointWanted.Count > 0;
+                if (m_RegroupDue && (!waiting || nowRg - m_LastRegroup >= RegroupEverySeconds)) changed = true;
+                if (!waiting && m_OffThreadBatch > 0)
+                {
+                    Mod.log.Info($"yellow boxes: {m_OffThreadBatch} shape(s) solved off-thread and drawn");
+                    m_OffThreadBatch = 0;
+                }
                 if (changed)
                 {
                     step = "merging touching boxes";
+                    m_RegroupDue = false;
+                    m_LastRegroup = nowRg;
                     Regroup();
                     step = "uploading the boxes";
                     Upload();
@@ -732,6 +803,67 @@ namespace JunctionRules.Paint
         }
 
         /// <summary>
+        /// JR-T-074 (fix 1): the tool added or removed saved boxes (BoxStore.Changed). The saved boxes are read again, but a
+        /// box that was there before keeps its Box (its shape, edges, tracking); only the added boxes and the survivors of a
+        /// removed box's drawn group are rebuilt (Core/IncrementalRebuild.Plan), never every box. The test-list boxes stay.
+        /// </summary>
+        private void ResolveIncremental()
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            var old = new List<Box>(m_Boxes);
+            var byKey = new Dictionary<(BoxKind, Entity, Entity, ExitKey), Box>();
+            var list = new List<Box>();
+            foreach (Box b in old)
+            {
+                if (b.Kind == BoxKind.ListJunction) list.Add(b);
+                else if (!b.Dropped) byKey[(b.Kind, b.Building, b.Node, b.Key)] = b;
+            }
+            m_Boxes.Clear();
+            ResolveSaved();
+            for (int i = 0; i < m_Boxes.Count; i++)
+            {
+                Box n = m_Boxes[i];
+                var k = (n.Kind, n.Building, n.Node, n.Key);
+                if (byKey.TryGetValue(k, out Box o)) { m_Boxes[i] = o; byKey.Remove(k); }
+            }
+            m_Boxes.AddRange(list);
+            foreach (Box gone in byKey.Values) { m_Pending.Forget(gone); m_PendingCtx.Remove(gone); }
+            List<Box> plan = IncrementalRebuild.Plan(old, m_Boxes, m_GroupOf);
+            foreach (Box b in plan) if (!b.Dropped) RebuildBox(b);
+            int dropped = m_Boxes.RemoveAll(x => x.Dropped);
+            bool saved = false;
+            foreach (Box b in m_Boxes) saved |= b.Kind != BoxKind.ListJunction;
+            s_SavedPresent = saved;
+            int added = 0;
+            var oldSet = new HashSet<Box>(old);
+            foreach (Box b in m_Boxes) if (!oldSet.Contains(b)) added++;
+            Mod.log.Info($"yellow boxes: tool change: +{added} / -{byKey.Count} box(es), {plan.Count} rebuilt (of {m_Boxes.Count}){(dropped > 0 ? $", {dropped} dropped" : "")}, {(Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency:0.0} ms");
+        }
+
+        /// <summary>
+        /// JR-T-074 (fix 3), main thread: one finished worker solve. Cached (unless the worker threw), then applied to every
+        /// box whose current inputs still have that fingerprint (a box re-gathered, removed or reloaded meanwhile is not
+        /// touched: Core PendingSolves). A joint exit window waiting for it triggers a regroup.
+        /// </summary>
+        private void OnSolved(BoxSolveQueue.Done d)
+        {
+            if (!d.Crashed) m_Cache.Put(d.Key, d.Result);
+            m_Meter.AddOffThread();
+            if (m_JointWanted.Remove(d.Key) && !d.Crashed) m_RegroupDue = true;
+            foreach (Box b in m_Pending.Accept(d.Key))
+            {
+                if (!m_PendingCtx.TryGetValue(b, out PendingCtx ctx)) continue;
+                m_PendingCtx.Remove(b);
+                if (b.Dropped) continue;
+                BoxShapes.Finish(ctx.Shape, d.Result.Copy());
+                if (b.Kind == BoxKind.SavedEntrance) ApplyEntrance(b, ctx);
+                else ApplyJunction(b, ctx.Shape, $"solved off-thread in {d.Ms:0.000} ms");
+                m_OffThreadBatch++;
+                m_RegroupDue = true;
+            }
+        }
+
+        /// <summary>
         /// 0.4.3 (owner ruling 2): a 0.4.0-0.4.2 building box (one box at the lot-front middle, no exit key) moves to the
         /// building's exit nearest the old box centre (Building.m_RoadEdge at m_CurvePosition; Core/BuildingExit.cs
         /// ExitRules.Migrate): a driveway / spawn-location / fallback exit gets the key; an exit through the building's own
@@ -868,15 +1000,26 @@ namespace JunctionRules.Paint
 
         // ------------------------------------------------------------------ box building (read-only reads)
 
+        /// <summary>
+        /// JR-T-074: gathers the box's inputs (main thread, ECS reads) and takes its shape from the cache, or hands the solve
+        /// to a worker; meanwhile the box keeps its old outline (no flicker) and OnSolved applies the new one.
+        /// </summary>
         private void RebuildBox(Box b)
         {
             long t0 = Stopwatch.GetTimestamp();
+            m_Pending.Forget(b);
+            m_PendingCtx.Remove(b);
+            List<V3> oldOutline = b.Outline;
+            AreaTriangleData[] oldTris = b.Tris;
+            Bounds3 oldBounds = b.Bounds;
+            bool oldWindow = b.HasWindow;
+            bool pending = false;
             b.Tris = Array.Empty<AreaTriangleData>();
             b.Outline = null;
             b.Edges.Clear();
             try
             {
-                if (b.Kind == BoxKind.SavedEntrance) { RebuildEntrance(b); return; }
+                if (b.Kind == BoxKind.SavedEntrance) { pending = RebuildEntrance(b); return; }
                 if (b.Node == Entity.Null) return;
                 EntityManager em = EntityManager;
                 if (b.Kind == BoxKind.SavedJunction)
@@ -895,35 +1038,62 @@ namespace JunctionRules.Paint
                     }
                 }
                 // 0.4.2: the shape comes from Boxes/BoxShapes.cs (shared with the tool's hover outline), read-only.
-                BoxShapes.Shape shape = BoxShapes.Junction(em, b.Node, m_Config.Geometry.KerbInset, CurrentMargin);
+                BoxShapes.Shape shape = BoxShapes.GatherJunction(em, b.Node, m_Config.Geometry.KerbInset, CurrentMargin, out JunctionSolveInput input);
                 foreach (Entity e in shape.Sources) { m_Tracked.Add(e); if (e != b.Node) b.Edges.Add(e); }
                 m_Tracked.Add(b.Node);
                 if (shape.Failure == "node gone") { Mod.log.Info($"yellow box paint test: {b.Label}: node gone; skipped"); return; }
                 b.LastPos = shape.Position;
-                var notes = new List<string>(shape.Notes);
-                if (shape.Arms < 2) { Mod.log.Info($"yellow box paint test: {b.Label}: {shape.Arms} arm(s), no box"); return; }
-                if (shape.Outline == null)
+                if (input == null) { ApplyJunction(b, shape, null); return; }
+                ShapeKey key = input.Fingerprint();
+                if (m_Cache.TryGet(key, out SolveResult hit))
                 {
-                    // 0.4.2: no hull fallback any more (a hull is not the straight-sided box and can cover pavement)
-                    Mod.log.Warn($"yellow box paint test: {b.Label}: node {b.Node}: no box: straight-sided outline failed ({shape.Failure})" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
+                    BoxShapes.Finish(shape, hit);
+                    m_Meter.AddCacheHit();
+                    ApplyJunction(b, shape, "shape from the cache");
                     return;
                 }
-                if (m_Config.Diag.TestSquare > 0)
-                {
-                    // diag.testSquare: one plain square on the node instead of the box (rules out the outline/hatch geometry); never merged.
-                    var sq = new BoxPaintResult { Ok = true, Rect = new BoxRect { LenU = m_Config.Diag.TestSquare, LenV = m_Config.Diag.TestSquare } };
-                    sq.Pieces.Add(PaintDiagParams.Square(b.LastPos, m_Config.Diag.TestSquare));
-                    b.Tris = ToTriangles(sq, m_Config.Render, m_Config.Diag, out b.Bounds);
-                    notes.Add($"diag.testSquare: drawing a {m_Config.Diag.TestSquare} m square on the node instead of the box");
-                }
-                b.Outline = shape.Outline;
-                long ticks = Stopwatch.GetTimestamp() - t0;
-                Mod.log.Info($"yellow box paint test: {b.Label}: node {b.Node} at {b.LastPos}, {shape.Arms} arms, outline {shape.Outline.Count} pts / {BoxPaintGeometry.SignedArea(shape.Outline):0.0} m2, solved in {ticks * 1000.0 / Stopwatch.Frequency:0.000} ms" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
+                m_Queue.Submit(key, input);   // false = the same inputs are already being solved: that result serves this box too
+                m_Pending.Expect(b, key);
+                m_PendingCtx[b] = new PendingCtx { Shape = shape };
+                pending = true;
             }
             finally
             {
+                if (pending && !b.Dropped)
+                {
+                    // keep painting the old shape until the new one is ready
+                    b.Outline = oldOutline;
+                    b.Tris = oldTris;
+                    b.Bounds = oldBounds;
+                    b.HasWindow = oldWindow;
+                }
                 m_Meter.AddRebuild(Stopwatch.GetTimestamp() - t0);
             }
+        }
+
+        /// <summary>JR-T-074: a junction box's solved shape onto the box (the 1.11.0 logs and diag square); 'how' = where the shape came from (null: no solve).</summary>
+        private void ApplyJunction(Box b, BoxShapes.Shape shape, string how)
+        {
+            b.Tris = Array.Empty<AreaTriangleData>();
+            b.Outline = null;
+            var notes = new List<string>(shape.Notes);
+            if (shape.Arms < 2) { Mod.log.Info($"yellow box paint test: {b.Label}: {shape.Arms} arm(s), no box"); return; }
+            if (shape.Outline == null)
+            {
+                // 0.4.2: no hull fallback any more (a hull is not the straight-sided box and can cover pavement)
+                Mod.log.Warn($"yellow box paint test: {b.Label}: node {b.Node}: no box: straight-sided outline failed ({shape.Failure})" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
+                return;
+            }
+            if (m_Config.Diag.TestSquare > 0)
+            {
+                // diag.testSquare: one plain square on the node instead of the box (rules out the outline/hatch geometry); never merged.
+                var sq = new BoxPaintResult { Ok = true, Rect = new BoxRect { LenU = m_Config.Diag.TestSquare, LenV = m_Config.Diag.TestSquare } };
+                sq.Pieces.Add(PaintDiagParams.Square(b.LastPos, m_Config.Diag.TestSquare));
+                b.Tris = ToTriangles(sq, m_Config.Render, m_Config.Diag, out b.Bounds);
+                notes.Add($"diag.testSquare: drawing a {m_Config.Diag.TestSquare} m square on the node instead of the box");
+            }
+            b.Outline = shape.Outline;
+            Mod.log.Info($"yellow box paint test: {b.Label}: node {b.Node} at {b.LastPos}, {shape.Arms} arms, outline {shape.Outline.Count} pts / {BoxPaintGeometry.SignedArea(shape.Outline):0.0} m2, {how ?? "solved"}" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
         }
 
         /// <summary>
@@ -936,7 +1106,8 @@ namespace JunctionRules.Paint
         /// <summary>0.4.8 review (G9 F2): buildings already warned about an undrawn saved lot-front box (once per session).</summary>
         private readonly HashSet<Entity> m_FallbackWarned = new HashSet<Entity>();
 
-        private void RebuildEntrance(Box b)
+        /// <returns>true = the shape is being solved off-thread (OnSolved applies it)</returns>
+        private bool RebuildEntrance(Box b)
         {
             EntityManager em = EntityManager;
             b.HasWindow = false;
@@ -953,7 +1124,7 @@ namespace JunctionRules.Paint
                     var have = new List<string>();
                     foreach (var x in entrances) have.Add(x.C.Key.ToString());
                     DropSaved(b, $"entrance {b.Key} not found any more (building entrances now: {(have.Count == 0 ? "none" : string.Join(", ", have))})");
-                    return;
+                    return false;
                 }
             }
             else if (b.Key.ExitKind == ExitKind.Fallback && !BoxFacts.FindExit(exits, b.Key, out _))
@@ -968,14 +1139,14 @@ namespace JunctionRules.Paint
                     + (fate == SavedFallbackFate.Marker ? $"{exits.Count} real exit(s) and {entrances.Count} entrance(s), none boxed by it"
                        : "the building has no real car exit or entrance: nothing drawn or obeyed (remove it with the tool on the building)")
                     + (exitNotes.Count > 0 ? "; notes: " + string.Join("; ", exitNotes) : ""));
-                return;
+                return false;
             }
             else if (!BoxFacts.FindExit(exits, b.Key, out exit))
             {
                 var have = new List<string>();
                 foreach (var x in exits) have.Add(x.C.Key.ToString());
                 DropSaved(b, $"exit {b.Key} not found any more (building exits now: {(have.Count == 0 ? "none" : string.Join(", ", have))})");
-                return;
+                return false;
             }
             if (!exit.C.Key.Equals(b.Key))
             {
@@ -995,13 +1166,38 @@ namespace JunctionRules.Paint
                 b.Edges.Add(ed.m_Start); b.Edges.Add(ed.m_End);
                 m_Tracked.Add(ed.m_Start); m_Tracked.Add(ed.m_End);
             }
-            if (!BoxSelection.ExitOk(f, out string why)) { DropSaved(b, "building exit no longer valid: " + why); return; }
+            if (!BoxSelection.ExitOk(f, out string why)) { DropSaved(b, "building exit no longer valid: " + why); return false; }
             BoxFacts.GetFrame(em, b.Building, out V2 buildingPos, out _);
-            BoxShapes.Shape shape = BoxShapes.Entrance(em, a, m_Config.Geometry.KerbInset, m_Config.Geometry.EntranceLength, CurrentMargin, buildingPos);   // 0.4.4: building side of a median
+            // 0.4.4: building side of a median; JR-T-074: gather here, solve from the cache or on a worker
+            BoxShapes.Shape shape = BoxShapes.GatherEntrance(em, a, m_Config.Geometry.KerbInset, m_Config.Geometry.EntranceLength, CurrentMargin, buildingPos, double.NaN, double.NaN, out EntranceSolveInput input);
             b.LastPos = shape.Position;
+            var ctx = new PendingCtx { Shape = shape, ExitSource = exit.C.Source.ToString(), ExitNotes = exitNotes, Access = a, BuildingPos = buildingPos };
+            if (input == null) { ApplyEntrance(b, ctx); return false; }
+            ShapeKey key = input.Fingerprint();
+            if (m_Cache.TryGet(key, out SolveResult hit))
+            {
+                BoxShapes.Finish(shape, hit);
+                m_Meter.AddCacheHit();
+                ApplyEntrance(b, ctx);
+                return false;
+            }
+            m_Queue.Submit(key, input);
+            m_Pending.Expect(b, key);
+            m_PendingCtx[b] = ctx;
+            return true;
+        }
+
+        /// <summary>JR-T-074: an exit / entrance box's solved shape onto the box (the 1.11.0 fields and logs).</summary>
+        private void ApplyEntrance(Box b, PendingCtx ctx)
+        {
+            BoxShapes.Shape shape = ctx.Shape;
+            b.HasWindow = false;
+            b.Outline = null;
+            b.Tris = Array.Empty<AreaTriangleData>();
             if (shape.Outline == null) { Mod.log.Warn($"yellow boxes: {b.Label}: building {b.Building}: not painted: {shape.Failure}" + (shape.Notes.Count > 0 ? "; notes: " + string.Join("; ", shape.Notes) : "")); return; }
             var notes = new List<string>(shape.Notes);
-            notes.AddRange(exitNotes);
+            notes.AddRange(ctx.ExitNotes);
+            BoxFacts.Access a = ctx.Access;
             b.Outline = shape.Outline;
             b.EdgeKey = SortedKeys.KeyOf(a.Edge.Index, a.Edge.Version);
             b.Carriageways = shape.Carriageways;
@@ -1009,8 +1205,8 @@ namespace JunctionRules.Paint
             b.WinFrom = shape.From;
             b.WinTo = shape.To;
             b.Access = a;
-            b.BuildingPos = buildingPos;
-            Mod.log.Info($"yellow boxes: {b.Label}: exit source {exit.C.Source}; box on edge {a.Edge} at {b.LastPos}, {shape.To - shape.From:0.0} m x {(shape.Divided ? "kerb to median" : "kerb to kerb")}, outline {shape.Outline.Count} pts" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
+            b.BuildingPos = ctx.BuildingPos;
+            Mod.log.Info($"yellow boxes: {b.Label}: exit source {ctx.ExitSource}; box on edge {a.Edge} at {b.LastPos}, {shape.To - shape.From:0.0} m x {(shape.Divided ? "kerb to median" : "kerb to kerb")}, outline {shape.Outline.Count} pts" + (notes.Count > 0 ? "; notes: " + string.Join("; ", notes) : ""));
         }
 
         // ------------------------------------------------------------------ 0.4.4: merged drawing (JR-T-011)
@@ -1043,6 +1239,12 @@ namespace JunctionRules.Paint
             }
             BoxMergeParams prm = BoxMergeParams.ForMargin(CurrentMargin);
             List<MergedBoxGroup> groups = BoxMerge.Merge(inputs, prm);
+            // JR-T-074: which drawn group each box is in (a removed box's group mates are rebuilt: Core/IncrementalRebuild)
+            var gof = new Dictionary<Box, int>();
+            for (int gi = 0; gi < groups.Count; gi++)
+                foreach (int m in groups[gi].Members)
+                    if (m >= 0 && m < inputBoxes.Count) gof[inputBoxes[m]] = gi;
+            m_GroupOf = gof;
             var cache = new Dictionary<string, DrawnGroup>();
             int merged = 0, reused = 0;
             foreach (MergedBoxGroup g in groups)
@@ -1091,17 +1293,36 @@ namespace JunctionRules.Paint
                 boxes.Add(b);
                 windows.Add(new ExitWindow(b.EdgeKey, b.Carriageways, b.WinFrom, b.WinTo));
             }
-            if (boxes.Count < 2) return result;
+            if (boxes.Count < 2) { m_LastJoint.Clear(); return result; }
             EntityManager em = EntityManager;
             // 0.4.10 (G20): per box, the outcome of its chain (for the per-pair decision log below)
             var chainOf = new Dictionary<int, (bool Fits, string Why, double From, double To)>();
+            bool anyPending = false;
+            var liveJoint = new HashSet<string>();
             foreach (var chain in ExitBoxWindows.Chains(windows, ExitBands.MergeGapMetres))
             {
                 Box first = boxes[chain.Members[0]];
-                BoxShapes.Shape shape = BoxShapes.Entrance(em, first.Access, m_Config.Geometry.KerbInset, m_Config.Geometry.EntranceLength, CurrentMargin, first.BuildingPos,
-                    chain.From, chain.To);
                 var labels = new List<string>();
                 foreach (int m in chain.Members) labels.Add(boxes[m].Label);
+                string jkey = string.Join("|", labels);
+                liveJoint.Add(jkey);
+                // JR-T-074: the joint solve also comes from the cache or a worker; meanwhile the last joint outline is kept
+                BoxShapes.Shape shape = BoxShapes.GatherEntrance(em, first.Access, m_Config.Geometry.KerbInset, m_Config.Geometry.EntranceLength, CurrentMargin, first.BuildingPos,
+                    chain.From, chain.To, out EntranceSolveInput jin);
+                if (jin != null)
+                {
+                    ShapeKey jk = jin.Fingerprint();
+                    if (m_Cache.TryGet(jk, out SolveResult jhit)) { BoxShapes.Finish(shape, jhit); m_Meter.AddCacheHit(); }
+                    else
+                    {
+                        m_Queue.Submit(jk, jin);
+                        m_JointWanted.Add(jk);
+                        anyPending = true;
+                        if (m_LastJoint.TryGetValue(jkey, out List<V3> last))
+                            foreach (int m in chain.Members) result[boxes[m]] = new List<V3>(last);
+                        continue;
+                    }
+                }
                 string sig = first.EdgeKey + "|" + chain.From.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "|" + chain.To.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "|" + (shape.Outline != null);
                 bool log = m_JointLogged.Add(sig);
                 foreach (int m in chain.Members) chainOf[m] = (shape.Outline != null, shape.Failure, chain.From, chain.To);
@@ -1111,10 +1332,15 @@ namespace JunctionRules.Paint
                     continue;
                 }
                 foreach (int m in chain.Members) result[boxes[m]] = new List<V3>(shape.Outline);
+                m_LastJoint[jkey] = shape.Outline;
                 if (log) Mod.log.Info($"yellow boxes: {chain.Members.Count} boxes within {ExitBands.MergeGapMetres:0.0} m on edge {first.Access.Edge} built as ONE box, window {chain.From:0.0}..{chain.To:0.0} m ({string.Join("; ", labels)})");
             }
             // 0.4.10 (G20, owner: "you said within 2 m it will be merged but this is not"): one line per neighbouring pair on a
             // road (gap below ExitBoxWindows.LogPairsWithin), merged or not and why; once per decision.
+            var staleJoint = new List<string>();
+            foreach (string k in m_LastJoint.Keys) if (!liveJoint.Contains(k)) staleJoint.Add(k);
+            foreach (string k in staleJoint) m_LastJoint.Remove(k);
+            if (anyPending) return result;   // JR-T-074: decide (and log) the pairs once every joint solve is in
             foreach (var pr in ExitBoxWindows.Neighbours(windows, ExitBoxWindows.LogPairsWithin))
             {
                 bool inChain = chainOf.TryGetValue(pr.B, out var co) && chainOf.ContainsKey(pr.A);

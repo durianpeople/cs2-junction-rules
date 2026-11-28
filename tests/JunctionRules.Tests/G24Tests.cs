@@ -91,7 +91,8 @@ namespace JunctionRules.Tests
             }
             // Lane dashes, arrows, centre lines, prefab text are never shape inputs: only marked crosswalks and stop / give-way lines.
             string bs = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "JunctionRules", "Boxes", "BoxShapes.cs"));
-            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("CarriagewayOutline.BuildStraight(arms, centre, markings, margin, conflicts, signals, BoxStore.Keep)") /* 1.9.0 (JR-T-064): + the kerb clearance (JR-T-064f: KerbKeep = clearance + paint spill) */,
+            Check(bs.Contains("if ((f & PedestrianLaneFlags.Crosswalk) == 0) continue;") && bs.Contains("Markings = markings, Margin = margin, Paths = paths, Signals = signals, Keep = BoxStore.Keep,") /* JR-T-074: snapshot in BoxShapes, solved in Core/BoxSolve.cs */
+                && System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "JunctionRules", "Core", "BoxSolve.cs")).Contains("CarriagewayOutline.BuildStraight(Arms, Centre, Markings, Margin, conflicts, Signals, Keep)") /* 1.9.0 (JR-T-064): + the kerb clearance (JR-T-064f: KerbKeep = clearance + paint spill) */,
                 "shape markings = marked crosswalks + stop / give-way lines (the owner's list): other road markings may lie under a box (hidden by the setting)");
             // A box with no marking past its kerb lines keeps its shape exactly (the 0.4.7 / 0.4.8 shapes stay cm for cm).
             var plain = CW.BuildStraight(Synth(deg, H, 20, 6, 3, new[] { false, true, false, true }), o, null, 0.5, null, false, KerbKeep.At(0));
