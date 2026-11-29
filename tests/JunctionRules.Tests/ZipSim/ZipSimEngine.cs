@@ -442,7 +442,7 @@ namespace JunctionRules.Tests.ZipSim
                 {
                     // JR-T-077: distances brought to this frame (cars move once per 16 frames in their own slice)
                     int moved = ZipPlanner.FramesSinceMove(m_Frame, (uint)c.Slice);
-                    m_Dist[i].Add(ZipPlanner.DistanceNow(c.D, c.V, moved)); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
+                    m_Dist[i].Add(ZipPlanner.Advance(c.D, c.V, moved)); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
                     m_Moved[i].Add(moved);
                 }
             }
