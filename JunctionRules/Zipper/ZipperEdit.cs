@@ -28,6 +28,24 @@ namespace JunctionRules.Zipper
             return changed;
         }
 
+        /// <summary>
+        /// JR-T-084: sets the zipper's look-up distance and/or arrow interval (m, null = keep; clamped, whole metres) on
+        /// every link into the target (ZipperStore.SetValues), shared by the tool's panel and the API's ZipperSet; logs
+        /// with the caller's prefix when something changed. False when nothing is saved into the target.
+        /// </summary>
+        internal static bool SetValues(EntityManager em, Entity node, LaneEndId target, float? lookAhead, float? arrowInterval, string who, out bool changed)
+        {
+            int before = ZipperStore.Revision;
+            bool any = ZipperStore.SetValues(em, node, target, lookAhead, arrowInterval);
+            changed = ZipperStore.Revision != before;
+            if (changed)
+                Mod.log.Info($"{who}: node {node.Index} zipper into {target}: " +
+                    (lookAhead.HasValue ? $"look-up distance {ZipperLimits.LookAhead(lookAhead.Value):0} m" : "") +
+                    (lookAhead.HasValue && arrowInterval.HasValue ? ", " : "") +
+                    (arrowInterval.HasValue ? $"arrow interval {ZipperLimits.ArrowInterval(arrowInterval.Value):0} m" : ""));
+            return any;
+        }
+
         /// <summary>The node's zipper connection into the target key from the saved state now, or null.</summary>
         internal static ZipperConnection ConnectionInto(EntityManager em, Entity node, ulong targetKey)
         {

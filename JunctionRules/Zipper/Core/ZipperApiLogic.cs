@@ -47,6 +47,17 @@ namespace JunctionRules.Zipper
         public string Action = "add";
     }
 
+    /// <summary>JR-T-084: a parsed ZipperSet request (a value not given stays as it is).</summary>
+    public sealed class ZipSetRequest
+    {
+        public int NodeIndex;
+        public int NodeVersion = -1;
+        public ZipLaneRef Target;
+        public bool HasLookAhead, HasArrowInterval;
+        /// <summary>As requested (m), before clamping.</summary>
+        public double LookAhead, ArrowInterval;
+    }
+
     /// <summary>A parsed ZipperList filter: one node, or BoxApi's spatial filter (all / x,z,radius / bbox).</summary>
     public struct ZipFilter
     {
@@ -85,7 +96,9 @@ namespace JunctionRules.Zipper
 
     public static class ZipperApiLogic
     {
-        public const int ZipperApiVersion = 1;
+        /// <summary>1 = JR-T-081 (list/add/remove/preview); 2 = JR-T-084 (1.12.0): ZipperSet and per-zipper
+        /// "lookAhead" / "arrowInterval" in every ZIPPER (additive).</summary>
+        public const int ZipperApiVersion = 2;
 
         public static readonly string[] PreviewActions = { "add", "remove" };
 
@@ -165,6 +178,60 @@ namespace JunctionRules.Zipper
             req = r;
             reason = null;
             return true;
+        }
+
+        /// <summary>
+        /// JR-T-084: {"node":..,"target":ref,"lookAhead":m?,"arrowInterval":m?}: at least one value, each a finite number
+        /// (metres); "sources" / "action" are refused (a value belongs to the whole zipper into the target).
+        /// </summary>
+        public static bool ParseSet(string json, out ZipSetRequest req, out string reason)
+        {
+            req = null;
+            if (!Json.TryParse(json, out JsonValue v, out string err)) { reason = "request is not valid JSON: " + err; return false; }
+            if (v == null || !v.IsObject) { reason = "request must be a JSON object {\"node\":..,\"target\":\"I:V/L\",\"lookAhead\":m,\"arrowInterval\":m}"; return false; }
+            var r = new ZipSetRequest();
+            if (!v.Has("node")) { reason = "give \"node\": the junction (index, \"index:version\" or {\"index\",\"version\"})"; return false; }
+            if (!ParseIdValue(v.Get("node"), out r.NodeIndex, out r.NodeVersion, out string why)) { reason = "\"node\": " + why; return false; }
+            if (!v.Has("target")) { reason = "give \"target\": the lane the zipper merges into, from lanesOut (\"edgeIndex:edgeVersion/laneIndex\")"; return false; }
+            if (!ParseLaneRef(v.Get("target"), out r.Target, out why)) { reason = "\"target\": " + why; return false; }
+            if (v.Has("sources") || v.Has("action")) { reason = "ZipperSet takes no \"sources\" or \"action\": the values belong to the whole zipper into the target"; return false; }
+            if (!OptionalMetres(v, "lookAhead", out r.HasLookAhead, out r.LookAhead, out reason)) return false;
+            if (!OptionalMetres(v, "arrowInterval", out r.HasArrowInterval, out r.ArrowInterval, out reason)) return false;
+            if (!r.HasLookAhead && !r.HasArrowInterval)
+            {
+                reason = $"give \"lookAhead\" ({ZipperLimits.PlanFromMin:0}-{ZipperLimits.PlanFromMax:0} m) and/or \"arrowInterval\" ({ZipperLimits.ArrowIntervalMin:0}-{ZipperLimits.ArrowIntervalMax:0} m)";
+                return false;
+            }
+            req = r;
+            reason = null;
+            return true;
+        }
+
+        private static bool OptionalMetres(JsonValue v, string name, out bool has, out double value, out string reason)
+        {
+            has = false; value = 0; reason = null;
+            JsonValue x = v.Get(name);
+            if (x == null || x.Kind == JsonKind.Null) return true;
+            if (x.Kind != JsonKind.Number || !x.TryFinite(out value)) { reason = $"\"{name}\" must be a number of metres"; return false; }
+            has = true;
+            return true;
+        }
+
+        /// <summary>JR-T-084: the look-up distance ZipperSet stores for a requested value (clamped 50-250, whole metres);
+        /// <paramref name="adjusted"/> = it differs from the request.</summary>
+        public static float SetLookAhead(double requested, out bool adjusted)
+        {
+            float used = ZipperLimits.LookAhead((float)requested);
+            adjusted = used != requested;
+            return used;
+        }
+
+        /// <summary>JR-T-084: the arrow interval ZipperSet stores (clamped 10-100, whole metres).</summary>
+        public static float SetArrowInterval(double requested, out bool adjusted)
+        {
+            float used = ZipperLimits.ArrowInterval((float)requested);
+            adjusted = used != requested;
+            return used;
         }
 
         /// <summary>ZipperList filter: null / "" / {} = all; {"node":..}; {"x","z","radius"}; {"minX","minZ","maxX","maxZ"}.</summary>
@@ -284,6 +351,11 @@ namespace JunctionRules.Zipper
             if (active) return $"Zipper on: {matched} lanes take turns into this lane.";
             return "Zipper lane saved. Add a second lane into this lane to start the zipper.";
         }
+
+        /// <summary>JR-T-084: after setting a zipper's values (tool panel and API).</summary>
+        public static string AfterSet(bool changed, float lookAhead, float arrowInterval) =>
+            (changed ? "Zipper updated: " : "No change: ") +
+            $"look-up distance {lookAhead.ToString("0", CultureInfo.InvariantCulture)} m, arrows every {arrowInterval.ToString("0", CultureInfo.InvariantCulture)} m.";
 
         /// <summary>After removing a link: <paramref name="left"/> = links still saved into the target.</summary>
         public static string AfterRemove(bool left, bool active, int matched)

@@ -298,6 +298,7 @@ namespace JunctionRules.Tests
             ("ApiRepoTests", ApiRepoTests),
             ("ZipperApiParseTests", ZipperApiParseTests),
             ("ZipperApiDecisionTests", ZipperApiDecisionTests),
+            ("ZipperApiSetTests", ZipperApiSetTests),
             ("ZipperApiRepoTests", ZipperApiRepoTests),
             ("ZipperRecordTests", ZipperRecordTests),
             ("ZipperValueTests", ZipperValueTests),

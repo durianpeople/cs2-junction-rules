@@ -39,7 +39,16 @@ namespace JunctionRules.Api
     ///     not_saved (remove, nothing saved), no_such_lane / wrong_side (+ laneEnds {sources,targets}), not_found, bad_target.
     ///   ZipperPreview({"node","target","sources"(,"action":"add"|"remove")}) -> the same without writing, plus
     ///     for, would ("add"|"remove"|"refuse"), wouldApply, error/reason on a refusal, after {sources,matched,active,status}.
+    ///   ZipperSet({"node","target","lookAhead"?: m,"arrowInterval"?: m})   (JR-T-084, ZipperApiVersion 2)
+    ///     -> {ok,...,action:"zipper_set",zipperApiVersion,enabled,node,position,target,applied:"immediate",changed,
+    ///         lookAhead,arrowInterval (the values now), adjusted:{lookAhead?: requested, arrowInterval?: requested}
+    ///         (only values that were clamped to the range / rounded to whole metres), message, zipper:ZIPPER}
+    ///     At least one value. Look-up distance 50-250 m (how far before the merge point the zipper plans the cars, also
+    ///     how far back the merge arrows go), arrow interval 10-100 m; both whole metres, set on every link of the zipper.
+    ///     Refusals: bad_target (bad request), not_found (node), not_saved (no zipper into that target at the node).
     ///   ZIPPER = {node,position:[x,z],target,targetPresent,active,matched,status ok|partial|waiting|broken,
+    ///             lookAhead,arrowInterval (m, the values in use; JR-T-084), lookAheadSaved,arrowIntervalSaved (false =
+    ///             a zipper saved before 1.12.0 that uses the former global value / 25 m until it is edited),
     ///             sources:[{lane,state active|inactive|broken,realLane:"I:V"|null}]}
     /// enabled = the master switch (setting "Zipper merge"); links are kept and edited while it is off, cars ignore them.
     /// </summary>
@@ -51,6 +60,8 @@ namespace JunctionRules.Api
         public static string ZipperAdd(string json) => Run("zipper_add", json, s => ZipperEditCore("zipper_add", "add", s, false));
         public static string ZipperRemove(string json) => Run("zipper_remove", json, s => ZipperEditCore("zipper_remove", "remove", s, false));
         public static string ZipperPreview(string json) => Run("zipper_preview", json, s => ZipperEditCore("zipper_preview", null, s, true));
+        /// <summary>JR-T-084 (ZipperApiVersion 2): sets a zipper's look-up distance and/or arrow interval.</summary>
+        public static string ZipperSet(string json) => Run("zipper_set", json, ZipperSetCore);
 
         private static bool ZipperEnabled => Mod.Settings != null && Mod.Settings.ZipperOn;
 
@@ -124,6 +135,8 @@ namespace JunctionRules.Api
             j.Name("position").BeginArray().Value(p.x, 2).Value(p.z, 2).EndArray();
             j.Prop("target", Ref(c.Target)).Prop("targetPresent", c.TargetPresent).Prop("active", c.Active).Prop("matched", c.Matched)
              .Prop("status", ZipperApiLogic.StatusName(st));
+            j.Prop("lookAhead", (int)c.LookAhead).Prop("arrowInterval", (int)c.ArrowInterval)
+             .Prop("lookAheadSaved", c.LookAheadDm != 0).Prop("arrowIntervalSaved", c.ArrowIntervalDm != 0);
             j.Name("sources").BeginArray();
             foreach (ZipperSource s in c.Sources)
             {
@@ -269,6 +282,42 @@ namespace JunctionRules.Api
             o2.Name("zipper");
             if (now != null) WriteConnection(em, o2, now); else o2.Null();
             return o2.EndObject().ToString();
+        }
+
+        // ------------------------------------------------------------------ set (JR-T-084)
+
+        private static string ZipperSetCore(string json)
+        {
+            const string action = "zipper_set";
+            if (!ZipperApiLogic.ParseSet(json, out ZipSetRequest req, out string bad)) return ZipError(action, BoxApiErrors.BadTarget, bad);
+            EntityManager em = Em;
+            Entity node = Find(em, req.NodeIndex, req.NodeVersion, ComponentType.ReadOnly<Game.Net.Node>());
+            if (node == Entity.Null) return ZipError(action, BoxApiErrors.NotFound, NoNode(req.NodeIndex, req.NodeVersion));
+            var conns = new List<ZipperConnection>();
+            ZipperConnections.Build(em, node, conns);
+            ZipperConnection conn = null;
+            foreach (ZipperConnection c in conns)
+                if (req.Target.Matches(c.Target.Edge.Index, c.Target.Edge.Version, c.Target.Lane)) { conn = c; break; }
+            if (conn == null) return ZipError(action, ZipperApiErrors.NotSaved, $"no zipper is saved into {req.Target} at junction {Id(node)} (ZipperList shows the saved ones)");
+            bool adjLook = false, adjInterval = false;
+            float? look = req.HasLookAhead ? ZipperApiLogic.SetLookAhead(req.LookAhead, out adjLook) : (float?)null;
+            float? interval = req.HasArrowInterval ? ZipperApiLogic.SetArrowInterval(req.ArrowInterval, out adjInterval) : (float?)null;
+            ZipperEdit.SetValues(em, node, conn.Target, look, interval, "zipper API", out bool changed);
+            ZipperConnection now = ZipperEdit.ConnectionInto(em, node, conn.TargetKey) ?? conn;
+            JsonOut j = ZipBegin(true, action);
+            float3 p = NodePos(em, node);
+            j.Prop("node", Id(node));
+            j.Name("position").BeginArray().Value(p.x, 2).Value(p.z, 2).EndArray();
+            j.Prop("target", Ref(conn.Target)).Prop("applied", "immediate").Prop("changed", changed)
+             .Prop("lookAhead", (int)now.LookAhead).Prop("arrowInterval", (int)now.ArrowInterval);
+            j.Name("adjusted").BeginObject();
+            if (adjLook) j.Prop("lookAhead", req.LookAhead, 2);
+            if (adjInterval) j.Prop("arrowInterval", req.ArrowInterval, 2);
+            j.EndObject();
+            j.Prop("message", ZipperMessages.AfterSet(changed, now.LookAhead, now.ArrowInterval));
+            j.Name("zipper");
+            WriteConnection(em, j, now);
+            return j.EndObject().ToString();
         }
 
         /// <summary>The target road still meets the node (a removed target's edge may be gone).</summary>

@@ -97,6 +97,24 @@ namespace JunctionRules.Tests
             Check(ZipperMessages.AfterRemove(true, false, 1) == "Zipper lane removed. This lane is no longer a zipper (needs 2 lanes coming in).", "text: removed, inactive");
         }
 
+        /// <summary>JR-T-084: ZipperSet request parsing, clamping and texts.</summary>
+        private static void ZipperApiSetTests()
+        {
+            Check(ZipperApiLogic.ParseSet("{\"node\":\"12:1\",\"target\":\"5:1/2\",\"lookAhead\":180}", out ZipSetRequest q, out string why)
+                  && q.NodeIndex == 12 && q.NodeVersion == 1 && q.Target.Matches(5, 1, 2) && q.HasLookAhead && q.LookAhead == 180 && !q.HasArrowInterval, "set: look-up only");
+            Check(ZipperApiLogic.ParseSet("{\"node\":12,\"target\":\"5/2\",\"arrowInterval\":40}", out q, out why) && !q.HasLookAhead && q.HasArrowInterval && q.ArrowInterval == 40, "set: interval only");
+            Check(ZipperApiLogic.ParseSet("{\"node\":12,\"target\":\"5/2\",\"lookAhead\":100,\"arrowInterval\":null,\"x\":1}", out q, out why) && q.HasLookAhead && !q.HasArrowInterval, "set: null = keep; unknown keys ignored");
+            foreach (string bad in new[] { "{\"node\":12,\"target\":\"5/2\"}", "{\"node\":12,\"target\":\"5/2\",\"lookAhead\":\"120\"}", "{\"node\":12,\"target\":\"5/2\",\"arrowInterval\":true}",
+                "{\"target\":\"5/2\",\"lookAhead\":100}", "{\"node\":12,\"lookAhead\":100}", "{\"node\":12,\"target\":\"5/2\",\"lookAhead\":100,\"sources\":[\"1/1\"]}",
+                "{\"node\":12,\"target\":\"5/2\",\"lookAhead\":100,\"action\":\"add\"}", "[1]", "nope" })
+                Check(!ZipperApiLogic.ParseSet(bad, out _, out why) && !string.IsNullOrEmpty(why), "set refused: " + bad + " -> " + why);
+            Check(ZipperApiLogic.SetLookAhead(180, out bool adj) == 180f && !adj, "set: 180 m kept");
+            Check(ZipperApiLogic.SetLookAhead(400, out adj) == 250f && adj && ZipperApiLogic.SetLookAhead(10, out adj) == 50f && adj, "set: look-up clamped to 50-250 (adjusted)");
+            Check(ZipperApiLogic.SetLookAhead(123.4, out adj) == 123f && adj, "set: look-up rounded to whole metres (adjusted)");
+            Check(ZipperApiLogic.SetArrowInterval(25, out adj) == 25f && !adj && ZipperApiLogic.SetArrowInterval(5, out adj) == 10f && adj && ZipperApiLogic.SetArrowInterval(500, out adj) == 100f && adj, "set: interval clamped to 10-100");
+            Check(ZipperMessages.AfterSet(true, 180f, 30f) == "Zipper updated: look-up distance 180 m, arrows every 30 m." && ZipperMessages.AfterSet(false, 120f, 25f).StartsWith("No change: "), "set: texts");
+        }
+
         private static void ZipperApiRepoTests()
         {
             string root = RepoRoot();
@@ -113,10 +131,14 @@ namespace JunctionRules.Tests
             Check(api.Contains("ZipperConnections.FindLaneEnds(") && tool.Contains("ZipperConnections.FindLaneEnds("), "tool and API use the same lane ends (the tool's dots)");
             // reflection contract
             Check(Regex.IsMatch(api, @"public const int ZipperApiVersion\s*="), "API: ZipperApiVersion is a public const int field");
-            foreach (string m in new[] { "ZipperList(string filterJson)", "ZipperAdd(string json)", "ZipperRemove(string json)", "ZipperPreview(string json)" })
+            foreach (string m in new[] { "ZipperList(string filterJson)", "ZipperAdd(string json)", "ZipperRemove(string json)", "ZipperPreview(string json)", "ZipperSet(string json)" })
                 Check(api.Contains("public static string " + m), "API: public static string " + m);
-            Check(Regex.Matches(api, @"=> Run\(""zipper_").Count == 4, "API: every zipper method runs in the shared Run wrapper (main thread, not_ready, never throws)");
-            Check(ZipperApiLogic.ZipperApiVersion == 1 && BoxApi.ApiVersion == 1, "ApiVersion stays 1 (older bridges keep binding); ZipperApiVersion 1");
+            Check(Regex.Matches(api, @"=> Run\(""zipper_").Count == 5, "API: every zipper method runs in the shared Run wrapper (main thread, not_ready, never throws)");
+            Check(ZipperApiLogic.ZipperApiVersion == 2 && BoxApi.ApiVersion == 1, "ApiVersion stays 1 (older bridges keep binding); ZipperApiVersion 2 (JR-T-084, additive)");
+            // JR-T-084: ZipperSet writes through the shared edit (as the tool's panel); ZIPPER carries the values
+            string tool2 = StripComments(tool), api2 = StripComments(api);
+            Check(api2.Contains("ZipperEdit.SetValues(") && !api2.Contains("ZipperStore.SetValues(") && !tool2.Contains("ZipperStore.SetValues("), "API (and the tool panel) set values through ZipperEdit.SetValues only");
+            Check(api2.Contains(".Prop(\"lookAhead\", (int)c.LookAhead).Prop(\"arrowInterval\", (int)c.ArrowInterval)"), "ZIPPER lists lookAhead and arrowInterval");
         }
     }
 }
