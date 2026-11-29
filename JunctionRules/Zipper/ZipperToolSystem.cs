@@ -318,33 +318,11 @@ namespace JunctionRules.Zipper
         {
             ZipperConnection c = ConnectionInto(target.Key);
             LinkToggle t = ToggleFor(c);
-            if (t == LinkToggle.Remove)
-            {
-                ZipperStore.RemoveLink(em, m_Node, target.Id, m_Source.Id);
-                Mod.log.Info($"zipper tool: node {m_Node.Index} link {m_Source.Id} -> {target.Id} removed");
-            }
-            else
-            {
-                ZipperStore.AddLinks(em, m_Node, target.Id, new[] { m_Source.Id });
-                Mod.log.Info($"zipper tool: node {m_Node.Index} link {m_Source.Id} -> {target.Id} added");
-            }
-            // report the result from the saved state (the source stays picked for the next target, as Traffic)
-            var conns = new List<ZipperConnection>();
-            ZipperConnections.Build(em, m_Node, conns);
-            ZipperConnection now = null;
-            foreach (ZipperConnection x in conns) if (x.TargetKey == target.Key) now = x;
-            if (t == LinkToggle.Remove)
-            {
-                if (now == null) Say("Zipper lane removed. No zipper here now.", TooltipColor.Success);
-                else if (now.Active) Say($"Zipper lane removed. {now.Matched} lanes still take turns here.", TooltipColor.Success);
-                else Say("Zipper lane removed. This lane is no longer a zipper (needs 2 lanes coming in).", TooltipColor.Success);
-                return;
-            }
-            bool real = false;
-            if (now != null) foreach (ZipperSource s in now.Sources) if (s.Key == m_Source.Key) real = s.RealLane != Entity.Null;
-            if (!real) Say("Saved, but the junction has no lane from there to here, so it shows broken (red dashed). Connect the lanes first.", TooltipColor.Warning);
-            else if (now.Active) Say($"Zipper on: {now.Matched} lanes take turns into this lane.", TooltipColor.Success);
-            else Say("Zipper lane saved. Add a second lane into this lane to start the zipper.", TooltipColor.Success);
+            // JR-T-081: the same edit + report as the API (ZipperEdit); the source stays picked for the next target (as Traffic)
+            ZipperEdit.Apply(em, m_Node, target.Id, m_Source.Id, t, "zipper tool");
+            ZipperConnection now = ZipperEdit.ConnectionInto(em, m_Node, target.Key);
+            string text = ZipperEdit.Message(t, now, m_Source.Key, out bool warn);
+            Say(text, warn ? TooltipColor.Warning : TooltipColor.Success);
         }
 
         /// <summary>The broken marker: removes only the links whose lanes are gone (a record without sources goes whole).</summary>
