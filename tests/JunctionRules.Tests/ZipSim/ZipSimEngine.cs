@@ -146,6 +146,7 @@ namespace JunctionRules.Tests.ZipSim
         public bool Crossed;     // passed d = 0
         public int LastSign;     // accel sign (deadband) for flip counting
         public int Flips;
+        public int FlipsAfter;   // flips past the merge point (D <= 0), info
         public bool InHardBrake;
         public float Cap = float.MaxValue;
         public byte Kind;
@@ -181,6 +182,8 @@ namespace JunctionRules.Tests.ZipSim
         public readonly List<float> MergeSpeeds = new List<float>();
         public int HardBrakes;
         public double FlipsMean;
+        /// <summary>Info: mean flips per car counted past the merge point (stock following on the target lane).</summary>
+        public double FlipsAfterMean;
         public int FlipsMax;
         public double FlipsOver1Share;
         public float GapMin = float.MaxValue, GapP10;
@@ -768,7 +771,7 @@ namespace JunctionRules.Tests.ZipSim
                 int sign = a > FlipDeadband ? 1 : a < -FlipDeadband ? -1 : 0;
                 if (sign != 0)
                 {
-                    if (c.LastSign != 0 && sign != c.LastSign) c.Flips++;
+                    if (c.LastSign != 0 && sign != c.LastSign) { c.Flips++; if (c.D <= 0f) c.FlipsAfter++; }
                     c.LastSign = sign;
                 }
                 bool hard = -a > HardDecel;
@@ -901,15 +904,16 @@ namespace JunctionRules.Tests.ZipSim
             M.Minutes = (m_S.Duration - m_S.Warmup) / 60f;
             var all = new List<SimCar>(m_Cars);
             all.AddRange(m_Gone);
-            int n = 0, over1 = 0; long sum = 0;
+            int n = 0, over1 = 0; long sum = 0, after = 0;
             foreach (SimCar c in all)
             {
                 if (c.SpawnT + 5f > m_S.Duration) continue;
-                n++; sum += c.Flips;
+                n++; sum += c.Flips; after += c.FlipsAfter;
                 if (c.Flips > M.FlipsMax) M.FlipsMax = c.Flips;
                 if (c.Flips > 1) over1++;
             }
             M.FlipsMean = n > 0 ? (double)sum / n : 0;
+            M.FlipsAfterMean = n > 0 ? (double)after / n : 0;
             M.FlipsOver1Share = n > 0 ? (double)over1 / n : 0;
             if (m_MergeGaps.Count > 0)
             {
