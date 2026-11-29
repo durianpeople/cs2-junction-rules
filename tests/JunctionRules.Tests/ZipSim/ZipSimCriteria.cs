@@ -11,7 +11,9 @@ namespace JunctionRules.Tests.ZipSim
     /// </summary>
     public static class ZipSimCriteria
     {
-        /// <summary>Upstream stall allowed above the baseline (vehicle-seconds; a handful of updates of noise).</summary>
+        /// <summary>Upstream stall allowed (vehicle-seconds; a handful of updates of sampling noise). Absolute for every
+        /// scenario with a free downstream (the brief: NO upstream stall while the merge is free); only (h) stop-start
+        /// compares with the baseline (+ this tolerance).</summary>
         public const double StallTolerance = 5.0;
         /// <summary>Throughput share of the baseline that must be kept (dense (a): the brief's ">= baseline", 1% noise).</summary>
         public const double ThroughputShare = 0.97, ThroughputShareDense = 0.99;
@@ -30,8 +32,10 @@ namespace JunctionRules.Tests.ZipSim
             CultureInfo ci = CultureInfo.InvariantCulture;
             bool dense = s.Name.StartsWith("a_");
             bool fastBesideSlow = s.Name.StartsWith("b_");
-            if (cur.StallVehSec > off.StallVehSec + StallTolerance)
-                f.Add(string.Format(ci, "upstream stall {0:0.0} veh-s > baseline {1:0.0} + {2}", cur.StallVehSec, off.StallVehSec, StallTolerance));
+            bool stopStart = s.SignalAt >= 0f;
+            double stallMax = stopStart ? off.StallVehSec + StallTolerance : StallTolerance;
+            if (cur.StallVehSec > stallMax)
+                f.Add(string.Format(ci, "upstream stall {0:0.0} veh-s while the merge is free > {1:0.0}", cur.StallVehSec, stallMax));
             double share = dense ? ThroughputShareDense : ThroughputShare;
             if (cur.Throughput < off.Throughput * share)
                 f.Add(string.Format(ci, "throughput {0:0.0}/min < {1:0%} of baseline {2:0.0}", cur.Throughput, share, off.Throughput));
@@ -46,8 +50,10 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "sign flips {0:0.00}/car > {1:0.00}", cur.FlipsMean, flipMean));
             if (cur.FlipsOver1Share > off.FlipsOver1Share + FlipShareTolerance)
                 f.Add(string.Format(ci, "cars with >1 flip {0:0%} > baseline {1:0%} + 5%", cur.FlipsOver1Share, off.FlipsOver1Share));
-            if (cur.Through > 1 && cur.GapMin < 0f)
-                f.Add(string.Format(ci, "min gap at merge {0:0.0} m < 0 (side by side at the merge point)", cur.GapMin));
+            // as close as the game allows, never closer: merge events below the stock-tightest gap (safety 0.1 s, the pair's
+            // speeds) - 0.5 m at most as many as stock itself produces
+            if (cur.TooClose > off.TooClose)
+                f.Add(string.Format(ci, "merge gaps below the stock-tightest gap: {0} > baseline {1} (min {2:0.0} m, p10 {3:0.0} m)", cur.TooClose, off.TooClose, cur.GapMin, cur.GapP10));
             double churn = cur.Minutes > 0 ? (cur.LocksDropped + cur.LocksReversed) / cur.Minutes : 0;
             if (churn > ChurnPerMinute)
                 f.Add(string.Format(ci, "lock churn {0:0.0}/min (dropped {1}, reversed {2}) > {3}", churn, cur.LocksDropped, cur.LocksReversed, ChurnPerMinute));

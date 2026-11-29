@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using JunctionRules.Core;
 using JunctionRules.Zipper;
 
 // JR-T-079: offline zipper simulation harness. A deterministic, game-faithful merge simulator that drives the REAL zipper
@@ -45,22 +46,16 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Overlap "ease off": only while the braking speed stays at or above half the limit.</summary>
         public const float EaseOffLimitShare = 0.5f;
 
-        /// <summary>Colossal.Mathematics.MathUtils.InverseSmoothStep (game dll, decompiled).</summary>
-        public static float InverseSmoothStep(float a, float b, float x)
-        {
-            float t = Saturate((x - a) / (b - a));
-            return 0.5f - (float)Math.Sin(Math.Asin(1f - 2f * t) * (1.0 / 3.0));
-        }
-
         public static float Saturate(float x) => x < 0f ? 0f : x > 1f ? 1f : x;
         public static float Clamp(float x, float lo, float hi) => x < lo ? lo : x > hi ? hi : x;
 
-        /// <summary>VehicleUtils.CalculateSpeedRange (CarData) :645.</summary>
+        /// <summary>VehicleUtils.CalculateSpeedRange (CarData) :645, through the repo's own mirror
+        /// <see cref="StockCarMotion"/> (JunctionRules/Core/ArrivalTime.cs, pinned by ArrivalRepoTests).</summary>
         public static void SpeedRange(CarType c, float v, float ts, out float min, out float max)
         {
-            float y = InverseSmoothStep(c.MaxSpeed, 0f, v) * c.Accel;
-            min = Math.Max(0f, v - c.Braking * ts);
-            max = Math.Min(v + y * ts, Math.Max(min, c.MaxSpeed));
+            StockCarMotion m = StockCarMotion.Of(c.MaxSpeed, c.Accel, c.Braking);
+            min = m.MinNextSpeed(v, ts);
+            max = m.MaxNextSpeed(v, ts);
         }
 
         /// <summary>VehicleUtils.GetDrivingStyle :679 (cars).</summary>
@@ -143,7 +138,9 @@ namespace JunctionRules.Tests.ZipSim
     {
         public float Minutes;
         public int Through;            // cars past the merge point after warmup
-        public int Overtakes;
+        public int Overtakes;          // swaps beyond one car length
+        public int OvertakesStrict;    // swaps beyond 1 m (info)
+        public int TooClose;           // merge events below the stock-tightest gap - tolerance
         public double StallVehSec;
         public int HardBrakes;
         public double FlipsMean;
@@ -158,12 +155,12 @@ namespace JunctionRules.Tests.ZipSim
         public double NegShare => OrderPairs > 0 ? (double)NegPairs / OrderPairs : 0;
 
         public static string Header =>
-            "throughput/min | overtakes | stall veh-s | hard brakes | flips mean/max/>1 | gap min/p10 | locks drop/rev | neg-gap pairs | travel s | backlog";
+            "throughput/min | overtakes >len/>1m | stall veh-s | hard brakes | flips mean/max/>1 | gap min/p10 too-close | locks drop/rev | neg-gap pairs | travel s | backlog";
 
         public string Row() => string.Format(CultureInfo.InvariantCulture,
-            "{0,6:0.0} | {1,4} | {2,7:0.0} | {3,4} | {4:0.00}/{5}/{6:0%} | {7:0.0}/{8:0.0} | {9}/{10} | {11:0.0%} of {12} | {13:0.0} | {14}",
+            "{0,6:0.0} | {1,4}/{15,4} | {2,7:0.0} | {3,4} | {4:0.00}/{5}/{6:0%} | {7:0.0}/{8:0.0} tc{16} | {9}/{10} | {11:0.0%} of {12} | {13:0.0} | {14}",
             Throughput, Overtakes, StallVehSec, HardBrakes, FlipsMean, FlipsMax, FlipsOver1Share,
-            GapMin == float.MaxValue ? 0f : GapMin, GapP10, LocksDropped, LocksReversed, NegShare, OrderPairs, MeanTravel, Backlog);
+            GapMin == float.MaxValue ? 0f : GapMin, GapP10, LocksDropped, LocksReversed, NegShare, OrderPairs, MeanTravel, Backlog, OvertakesStrict, TooClose);
     }
 
     /// <summary>
@@ -176,7 +173,14 @@ namespace JunctionRules.Tests.ZipSim
         public const int PlannerInterval = 4;          // ZipperPlannerSystem.kInterval
         public const float PassNear = 15f;             // ZipperPlannerSystem.kPassNear
         public const float StandingSpeed = 1f;         // ZipperPlannerSystem.kStandingSpeed
-        public const float OvertakeTie = 1f;           // m: a swap counts as an overtake beyond this
+        /// <summary>m: an order swap counts as an overtake only beyond one car length (JR-T-077 rule 4: level within a car
+        /// length keeps order), so level-car jitter is not counted. <see cref="OvertakeTieStrict"/> = the info-only count.</summary>
+        public const float OvertakeTie = ZipState.DefaultLength;
+        public const float OvertakeTieStrict = 1f;
+        /// <summary>Stock-tightest following: the least careful driver's safety time (GetDrivingStyle 0.3 - 0.2).</summary>
+        public const float TightestSafety = 0.1f;
+        /// <summary>m: a merge gap counts as too close only this far below the stock-tightest gap.</summary>
+        public const float TightTolerance = 0.5f;
         public const float StallSpeed = 1f, StallBeyond = 20f;
         public const float HardDecel = 3f;
         public const float FlipDeadband = 0.3f;        // m/s^2
@@ -208,6 +212,7 @@ namespace JunctionRules.Tests.ZipSim
         public readonly Metrics M = new Metrics();
         private readonly List<float> m_MergeGaps = new List<float>();
         private readonly Dictionary<(long, long), int> m_PairSign = new Dictionary<(long, long), int>();
+        private readonly Dictionary<(long, long), int> m_PairSignStrict = new Dictionary<(long, long), int>();
         private SimCar m_LastCrosser;
         private double m_TravelSum;
         private int m_TravelN;
@@ -575,13 +580,35 @@ namespace JunctionRules.Tests.ZipSim
                     M.Through++;
                     m_TravelSum += Time - c.SpawnT; m_TravelN++;
                     if (m_LastCrosser != null && m_Cars.Contains(m_LastCrosser))
-                        m_MergeGaps.Add(-m_LastCrosser.D - m_LastCrosser.Type.Length + c.D);
+                    {
+                        SimCar l = m_LastCrosser;
+                        float gap = -l.D - l.Type.Length + c.D;
+                        m_MergeGaps.Add(gap);
+                        if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) M.TooClose++;
+                    }
                 }
                 m_LastCrosser = c;
             }
             m_Csv?.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:0.000},{1},{2},{3},{4:0.00},{5:0.00},{6},{7}",
                 Time, c.Id, c.Lane, c.Type.Name, c.D, c.V, c.Cap == float.MaxValue ? "" : c.Cap.ToString("0.00", CultureInfo.InvariantCulture), c.Kind));
             if (c.D < -(m_S.Overlap + m_S.Exit)) m_Gone.Add(c);
+        }
+
+        /// <summary>
+        /// The stock-tightest bumper gap behind a leader: the smallest gap at which the stock following rule
+        /// (<see cref="ZipSimGame.FollowSpeed"/>, least careful safety time 0.1 s) still allows the follower its speed.
+        /// </summary>
+        public static float TightestGap(float vLeader, float bLeader, float vFollower, float bFollower)
+        {
+            float safeTs = ZipSimGame.TimeStep + TightestSafety;
+            float lo = 0f, hi = 200f;
+            if (ZipSimGame.FollowSpeed(lo - ZipSimGame.FollowMargin, vLeader, bLeader, bFollower, safeTs) >= vFollower) return 0f;
+            for (int i = 0; i < 40; i++)
+            {
+                float mid = 0.5f * (lo + hi);
+                if (ZipSimGame.FollowSpeed(mid - ZipSimGame.FollowMargin, vLeader, bLeader, bFollower, safeTs) >= vFollower) hi = mid; else lo = mid;
+            }
+            return hi;
         }
 
         /// <summary>The merge area is free: no car in the overlap or the first 10 m past it, none within 2 m before it.</summary>
@@ -604,11 +631,19 @@ namespace JunctionRules.Tests.ZipSim
                     if (x.Lane == y.Lane) continue;
                     if (x.Id > y.Id) { SimCar t = x; x = y; y = t; }
                     float diff = x.D - y.D;
-                    int sign = diff > OvertakeTie ? 1 : diff < -OvertakeTie ? -1 : 0;
-                    if (sign == 0) continue;
                     var key = (x.Id, y.Id);
-                    if (m_PairSign.TryGetValue(key, out int old) && old != sign) M.Overtakes++;
-                    m_PairSign[key] = sign;
+                    int sign = diff > OvertakeTie ? 1 : diff < -OvertakeTie ? -1 : 0;
+                    if (sign != 0)
+                    {
+                        if (m_PairSign.TryGetValue(key, out int old) && old != sign) M.Overtakes++;
+                        m_PairSign[key] = sign;
+                    }
+                    int strict = diff > OvertakeTieStrict ? 1 : diff < -OvertakeTieStrict ? -1 : 0;
+                    if (strict != 0)
+                    {
+                        if (m_PairSignStrict.TryGetValue(key, out int olds) && olds != strict) M.OvertakesStrict++;
+                        m_PairSignStrict[key] = strict;
+                    }
                 }
         }
 
