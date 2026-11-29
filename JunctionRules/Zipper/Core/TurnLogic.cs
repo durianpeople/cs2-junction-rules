@@ -296,6 +296,9 @@ namespace JunctionRules.Zipper
         /// <summary>JR-T-077c: per slot of <see cref="Order"/>, true when the car follows the waiting car <see cref="WaitLeader"/>
         /// (it leaves the slot and may brake firmly, up to <see cref="ZipStock.FirmBrake"/>, as a last resort).</summary>
         public readonly List<bool> Firm = new List<bool>(16);
+        private int m_StepNo;
+        private long[] m_WaitId = new long[0];   // per lane: the front car waiting since m_WaitSince (0 none)
+        private int[] m_WaitSince = new int[0];
 
         /// <summary>Lane whose front car has my-turn (-1 none).</summary>
         public int Turn = -1;
@@ -520,19 +523,23 @@ namespace JunctionRules.Zipper
         {
             int n = m_Dist.Length;
             if (WaitLane >= 0 && (WaitLane >= n || m_Dist[WaitLane].Count == 0 || m_Ids[WaitLane][0] != WaitLeader)) EndWait();
-            if (WaitLane >= 0 || m_Speed == null) return;
+            if (m_Speed == null) return;
+            m_StepNo++;
+            if (m_WaitId.Length != n) { m_WaitId = new long[n]; m_WaitSince = new int[n]; }
             int best = -1, waiting = 0;
             for (int i = 0; i < n; i++)
             {
-                if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin || V((i << 20) | 0) >= WaitSpeed) continue;
+                if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin || V((i << 20) | 0) >= WaitSpeed) { m_WaitId[i] = 0; continue; }
+                if (m_WaitId[i] != m_Ids[i][0]) { m_WaitId[i] = m_Ids[i][0]; m_WaitSince[i] = m_StepNo; }
                 bool other = false;
                 for (int j = 0; j < n; j++) if (j != i && m_Dist[j].Count > 0) other = true;
                 if (!other) continue;
                 waiting++;
                 if (i == Prev) continue;
-                if (best < 0 || m_Dist[i][0] < m_Dist[best][0]) best = i;
+                // the longest-waiting front car first (three or more lanes: round robin in waiting order), ties by distance
+                if (best < 0 || m_WaitSince[i] < m_WaitSince[best] || (m_WaitSince[i] == m_WaitSince[best] && m_Dist[i][0] < m_Dist[best][0])) best = i;
             }
-            if (best < 0 || (Prev < 0 && waiting > 1)) return;
+            if (WaitLane >= 0 || best < 0 || (Prev < 0 && waiting > 1)) return;
             WaitLane = best;
             WaitLeader = m_Ids[best][0];
             WaitPassed = 0;
