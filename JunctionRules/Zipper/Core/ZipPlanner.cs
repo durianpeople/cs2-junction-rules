@@ -328,13 +328,16 @@ namespace JunctionRules.Zipper
 
             /// <summary>An uncapped car seen at smoothed speed <paramref name="v"/> and raw speed <paramref name="vNow"/>:
             /// credited with the acceleration it is seen making, (vNow - v) / <see cref="ZipEase.LeaderTau"/> (the lag of
-            /// the smoothed speed behind a steady acceleration), at most <see cref="LaunchAccel"/>, up to its lane limit. A
-            /// car cruising (or stopped) is credited none: a follower never counts on a leader speeding up that does not.</summary>
+            /// the smoothed speed behind a steady acceleration), at most <see cref="LaunchAccel"/>, and only for one
+            /// <see cref="Horizon"/> past its speed now (at most its lane limit): a seen acceleration is not extrapolated
+            /// further (a wobbling leader is not credited a run to the limit). A car cruising (or stopped) is credited none:
+            /// a follower never counts on a leader speeding up that does not.</summary>
             public static Lead Free(float d, float v, float vNow, float limit)
             {
                 v = Math.Max(0f, v);
                 float a = Math.Min(LaunchAccel, Math.Max(0f, (vNow - v) / ZipEase.LeaderTau));
-                float vMax = limit > 0f && limit < TurnLogic.None ? Math.Max(limit, v) : v + 20f;
+                float vMax = Math.Max(v, vNow + a * Horizon);
+                if (limit > 0f && limit < TurnLogic.None) vMax = Math.Min(vMax, Math.Max(limit, v));
                 return new Lead { D = d, V = v, A = a, VMax = a > 0f ? vMax : v };
             }
 
@@ -376,13 +379,14 @@ namespace JunctionRules.Zipper
             {
                 // stop the required standstill gap behind it, measured along the merged lane (a leader still before the
                 // merge point: before the merge point, never level with or past its leader in merge order)
+                // (less one horizon of travel at its speed: the car follows this falling target one horizon behind)
                 float room = d - lead.D - Math.Max(0f, leaderLength)
-                    - Required(0f, 0f, v, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
+                    - Required(0f, 0f, v, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm) - Math.Max(0f, v) * Horizon;
                 return Math.Min(hi, (float)Math.Sqrt(2f * GentleRate * Math.Max(0f, room)));
             }
             if (Arrives(d, hi, v, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm, ceiling)) return hi;
             float lo = 0f;
-            for (int i = 0; i < 16; i++)
+            for (int i = 0; i < 20; i++)   // 20 / 2^20 m/s resolution: no sub-mm/s dither
             {
                 float m = 0.5f * (lo + hi);
                 if (m <= 0f) break;
@@ -402,15 +406,17 @@ namespace JunctionRules.Zipper
             float tau = vt < v ? Math.Max(Horizon, (v - vt) / c) : 0f;
             float a = tau > 0f ? (v - vt) / tau : 0f;
             float sTau = tau > 0f ? 0.5f * (v + vt) * tau : 0f;
-            // judged where it reaches the merge point (a car already past it: now), and, when it reaches the merge point
+            // judged where it reaches the merge point (a car already past it: one horizon ahead), and, when it reaches the merge point
             // while still slowing, again where it ends slowing (the gap is smallest there while it is still faster)
             float tm;
-            if (d <= 0f) tm = 0f;
+            if (d <= 0f) tm = Horizon;   // already past it: one horizon ahead (a car-following look-ahead, no jitter)
             else if (tau > 0f && d <= sTau) tm = (v - (float)Math.Sqrt(Math.Max(0f, v * v - 2f * a * d))) / Math.Max(1e-4f, a);
             else if (vt <= 1e-3f) return true;   // stops short of the merge point
             else tm = tau + (d - sTau) / vt;
             if (!GapHolds(tm, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm)) return false;
-            return tau <= tm || GapHolds(tau, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
+            if (tau > tm && !GapHolds(tau, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm)) return false;
+            // and one horizon ahead when it gets there sooner, so the rule runs on continuously past the merge point
+            return Horizon <= Math.Max(tm, tau) || GapHolds(Horizon, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
         }
 
         private static bool GapHolds(float t, float d, float vt, float v, float tau, float a, float sTau, Lead lead, float leaderLength,

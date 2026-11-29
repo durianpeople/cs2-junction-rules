@@ -187,10 +187,10 @@ namespace JunctionRules.Tests
         /// <summary>Two cars in two lanes, the follower driving at its eased cap (or accelerating at <paramref name="accel"/>
         /// toward <paramref name="vWant"/> when released), planned every navigation evaluation with a <see cref="ZipEase"/>.</summary>
         private static void FollowEase(float gap0, Func<float, float> vL, float v0, float vWant, float accel, float seconds, float minGap,
-            bool stock, List<float> vs, List<float> leadVs, List<float> capsOut, out float minGapSeen, out float gapEnd, out float vEnd)
+            bool stock, List<float> vs, List<float> leadVs, List<float> capsOut, out float minGapSeen, out float gapEnd, out float vEnd, float startL = 200f)
         {
             const float len = 4.5f, limit = 20f;
-            float dL = 200f, dF = 200f + len + gap0, v = v0;
+            float dL = startL, dF = startL + len + gap0, v = v0;
             minGapSeen = float.MaxValue;
             var ease = new ZipEase();
             var caps = new[] { new List<float>(), new List<float>() };
@@ -270,9 +270,11 @@ namespace JunctionRules.Tests
                 "ease: settles at G and v_leader (gap " + gapEnd.ToString("0.00") + ", v " + vEnd.ToString("0.00") + ", min " + minG.ToString("0.00") + ")");
 
             // 2. leader wobble +/-1 m/s (2 s period): the follower's speed varies far less
+            // JR-T-077d (N1): run where the two cars already share the lane (both past the merge point), where following
+            // is judged on the gap one horizon ahead; before the merge point N1 judges the arrival, not the gap now
             vs = new List<float>();
             var lv = new List<float>();
-            FollowEase(ZG, t => 10f + (float)Math.Sin(2 * Math.PI * t / 2f), 10f, 16f, 1.5f, 60f, ZG, false, vs, lv, null, out minG, out gapEnd, out vEnd);
+            FollowEase(ZG, t => 10f + (float)Math.Sin(2 * Math.PI * t / 2f), 10f, 16f, 1.5f, 60f, ZG, false, vs, lv, null, out minG, out gapEnd, out vEnd, -10f);
             int from = (int)(10f / ZP);
             float varF = Variance(vs, from), varL = Variance(lv, from);
             Check(varF < 0.35f * varL, "ease: wobbling leader (var " + varL.ToString("0.000") + ") -> follower var " + varF.ToString("0.000") + " < 35%");
@@ -292,8 +294,10 @@ namespace JunctionRules.Tests
             }
             float maxAcc = 0f;
             for (int i = 1; i < vs.Count; i++) if (caps[i] != N) maxAcc = Math.Max(maxAcc, (vs[i] - vs[i - 1]) / ZP);
-            Check(maxRise <= ZipEase.RiseRate + 1e-3f, "ease: the cap rises at most RiseRate (" + maxRise.ToString("0.000") + " m/s^2)");
-            Check(maxAcc <= ZipEase.RiseRate + 1e-3f, "ease: a capped car accelerates at most RiseRate (" + maxAcc.ToString("0.000") + ")");
+            // JR-T-077d (owner N1, design point 4: accelerate again as soon as the necessary speed rises): the cap rises at
+            // once with the necessary speed (no RiseRate), so a capped car accelerates at its own rate (3 m/s^2 here)
+            Check(maxRise > ZipEase.RiseRate && maxAcc <= 3f + 1e-3f && maxAcc > ZipEase.RiseRate,
+                "ease (N1): the cap rises at once (" + maxRise.ToString("0.000") + " m/s^2); a capped car accelerates at its own rate (" + maxAcc.ToString("0.000") + ")");
             // JR-T-077 R2: the cap is also released once the target (the leader pulled clear) reaches the limit or v + margin, so
             // v_e itself may still be below v + margin at release; the car then accelerates the game's way
             Check(released, "ease: released once v_e or the target reached the limit or v + margin");
@@ -318,7 +322,9 @@ namespace JunctionRules.Tests
             Check(caps.TrueForAll(c => c == N), "ease (ruling 3): a slower car behind is never eased");
             caps = new List<float>();
             FollowEase(200f, t => 10f, 16f, 16f, 1.5f, 3f, ZG, false, null, null, caps, out minG, out gapEnd, out vEnd);
-            Check(caps.TrueForAll(c => c == N), "ease (ruling 3): a far-behind faster car is not eased");
+            // JR-T-077d (N1): its necessary speed (it would catch the leader at the merge point holding the limit) may cap it
+            // above its own speed: not slowed
+            Check(caps.TrueForAll(c => c == N || c >= 16f), "ease (ruling 3): a far-behind faster car is not slowed");
 
             // lifecycle: entries dropped when the car leaves the zone; v_e dropped when not capped
             var e = new ZipEase();

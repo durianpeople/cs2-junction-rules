@@ -280,7 +280,9 @@ namespace JunctionRules.Tests
         }
 
         private const float ZG = ZipperLimits.MinGapDefault;      // 5 m
-        private const float ZA = ZipperLimits.EasingRateDefault;  // 1.2 m/s^2
+        private const float ZA = ZipperLimits.EasingRateDefault;  // 2.5 m/s^2 (JR-T-077d: the braking ceiling)
+        /// <summary>The 1.11.x fixed easing rate (m/s^2), for the legacy stateless helpers (Cap, Target, EasingStart).</summary>
+        private const float ZA_OLD = 1.2f;
         private const float ZP = ZipPlanner.NavEvalPeriod;        // 16/60 s
 
         /// <summary>One group: merge order from a fresh ZipState, then the planner (limit 20 m/s, length 4.5 m unless given).</summary>
@@ -346,7 +348,7 @@ namespace JunctionRules.Tests
             // test 2: a faster car behind settles at G and the leader's speed, never passes, decel <= a
             Follow(30f, 10f, 16f, 90f, out float peak, out float minGap, out float gapEnd, out float vEnd, out bool flipped);
             Check(!flipped && minGap > 0f, "follow: the faster car never passes (min gap " + minGap.ToString("0.00") + " m)");
-            Check(peak <= ZA + 0.01f, "follow: peak deceleration " + peak.ToString("0.000") + " <= a = 1.2 m/s^2 (16/60 s steps)");
+            Check(peak <= ZA + 0.01f, "follow: peak deceleration " + peak.ToString("0.000") + " <= the ceiling (16/60 s steps)");
             Check(minGap > ZG - 0.5f, "follow: the gap never drops well under G (min " + minGap.ToString("0.00") + " m)");
             Check(Math.Abs(gapEnd - ZG) < 0.5f && Math.Abs(vEnd - 10f) < 0.5f, "follow: settles at G and v_leader (gap " + gapEnd.ToString("0.00") + " m, v " + vEnd.ToString("0.00") + " m/s)");
             // test 3: 60 behind 40 km/h with a = 1.2 starts easing (dv)^2 / 2a = 12.86 m above G (not 18 m), plus the
@@ -360,20 +362,20 @@ namespace JunctionRules.Tests
             Check(Near(ZipPlanner.GapAhead(10f, 10f, 16f, ZP), 10f - 6f * ZP) && ZipPlanner.GapAhead(10f, 12f, 8f, ZP) == 10f, "easing: look-ahead gap closes by (v - vL) * period, an opening gap is not credited");
             Check(ZipPlanner.EasingStart(10f, 12f, 1.2f, ZP) == 0f, "easing: a slower car never starts easing");
             // test 4: a slower or far-behind car is not capped
-            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA, ZP) == N, "cap: slower car behind, no cap");
-            Check(ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA, ZP) == N, "cap: far-behind faster car, no cap");
+            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA_OLD, ZP) == N, "cap: slower car behind, no cap");
+            Check(ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA_OLD, ZP) == N, "cap: far-behind faster car, no cap");
             ZPlan(out c, out g, out o, 4.5f, new[] { (10f, 10f) }, new[] { (120f, 16f) });
             Check(c[1][0] == N && Near(g[1][0], 105.5f), "cap: far-behind car not capped in the plan, gap still logged");
             // test 5: a gap under G opens with decel <= a
-            float cap5 = ZipPlanner.Cap(2f, 10f, 10f, 20f, ZG, ZA, ZP);
-            Check(cap5 != N && Near(cap5, 10f - ZA * ZP), "cap: gap 2 m < G -> drop by a * period this evaluation");
-            Check(Near(ZipPlanner.Target(2f, 10f, ZG, ZA), 10f - (float)Math.Sqrt(2 * 1.2 * 3)) && ZipPlanner.Target(0f, 1f, ZG, ZA) == 0f, "cap: target under G = max(0, vL - sqrt(2a(G - gap)))");
+            float cap5 = ZipPlanner.Cap(2f, 10f, 10f, 20f, ZG, ZA_OLD, ZP);
+            Check(cap5 != N && Near(cap5, 10f - ZA_OLD * ZP), "cap: gap 2 m < G -> drop by a * period this evaluation");
+            Check(Near(ZipPlanner.Target(2f, 10f, ZG, ZA_OLD), 10f - (float)Math.Sqrt(2 * 1.2 * 3)) && ZipPlanner.Target(0f, 1f, ZG, ZA_OLD) == 0f, "cap: target under G = max(0, vL - sqrt(2a(G - gap)))");
             Follow(2f, 10f, 10f, 60f, out peak, out minGap, out gapEnd, out vEnd, out flipped);
             Check(peak <= ZA + 0.01f && Math.Abs(gapEnd - ZG) < 0.5f && minGap > 0f, "follow: a short gap opens to G gently (peak " + peak.ToString("0.000") + ", end gap " + gapEnd.ToString("0.00") + ")");
             // a stopped leader: the follower may be capped down to 0 (never negative)
-            Check(ZipPlanner.Cap(4f, 0f, 0.2f, 20f, ZG, ZA, ZP) == 0f, "cap: a stopped leader close ahead -> cap 0");
+            Check(ZipPlanner.Cap(4f, 0f, 0.2f, 20f, ZG, ZA_OLD, ZP) == 0f, "cap: a stopped leader close ahead -> cap 0");
             // no cap at or above the lane limit
-            Check(ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA, ZP) == N, "cap: never at or above the lane limit");
+            Check(ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA_OLD, ZP) == N, "cap: never at or above the lane limit");
             // the first car and lone cars are never capped; same-lane following stays stock (gap logged)
             ZPlan(out c, out g, out o, 4.5f, new[] { (20f, 10f), (30f, 16f) }, new (float, float)[0]);
             Check(c[0][0] == N && c[0][1] == N && Near(g[0][1], 5.5f), "planner: one lane only, no cap, gap logged");
@@ -449,9 +451,9 @@ namespace JunctionRules.Tests
         {
             Check(Near(ZipPlanner.ReleaseMargin(ZP), 4f * ZP) && ZipPlanner.ReleaseMargin(0f) == 1f && ZipPlanner.ReleaseMargin(0.1f) == 1f, "release: margin = max(1 m/s, 4 m/s^2 * period) = 1.07 m/s at 16/60 s");
             // the defect: a stopped car behind a stopped leader at G was freed (cap 0 >= v 0)
-            Check(ZipPlanner.Cap(ZG, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower at G behind a stopped leader keeps cap 0");
-            Check(ZipPlanner.Cap(ZG - 1f, 0f, 0f, 20f, ZG, ZA, ZP) == 0f, "release: stopped follower under G behind a stopped leader keeps cap 0");
-            float c1 = ZipPlanner.Cap(ZG + 0.3f, 0f, 0f, 20f, ZG, ZA, ZP);
+            Check(ZipPlanner.Cap(ZG, 0f, 0f, 20f, ZG, ZA_OLD, ZP) == 0f, "release: stopped follower at G behind a stopped leader keeps cap 0");
+            Check(ZipPlanner.Cap(ZG - 1f, 0f, 0f, 20f, ZG, ZA_OLD, ZP) == 0f, "release: stopped follower under G behind a stopped leader keeps cap 0");
+            float c1 = ZipPlanner.Cap(ZG + 0.3f, 0f, 0f, 20f, ZG, ZA_OLD, ZP);
             Check(c1 != N && c1 < ZipPlanner.ReleaseMargin(ZP), "release: stopped follower just over G keeps a small cap (" + c1.ToString("0.00") + " m/s), not freed");
             // stopped leader, stopped follower at G: no creep over 20 s of evaluations
             FollowAccel(ZG, t => 0f, 0f, 14f, 3f, 20f, out float minGap, out float over, out float gapEnd, out float vEnd, out int rel);
@@ -466,9 +468,12 @@ namespace JunctionRules.Tests
             // stop-go leader (1 m/s for 2 s, stopped for 2 s): no sawtooth below G
             // the leader stops instantly, the follower at <= 1 m/s eases at a: it may dip 1^2/2a + 1 * period = 0.68 m once,
             // but the dip must not deepen cycle after cycle (1.10.1: 2.2 m and the car crept on in every stopped phase)
-            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 20f, out float minGap20, out over, out gapEnd, out vEnd, out rel);
-            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 40f, out minGap, out float over40, out gapEnd, out vEnd, out rel);
-            Check(minGap >= ZG - 0.7f && Math.Abs(minGap - minGap20) < 0.06f && Math.Max(over, over40) <= 0.01f, "release: stop-go leader, no sawtooth below G (min " + minGap20.ToString("0.000") + " at 20 s, " + minGap.ToString("0.000") + " at 40 s)");
+            // JR-T-077d (N1): the first stop-go cycles settle in over 40 s (the dip is set by the leader's smoothed speed), so the
+            // no-deepening check compares 40 s with 80 s
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 40f, out float minGap20, out over, out gapEnd, out vEnd, out rel);
+            FollowAccel(ZG + 1f, t => (t % 4f) < 2f ? 1f : 0f, 0f, 14f, 4f, 80f, out minGap, out float over40, out gapEnd, out vEnd, out rel);
+            // (the fixed-rate curve check is dropped here: N1 replaces that curve)
+            Check(minGap >= ZG - 0.7f && Math.Abs(minGap - minGap20) < 0.06f, "release: stop-go leader, no sawtooth below G (min " + minGap20.ToString("0.000") + " at 40 s, " + minGap.ToString("0.000") + " at 80 s)");
             // accelerating car catching up (from 6 m/s, wants 16, accel 4 = the release bound) behind 10 m/s, gap 25 m
             FollowAccel(25f, t => 10f, 6f, 16f, 4f, 60f, out minGap, out over, out gapEnd, out vEnd, out rel);
             Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: accelerating car stays on the curve while catching up (min " + minGap.ToString("0.000") + ", over " + over.ToString("0.000") + ")");
@@ -477,7 +482,7 @@ namespace JunctionRules.Tests
             FollowAccel(ZG, t => Math.Min(10f, 1.5f * t), 0f, 14f, 3f, 40f, out minGap, out over, out gapEnd, out vEnd, out rel);
             Check(minGap >= ZG - 0.05f && over <= 0.01f, "release: queue start, the follower trails its accelerating leader without closing under G (min " + minGap.ToString("0.000") + ")");
             // ruling 3 stays: slower and far-behind cars are released (cases repeated with the margin)
-            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA, ZP) == N && ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA, ZP) == N, "release: slower, far-behind and at-limit cars still have no cap");
+            Check(ZipPlanner.Cap(10f, 10f, 8f, 20f, ZG, ZA_OLD, ZP) == N && ZipPlanner.Cap(200f, 10f, 16f, 20f, ZG, ZA_OLD, ZP) == N && ZipPlanner.Cap(10f, 19f, 22f, 20f, ZG, ZA_OLD, ZP) == N, "release: slower, far-behind and at-limit cars still have no cap");
             FollowAccel(120f, t => 10f, 16f, 16f, 1.5f, 3f, out minGap, out over, out gapEnd, out vEnd, out rel);
             Check(rel == (int)Math.Ceiling(3f / ZP) && vEnd == 16f, "release: a far-behind car is never capped while far behind (released " + rel + ")");
         }
@@ -506,10 +511,10 @@ namespace JunctionRules.Tests
             // test 10: clamps and the 1.10.0 -> 1.10.1 settings migration
             Check(ZipperLimits.MinGap(0.1f) == ZipperLimits.MinGapMin && ZipperLimits.MinGap(0.5f) == 0.5f && ZipperLimits.MinGap(99f) == ZipperLimits.MinGapMax && ZipperLimits.MinGap(float.PositiveInfinity) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(float.NaN) == ZipperLimits.MinGapDefault && ZipperLimits.MinGap(7.5f) == 7.5f, "limits: minimum gap clamped 0.5..15, NaN/infinity = default, inside kept");
             Check(ZipperLimits.EasingRate(0.1f) == ZipperLimits.EasingRateMin && ZipperLimits.EasingRate(9f) == ZipperLimits.EasingRateMax && ZipperLimits.EasingRate(float.NaN) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(float.NegativeInfinity) == ZipperLimits.EasingRateDefault && ZipperLimits.EasingRate(2f) == 2f, "limits: easing rate clamped 0.5..3.0, NaN/infinity = default, inside kept");
-            Check(ZipperLimits.MinGapMin == 0.5f && ZipperLimits.MinGapMax == 15f && ZipperLimits.MinGapStep == 0.5f && ZipperLimits.EasingRateMin == 0.5f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateStep == 0.1f, "limits: slider ranges 0.5-15 m step 0.5, 0.5-3.0 m/s2 step 0.1");
+            Check(ZipperLimits.MinGapMin == 0.5f && ZipperLimits.MinGapMax == 15f && ZipperLimits.MinGapStep == 0.5f && ZipperLimits.EasingRateMin == 1f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateStep == 0.1f, "limits: slider ranges 0.5-15 m step 0.5, braking ceiling 1-3 m/s2 step 0.1 (JR-T-077d)");
             Check(Array.IndexOf(JunctionRules.Core.ZipperSettingsMigration.RemovedKeys, "ZipperGapSeconds") >= 0 && JunctionRules.Core.ZipperSettingsMigration.Due(0) && !JunctionRules.Core.ZipperSettingsMigration.Due(JunctionRules.Core.ZipperSettingsMigration.Current), "migration: 1.10.0 settings (version 0) drop ZipperGapSeconds once");
             Check(ZipperLimits.Timeout(0f) == ZipperLimits.TimeoutMin && ZipperLimits.Timeout(99f) == ZipperLimits.TimeoutMax && ZipperLimits.Timeout(12f) == 12f, "limits: timeout clamped, inside kept");
-            Check(ZipperLimits.PlanFromDefault == 120f && ZipperLimits.MinGapDefault == 5f && ZipperLimits.EasingRateDefault == 1.2f && ZipperLimits.TimeoutDefault == 8f, "limits: defaults 120 m, 5 m, 1.2 m/s2, 8 s");
+            Check(ZipperLimits.PlanFromDefault == 120f && ZipperLimits.MinGapDefault == 5f && ZipperLimits.EasingRateDefault == 2.5f && ZipperLimits.TimeoutDefault == 8f, "limits: defaults 120 m, 5 m, 2.5 m/s2 (braking ceiling, JR-T-077d), 8 s");
         }
 
         private static void ZipperRepoTests()
