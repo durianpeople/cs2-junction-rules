@@ -30,16 +30,18 @@ namespace JunctionRules.Tests
         private static void ZipLockTests()
         {
             const float len = 4.5f;
-            // reverse: A stopped 30 m out, B flowing at 14 m/s 1.5 m behind it (level). B behind A cannot keep G at a = 1.2,
+            // JR-T-077c: A stands 40 m out (was 30): beyond F1's 30 m wait window, so these keep testing the lock rules alone
+            // (a stopped front car within 30 m waits and gets the slot by F1, tested in JrT077Tests)
+            // reverse: A stopped 40 m out, B flowing at 14 m/s 1.5 m behind it (level). B behind A cannot keep G at a = 1.2,
             // A behind B can (it is stopped): lock B first.
             var z = new ZipState();
-            var d = LF(new[] { 30f }, new[] { 31.5f });
+            var d = LF(new[] { 40f }, new[] { 41.5f });
             var v = LF(new[] { 0f }, new[] { 14f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             // JR-T-077 rule 4 (was: reverse lock B before A at once): a reverse lock needs the new leader clearly ahead, by more
             // than a car length (ReverseHold); B 1.5 m behind A stays unlocked and is tried again every update
             Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && z.LockNote() == "", "lock: B only 1.5 m behind the stopped car -> no reverse lock yet (" + z.LockNote() + ")");
-            d = LF(new[] { 30f }, new[] { 25f });
+            d = LF(new[] { 40f }, new[] { 35f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(z.IsLocked(1001, 1) && !z.IsLocked(1, 1001) && Letters(z.Order) == "BA", "lock: B 5 m ahead -> locked B before A (" + Letters(z.Order) + ")");
             // 1.11.1 follow-up 1: a reverse lock the final order contradicts (the stopped timeout forces A's lane first) is
@@ -48,17 +50,17 @@ namespace JunctionRules.Tests
             d = LF(new float[0], new[] { 60f });
             z.Step(d, ZIds(d), LF(new float[0], new[] { 14f }), LLen(d, len), ZG, ZA, false, false);
             Check(z.Turn == 1, "lock follow-up: setup, lane 1 has the turn");
-            d = LF(new[] { 30f }, new[] { 31.5f });
+            d = LF(new[] { 40f }, new[] { 41.5f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, true);
             Check(Letters(z.Order) == "AB", "lock follow-up: the timeout forces A first (" + Letters(z.Order) + ")");
             Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && z.LockNote() == "",
                 "lock follow-up: a reverse lock removed by the final order is not counted (reversed " + z.ReversedThisStep + ", note '" + z.LockNote() + "')");
             // a reverse lock rule 2 would drop at once (B 15 m behind A) is not made: the pair stays unlocked, tried each update
             z = new ZipState();
-            d = LF(new[] { 30f }, new[] { 45f });
+            d = LF(new[] { 40f }, new[] { 55f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && Letters(z.Order) == "AB", "lock: no reverse lock on a car more than 2 m back (" + Letters(z.Order) + ")");
-            d = LF(new[] { 30f }, new[] { 25f });   // JR-T-077 rule 4: was level (31 m); now B must be clearly ahead
+            d = LF(new[] { 40f }, new[] { 35f });   // JR-T-077 rule 4: was level (31 m); now B must be clearly ahead
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(z.IsLocked(1001, 1), "lock: ... it locks once the flowing car is clearly ahead");
 
@@ -148,6 +150,9 @@ namespace JunctionRules.Tests
                     int li = (int)(lA ? p.Item1 - 1 : p.Item1 - 1001 - gone), fi = (int)(lA ? p.Item2 - 1001 - gone : p.Item2 - 1);
                     float dl = lA ? a[li] : b[li], df = lA ? b[fi] : a[fi];
                     float vl = lA ? 0f : vB, vf = lA ? vB : 0f;
+                    // JR-T-077c F1 (owner ruling, overrides the 073 feasibility test): the lock behind the waiting front car is not
+                    // feasibility-tested (here A stands still forever, so a flowing B car is 'locked' behind it in every step)
+                    if (p.Item1 == z.WaitLeader) continue;
                     if (vf > ZipPlanner.Target(ZipPlanner.Gap(df, dl, len), vl, ZG, ZA) + ZipState.FeasibleEps) badLocks++;
                 }
                 before = now;
@@ -161,6 +166,8 @@ namespace JunctionRules.Tests
                     {
                         float ahead = d[pl][pk] - d[lane][k];
                         bool locked = z.IsLocked(ids[pl][pk], ids[lane][k]);
+                        // JR-T-077c F1: the waiting front car takes its slot ahead of cars already past it (by design)
+                        if (ids[pl][pk] == z.WaitLeader) { pl = lane; pk = k; continue; }
                         // an unlocked level pair (within the kept 3 m tie) may alternate either way
                         if (locked || ahead > TurnLogic.TieMetres) worst = Math.Max(worst, ahead);
                         if (ahead > ZipState.BreakMetres && (locked || ahead > TurnLogic.TieMetres)) badOrder++;
