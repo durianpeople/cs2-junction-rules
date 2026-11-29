@@ -305,6 +305,7 @@ namespace JunctionRules.Zipper
         private bool[] m_Round;
         private IList<float>[] m_Dist, m_Speed, m_Length, m_Braking;
         private bool m_StockGap;
+        private float[] m_Zone;
         private IList<long>[] m_Ids;
         private float m_G, m_A;
 
@@ -356,7 +357,13 @@ namespace JunctionRules.Zipper
         /// (<see cref="ZipStock.StockGap"/>) behind the leader instead of minGap (JR-T-073 addendum C).
         /// </summary>
         public TurnReason Step(IList<float>[] dist, IList<long>[] ids, IList<float>[] speed, IList<float>[] length, IList<float>[] braking,
-            bool stockGap, float minGap, float rate, bool passed, bool timedOut)
+            bool stockGap, float minGap, float rate, bool passed, bool timedOut) =>
+            Step(dist, ids, speed, length, braking, null, stockGap, minGap, rate, passed, timedOut);
+
+        /// <summary>As above, plus zone[i] = lane i's zone length (m; null = no ramp): the feasibility test uses the JR-T-077
+        /// ramped gap (<see cref="ZipPlanner.Required"/>) instead of the full gap (rule 5).</summary>
+        public TurnReason Step(IList<float>[] dist, IList<long>[] ids, IList<float>[] speed, IList<float>[] length, IList<float>[] braking,
+            float[] zone, bool stockGap, float minGap, float rate, bool passed, bool timedOut)
         {
             int n = dist.Length;
             if (Served.Length != n) Reset(n);
@@ -396,6 +403,7 @@ namespace JunctionRules.Zipper
             }
             m_Dist = dist; m_Ids = ids; m_Speed = speed; m_Length = length; m_Braking = braking;
             m_StockGap = stockGap;
+            m_Zone = zone;
             m_G = minGap; m_A = rate;
             bool useLocks = ids != null && IndexCars();
             if (!useLocks) ClearLocks();
@@ -407,7 +415,7 @@ namespace JunctionRules.Zipper
                 if (!useLocks || !LockPairs()) break;
             }
             if (useLocks) RemoveContradicted();
-            m_Dist = null; m_Ids = null; m_Speed = null; m_Length = null; m_Braking = null;
+            m_Dist = null; m_Ids = null; m_Speed = null; m_Length = null; m_Braking = null; m_Zone = null;
             Turn = Order.Count > 0 ? Order[0] : -1;
             if (reason == TurnReason.None && Turn != old)
                 reason = old < 0 || old >= n ? TurnReason.Planned : dist[old].Count == 0 ? TurnReason.TurnLaneEmpty : TurnReason.Reordered;
@@ -525,6 +533,9 @@ namespace JunctionRules.Zipper
         {
             float gap = ZipPlanner.Gap(D(f), D(l), Len(l));
             float g = m_StockGap ? ZipStock.StockGap(V(l), Brk(l), Brk(f)) : m_G;
+            int lane = f >> 20;
+            float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
+            gap += ZipPlanner.Shift(D(f), zone, g, Len(l));
             return V(f) <= ZipPlanner.Target(gap, V(l), g, m_A) + FeasibleEps;
         }
 

@@ -360,6 +360,17 @@ namespace JunctionRules.Tests.ZipSim
 
         // ------------------------------------------------------------------ the planner (ZipperPlannerSystem.Advance)
 
+        private float[] m_ZoneArr;
+
+        /// <summary>Per-lane zone length (the planner system's rt.Reach): the scenario's zone on every lane.</summary>
+        private float[] ZoneArr()
+        {
+            int n = m_S.Lanes.Length;
+            if (m_ZoneArr == null || m_ZoneArr.Length != n) m_ZoneArr = new float[n];
+            for (int i = 0; i < n; i++) m_ZoneArr[i] = m_S.Zone;
+            return m_ZoneArr;
+        }
+
         private void Planner()
         {
             int n = m_S.Lanes.Length;
@@ -389,12 +400,12 @@ namespace JunctionRules.Tests.ZipSim
                 if (m_Ids[turn].Count == 0 || !othersWaiting || frontSpeed >= StandingSpeed) m_TurnSince = m_Frame;
             }
             bool timedOut = timeoutFrames > 0 && turn >= 0 && m_Frame - m_TurnSince > timeoutFrames;
-            m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
+            m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, ZoneArr(), m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
             bool measuring = Time >= m_S.Warmup;
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
-            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, m_Ids, m_Brk, m_Ease, m_S.StockGap,
+            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Ids, m_Brk, m_Ease, m_S.StockGap,
                 PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
             if (measuring)

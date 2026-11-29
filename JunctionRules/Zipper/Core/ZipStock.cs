@@ -23,7 +23,7 @@ namespace JunctionRules.Zipper
         public const float NavTimeStep = 4f / 15f;
 
         /// <summary>The largest driver safetyTime (s) the planner assumes (VehicleUtils.GetDrivingStyle: 0.1-0.5 s).</summary>
-        public const float FollowSafetyTime = 0.5f;
+        public const float FollowSafetyTime = 0.1f;
 
         /// <summary>safeTimeStep (s): JRCarNavigationSystem <c>m_SafeTimeStep = num + safetyTime;</c> at the careful end.</summary>
         public const float FollowSafeTimeStep = NavTimeStep + FollowSafetyTime;
