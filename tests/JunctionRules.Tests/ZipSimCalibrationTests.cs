@@ -106,7 +106,9 @@ namespace JunctionRules.Tests
             var sw = new StringWriter();
             bool zipper = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_OFF") != "1";   // 1 = replay with the zipper off
             var sim = new ZipSimulator(spec, zipper) { SampleAt = frames, SampleOut = sw };
-            sim.Run();
+            string recName = Path.GetFileNameWithoutExtension(Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB") ?? "calib");
+            using (StreamWriter tw = zipper ? ZipSimTraceCsv(sim, "calib_replay_" + recName) : null)   // JR-T-083
+                sim.Run();
             string csvDir = ZipSimCsvDir();
             if (csvDir != null) File.WriteAllText(Path.Combine(csvDir, $"calib_replay_{(zipper ? "current" : "off")}.csv"), "t,id,lane,type,d,v,cap,kind\n" + sw);
             List<TrajSample> simSamples = ZipSimCalibration.Parse(("t,id,lane,type,d,v,cap,kind\n" + sw).Split('\n', StringSplitOptions.RemoveEmptyEntries));

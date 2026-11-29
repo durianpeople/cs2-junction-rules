@@ -403,6 +403,7 @@ namespace JunctionRules.Tests.ZipSim
             // navigation of this slice reads one snapshot (the job runs in parallel), then the move system moves them
             var batch = new List<(SimCar Car, float V)>();
             foreach (SimCar c in m_Cars) if (c.Slice == slice) batch.Add((c, Navigate(c)));
+            if (TraceCsv != null) foreach (var (c, v) in batch) TraceNav(c, v);   // JR-T-083: before the move (as S2-63)
             foreach (var (c, v) in batch) Move(c, v);
             if (m_Frame % PlannerInterval == 0) Observe();
             if (SampleOut != null && SampleAt != null && SampleAt.Contains(m_Frame))
@@ -537,7 +538,9 @@ namespace JunctionRules.Tests.ZipSim
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
             ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_Zip.Firm, m_LastAnchor = Anchor(), m_Moved, m_Ids, m_Brk, m_Ease, m_S.StockGap,
-                PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
+                PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work,
+                TraceCsv != null ? m_PlanTrace : null);
+            if (TraceCsv != null) TracePass(turn, passed, timedOut);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
             if (measuring)
             {
@@ -570,6 +573,54 @@ namespace JunctionRules.Tests.ZipSim
                     if (kind == ZipPriority.KindNone && cap == TurnLogic.None) continue;
                     m_Verdicts[m_Ids[i][k]] = (kind, cap);
                 }
+        }
+
+        // ------------------------------------------------------------------ JR-T-083: the live trace's CSV from the simulator
+
+        /// <summary>JR-T-083 (JR_ZIPSIM_TRACECSV): the planner trace in the game's format (Core/ZipTrace.cs): P/L/A/C rows per
+        /// planner pass, N rows per navigation step of a listed car (or one with a verdict). Null = off.</summary>
+        public ZipTraceWriter TraceCsv;
+        /// <summary>The group name written to the trace.</summary>
+        public string TraceGroup = "sim";
+        private readonly ZipPlanTrace m_PlanTrace = new ZipPlanTrace();
+        private readonly HashSet<long> m_Listed = new HashSet<long>();
+        private List<float>[] m_TraceRaw;
+        private List<string>[] m_TraceNames;
+
+        private void TracePass(int turn0, bool passed, bool timedOut)
+        {
+            int n = m_S.Lanes.Length;
+            if (m_TraceRaw == null)
+            {
+                m_TraceRaw = new List<float>[n];
+                m_TraceNames = new List<string>[n];
+                for (int i = 0; i < n; i++) { m_TraceRaw[i] = new List<float>(); m_TraceNames[i] = new List<string>(); }
+            }
+            m_Listed.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                m_TraceRaw[i].Clear();
+                m_TraceNames[i].Clear();
+                foreach (SimCar c in m_LaneCars[i])
+                {
+                    m_TraceRaw[i].Add(c.D);
+                    m_TraceNames[i].Add(c.Id.ToString(CultureInfo.InvariantCulture));
+                    m_Listed.Add(c.Id);
+                }
+            }
+            TraceCsv.Pass(m_Frame, TraceGroup, m_Zip, m_Ease, m_PlanTrace, turn0, passed, timedOut, m_S.StockGap, m_S.MinGap, m_S.Rate,
+                PlannerInterval / ZipPlanner.FramesPerSecond, ZipPlanner.NavEvalPeriod, null, ZoneArr(), m_Limit, m_Zip.FreeSpeed,
+                m_TraceNames, m_Ids, m_TraceRaw, m_Dist, m_Moved, m_Speed, m_Len, m_Brk, m_Caps, m_Gaps, m_LastAnchor,
+                m_LastAnchor.Valid ? m_LastAnchor.Id.ToString(CultureInfo.InvariantCulture) : null);
+        }
+
+        private void TraceNav(SimCar c, float navMax)
+        {
+            bool has = m_Zipper && m_Verdicts.TryGetValue(c.Id, out var verdict);
+            if (!has && !m_Listed.Contains(c.Id)) return;
+            m_Verdicts.TryGetValue(c.Id, out verdict);
+            TraceCsv.Nav(m_Frame, TraceGroup, c.Lane, c.Id.ToString(CultureInfo.InvariantCulture), c.D, c.V, c.Type.Braking,
+                has ? verdict.Cap : TurnLogic.None, has ? verdict.Kind : -1, navMax, float.NaN, "");
         }
 
         /// <summary>Optional planner trace (JR_ZIPSIM_TRACE): the merge order with d / v / gap / cap every TraceEvery s.</summary>

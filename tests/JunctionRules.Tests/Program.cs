@@ -319,6 +319,7 @@ namespace JunctionRules.Tests
             ("ZipSimRepoTests", ZipSimRepoTests),
             ("JrT077Tests", JrT077Tests),
             ("ZipSimCalibrationTests", ZipSimCalibrationTests),
+            ("ZipTraceTests", ZipTraceTests),
             ("ZipSimReport", ZipSimReport),
         };
 

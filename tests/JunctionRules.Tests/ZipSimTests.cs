@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using JunctionRules.Zipper;
 using JunctionRules.Tests.ZipSim;
 
 namespace JunctionRules.Tests
@@ -74,13 +75,27 @@ namespace JunctionRules.Tests
             return dir;
         }
 
+        /// <summary>JR-T-083: JR_ZIPSIM_TRACECSV=&lt;dir&gt; writes each zipper run's planner trace in the game's live-trace format
+        /// (Core/ZipTrace.cs) to &lt;dir&gt;/&lt;name&gt;.trace.csv, for side-by-side plots and the replay (JR_ZIP_REPLAY).</summary>
+        internal static StreamWriter ZipSimTraceCsv(ZipSimulator sim, string name)
+        {
+            string dir = Environment.GetEnvironmentVariable("JR_ZIPSIM_TRACECSV");
+            if (string.IsNullOrEmpty(dir)) return null;
+            Directory.CreateDirectory(dir);
+            var tw = new StreamWriter(Path.Combine(dir, name + ".trace.csv"));
+            sim.TraceCsv = new ZipTraceWriter(tw);
+            sim.TraceGroup = name;
+            return tw;
+        }
+
         private static Metrics ZipSimRun(ScenarioSpec s, bool zipper, string csvDir)
         {
             StreamWriter w = csvDir == null ? null : new StreamWriter(Path.Combine(csvDir, $"{s.Name}_{(zipper ? "current" : "off")}.csv"));
             var sim = new ZipSimulator(s, zipper, w);
             if (zipper && Environment.GetEnvironmentVariable("JR_ZIPSIM_TRACE") == "1") sim.Trace = Console.Out;
+            StreamWriter tw = zipper ? ZipSimTraceCsv(sim, $"{s.Name}_seed{s.Seed}") : null;
             try { return sim.Run(); }
-            finally { w?.Dispose(); }
+            finally { w?.Dispose(); tw?.Dispose(); }
         }
     }
 }
