@@ -86,7 +86,7 @@ namespace JunctionRules.Zipper
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
             IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
             float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work) =>
-            Plan(order, dist, speed, length, limit, null, ids, braking, ease, stockGap, dt, minGap, rate, period, caps, gaps, ref work);
+            Plan(order, dist, speed, length, limit, null, null, ids, braking, ease, stockGap, dt, minGap, rate, period, caps, gaps, ref work);
 
         /// <summary>
         /// JR-T-077 (1.11.4, owner 29 Nov): as above, plus zone[i] = lane i's zone length (m, the planner's reach; null = no
@@ -96,7 +96,7 @@ namespace JunctionRules.Zipper
         /// above (soft target, stock speed, entry, release) applies to the ramped gap unchanged. Same-lane following stays stock.
         /// </summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
-            float[] zone, IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
+            float[] zone, IList<bool> held, IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
             float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work)
         {
             int n = dist.Length;
@@ -138,6 +138,9 @@ namespace JunctionRules.Zipper
                 gaps[lane][k] = gap;
                 // lone cars and same-lane following: the game's own following
                 if (lanesWithCars < 2 || leadLane == lane) continue;
+                // JR-T-077: with locks known, only a car pair-locked behind its leader is eased (an unlocked pair is one
+                // neither car can keep behind the other at the easing rate: it goes by distance, uncapped)
+                if (Environment.GetEnvironmentVariable("JR_HO") == "1" && held != null && !(s < held.Count && held[s])) continue;
                 float vLead = Math.Max(0f, speed[leadLane][leadK]), v = Math.Max(0f, speed[lane][k]);
                 float bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
                 float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
@@ -155,7 +158,7 @@ namespace JunctionRules.Zipper
                         dt, minGap, rate, period, dF, z, lenL);
                 }
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
-                float noPass = NoPass(gap, vLead, lenL, bL, bF);
+                float noPass = Environment.GetEnvironmentVariable("JR_NP") != "0" && held != null && s < held.Count && held[s] ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
                 if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap)) cap = noPass;
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
@@ -226,7 +229,7 @@ namespace JunctionRules.Zipper
         /// <summary>Where (m from the merge point) the ramp reaches the full gap: full + leaderLength, the follower's distance
         /// when its leader reaches the merge point at the full gap (the planner loses the leader there), at most half the zone.</summary>
         public static float RampEnd(float zone, float full, float leaderLength) =>
-            Math.Min(0.5f * Math.Max(0f, zone), Math.Max(0f, full) + Math.Max(0f, leaderLength));
+            Environment.GetEnvironmentVariable("JR_RE") == "1" ? Math.Min(0.5f * Math.Max(0f, zone), Math.Max(0f, full) + Math.Max(0f, leaderLength)) : 0f;
 
         /// <summary>d<see cref="Required"/>/d(travel) (m per m driven) inside the ramp, else 0.</summary>
         public static float RampSlope(float d, float zone, float full, float leaderLength)
@@ -239,7 +242,7 @@ namespace JunctionRules.Zipper
         /// another lane can still stay behind the leader's front bumper (level at most): the stock following rule
         /// (<see cref="ZipStock.StockSpeed"/>) toward a point <paramref name="leaderLength"/> m further ahead.</summary>
         public static float NoPass(float gap, float vLeader, float leaderLength, float bLeader, float bFollower) =>
-            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength), vLeader, bLeader, bFollower);
+            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength) + ZipState.BreakMetres, vLeader, bLeader, bFollower);
 
         /// <summary>How far (m) the ramp moves the leader ahead: full - <see cref="Required"/> (0 at the merge point).</summary>
         public static float FeedForward = float.Parse(System.Environment.GetEnvironmentVariable("JR_FF") ?? "1", System.Globalization.CultureInfo.InvariantCulture);

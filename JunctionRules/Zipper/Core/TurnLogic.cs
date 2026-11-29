@@ -257,7 +257,8 @@ namespace JunctionRules.Zipper
     {
         /// <summary>A locked follower this far (m) ahead of its locked leader drops the lock (JR-T-073 rule 2). Within it the
         /// two count as level.</summary>
-        public const float BreakMetres = DefaultLength;
+        public static readonly float BreakMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_BR") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
+        public static readonly float HoldMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_HM") ?? "2", System.Globalization.CultureInfo.InvariantCulture);
         public static float LevelBand = float.Parse(System.Environment.GetEnvironmentVariable("JR_LB") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>Slack (m/s) in the feasibility test, so a level pair (v_f == target) is feasible despite rounding.</summary>
         public const float FeasibleEps = 0.05f;
@@ -279,6 +280,9 @@ namespace JunctionRules.Zipper
         public PickReason Pick;
         /// <summary>The current merge order (lane per car slot).</summary>
         public readonly List<int> Order = new List<int>(16);
+        /// <summary>JR-T-077: per slot of <see cref="Order"/>, true when that car is pair-locked behind the car in the slot
+        /// before it (the no-overtaking cap applies only to these; empty without ids).</summary>
+        public readonly List<bool> Held = new List<bool>(16);
 
         /// <summary>Locks dropped by <see cref="BreakMetres"/> in the last step.</summary>
         public int DroppedThisStep;
@@ -416,6 +420,8 @@ namespace JunctionRules.Zipper
                 if (!useLocks || !LockPairs()) break;
             }
             if (useLocks) RemoveContradicted();
+            Held.Clear();
+            if (useLocks) MarkHeld();
             m_Dist = null; m_Ids = null; m_Speed = null; m_Length = null; m_Braking = null; m_Zone = null;
             Turn = Order.Count > 0 ? Order[0] : -1;
             if (reason == TurnReason.None && Turn != old)
@@ -525,7 +531,7 @@ namespace JunctionRules.Zipper
         /// once: the follower is at most <see cref="BreakMetres"/> ahead of the leader. A reverse lock on a car further back
         /// (a flowing car 80 m behind a queued one) would be dropped on the next update and its hysteresis would then ban
         /// the real order; such a pair stays unlocked and is tried again every update (it locks once the cars are level).</summary>
-        private bool Holds(int l, int f) => D(l) - D(f) <= BreakMetres;
+        private bool Holds(int l, int f) => D(l) - D(f) <= HoldMetres;
 
         /// <summary>The follower at <paramref name="f"/> can keep gap &gt;= G behind the leader at <paramref name="l"/> at
         /// decel &lt;= a: its speed is at most the planner's target speed for that gap (<see cref="ZipPlanner.Target"/>).
@@ -583,6 +589,20 @@ namespace JunctionRules.Zipper
                     m_Remove.Add(e.Key);
             foreach (CarPair p in m_Remove) m_Locks.Remove(p);
             CountReversed();
+        }
+
+        /// <summary>JR-T-077: <see cref="Held"/>[s] = the car in slot s is pair-locked behind the car in slot s - 1.</summary>
+        private void MarkHeld()
+        {
+            Array.Clear(m_Idx, 0, m_Dist.Length);
+            long prev = 0;
+            for (int s = 0; s < Order.Count; s++)
+            {
+                int lane = Order[s];
+                long id = m_Ids[lane][m_Idx[lane]++];
+                Held.Add(prev != 0 && IsLocked(prev, id));
+                prev = id;
+            }
         }
 
         /// <summary>1.11.1 follow-up: <see cref="ReversedThisStep"/> and the last-reverse note count only the reverse locks of
