@@ -573,7 +573,7 @@ namespace JunctionRules.Tests
             int reg = mod.IndexOf("Zipper.ZipperRegistration.Register(updateSystem)", StringComparison.Ordinal);
             Check(reg > 0 && mod.LastIndexOf("if (Gate.CopyAllowed)", reg, StringComparison.Ordinal) > mod.LastIndexOf("Boxes.BoxRegistration.Register", reg, StringComparison.Ordinal), "repo: the zipper is registered only when the gate allows the copy");
             string planner = File.ReadAllText(Path.Combine(zdir, "ZipperPlannerSystem.cs"));
-            Check(planner.Contains("minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork)") && !planner.Contains("kInterval / 60f"), "repo: Publish plans with the navigation evaluation period and the group's reusable scratch (JR-T-067f F1, F3)");
+            Check(planner.Contains("minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork, planTrace)") && !planner.Contains("kInterval / 60f"), "repo: Publish plans with the navigation evaluation period and the group's reusable scratch (JR-T-067f F1, F3)");
             Check(nav.Contains("frameIndex % " + ZipPlanner.NavEvalFrames + ";"), "repo: the navigation copy evaluates each car every NavEvalFrames frames");
             string zp = File.ReadAllText(Path.Combine(zdir, "Core", "ZipPlanner.cs"));
             Check(System.Text.RegularExpressions.Regex.Matches(zp, @"new int\[").Count == 1 && zp.Contains("if (work == null || work.Length < n) work = new int[n];"), "repo: ZipPlanner.Plan allocates only when the caller's scratch is too short");

@@ -103,6 +103,12 @@ namespace JunctionRules.Tests
                 Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = source }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = source, StockDelta = (int)Env("JR_ZIPSIM_CALIB_DELTA1", 0f) } },
                 TargetLimit = target, NodeLimit = nodeLimit, NodeFrom = nodeFrom, Zone = 150f, Duration = (float)(t1 - t0) + offset + 1f, Warmup = 0f, Seed = 22,
             };
+            // JR-T-083: the live session's zipper settings (JunctionRules.coc / the mod log's settings line), default = the sim gate's
+            if (Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_STOCKGAP") == "0") spec.StockGap = false;
+            spec.MinGap = Env("JR_ZIPSIM_CALIB_MINGAP", spec.MinGap);
+            spec.Rate = Env("JR_ZIPSIM_CALIB_RATE", spec.Rate);
+            spec.Zone = Env("JR_ZIPSIM_CALIB_ZONE", spec.Zone);
+            Console.WriteLine($"zipsim calib settings: stock gap {(spec.StockGap ? "on" : "off")}, min gap {spec.MinGap} m, braking ceiling {spec.Rate} m/s2, zone {spec.Zone} m");
             var sw = new StringWriter();
             bool zipper = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_OFF") != "1";   // 1 = replay with the zipper off
             var sim = new ZipSimulator(spec, zipper) { SampleAt = frames, SampleOut = sw };

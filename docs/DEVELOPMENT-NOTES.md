@@ -396,6 +396,20 @@ cd tools/IlHash && PATH=~/.local/opt/dotnet:$PATH DOTNET_ROOT=~/.local/opt/dotne
 `vanilla_copy.py` defaults to the decompile in `~/Code/decomp/yb-2026-11-13/full`; `--decomp DIR` changes it.
 The test runner takes group-name filters and `--list`.
 
+### Zipper live planner trace (JR-T-083, developer only, off by default)
+
+Switch on before the game starts (no options UI): add `JR_ZIP_TRACE=/path/to/zt.csv` in front of the Steam launch options
+(a Unix path is mapped to Wine's `Z:` drive), e.g.
+`JR_ZIP_TRACE=/home/me/zt.csv CS2MCP_TOKEN=... bash -c 'exec "${@/Launcher\/dowser.exe/Cities2.exe}"' -- %command%`,
+or set `"ZipperTraceFile": "Z:\\home\\me\\zt.csv"` in `JunctionRules.coc` with the game closed (the env var wins).
+Optional `JR_ZIP_TRACE_NODE=<node index>[,...]` (only those zipper nodes) and `JR_ZIP_TRACE_MAXLPS=<n>` (lines per real
+second, default 4000; a pass over budget becomes a `G` row). The log says `zipper trace ON: ...` at city load. The file is
+appended to and flushed about once a second. Format: `Core/ZipTrace.cs` (`ZipTraceWriter`; P/L/A/C rows per planner
+pass, N rows per navigation step of a listed car from copy block S2-63, R/G rows). The simulator writes the same
+format with `JR_ZIPSIM_TRACECSV=<dir>` (gate runs and calibration replays). Replay (game == sim on the trace's own inputs,
+plus the nav applied-cap table by distance):
+`JR_ZIP_REPLAY=/path/zt.csv dotnet run --no-build -c Release --project tests/JunctionRules.Tests -- ZipTraceTests`.
+
 ## After a game patch
 
 See DEVIATIONS.md, "Updating after a game patch". Until the copy is re-made, the version gate keeps the game's own

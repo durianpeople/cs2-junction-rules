@@ -39,7 +39,7 @@ namespace JunctionRules.Tests
             Check(ps.Contains("private const float kStandingSpeed = 1f;") && ZipSimulator.StandingSpeed == 1f, "zipsim repo: kStandingSpeed 1 m/s");
             Check(ps.Contains("byte kind = i == turn && k == 0 ? ZipPriority.KindMyTurn") && ps.Contains(": i != turn && present >= 2 ? ZipPriority.KindYield"),
                 "zipsim repo: verdict kinds as Publish");
-            Check(ps.Contains("kInterval / ZipPlanner.FramesPerSecond,") && ps.Contains("minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);"),
+            Check(ps.Contains("kInterval / ZipPlanner.FramesPerSecond,") && ps.Contains("minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork, planTrace);"),
                 "zipsim repo: Plan dt / period as the planner system");
             Check(ZipPlanner.NavEvalFrames == ZipSimGame.Slices && Math.Abs(ZipPlanner.NavEvalPeriod - ZipSimGame.TimeStep) < 1e-6f, "zipsim repo: 16 slices = timeStep");
             // the decomp (not in the repo): driving style, move system

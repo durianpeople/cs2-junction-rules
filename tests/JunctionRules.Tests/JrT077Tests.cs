@@ -384,7 +384,8 @@ namespace JunctionRules.Tests
                     && set.Contains("\"Strongest braking for merging (m/s²)\""), "JR-T-077d game: the setting is labelled Strongest braking for merging and migrated once (schema 3)");
                 bool clean = true;
                 foreach (string f in Directory.GetFiles(Path.Combine(root, "JunctionRules", "Zipper"), "*.cs", SearchOption.AllDirectories))
-                    if (File.ReadAllText(f).Contains("GetEnvironmentVariable(\"JR_")) clean = false;
+                    // JR-T-083: the live trace's switch (ZipperTrace.cs, env JR_ZIP_TRACE*) is the one deliberate developer switch
+                    if (Path.GetFileName(f) != "ZipperTrace.cs" && File.ReadAllText(f).Contains("GetEnvironmentVariable(\"JR_")) clean = false;
                 foreach (string f in Directory.GetFiles(Path.Combine(root, "tests", "JunctionRules.Tests", "ZipSim"), "*.cs"))
                 {
                     string t = File.ReadAllText(f);
