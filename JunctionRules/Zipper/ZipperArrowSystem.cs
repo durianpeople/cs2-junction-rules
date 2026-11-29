@@ -32,7 +32,8 @@ namespace JunctionRules.Zipper
     /// - drawn in RenderPipelineManager.beginContextRendering (as the yellow box paint), subscribed only while there
     ///   are arrows; off (zipper switch, "Show merge arrows", not in a city) = no callback, nothing drawn. The mod
     ///   absent = nothing drawn.
-    /// - rebuilt when zipper links change (ZipperStore.Changed), when the settings change, on load, and on a slow
+    /// - rebuilt when zipper links or a connection's look-up distance / arrow interval change (ZipperStore.Changed and
+    ///   its Revision in the key, JR-T-084), when the settings change, on load, and on a slow
     ///   recheck (road edits rebuild lanes); never per frame.
     /// - arrows sit at the lane's own 3D bezier point and follow its tangent, so bridges, elevated roads and tunnels
     ///   get them at the deck / tunnel road height (the decal volume is placed around the lane, not on the terrain).
@@ -158,7 +159,9 @@ namespace JunctionRules.Zipper
             try
             {
                 bool want = Wanted(m_InCity);
-                string key = want ? "on " + ZipperOptions.PlanFrom.ToString("0.#") : "off";
+                // JR-T-084: the global value still matters for links saved before 1.12.0 (their look-up distance); the
+                // store revision changes with every link or per-connection value edit, so an edit shows at once
+                string key = want ? "on " + ZipperOptions.PlanFrom.ToString("0.#") + " r" + ZipperStore.Revision : "off";
                 if (key != m_Key) { m_Key = key; m_Dirty = true; }
                 if (!want)
                 {
@@ -186,7 +189,6 @@ namespace JunctionRules.Zipper
             m_RightBatch.Matrices.Clear(); m_RightBatch.Bounds.Clear();
             int groups = 0;
             bool settled = true;
-            float planFrom = ZipperOptions.PlanFrom;
             using (NativeArray<Entity> nodes = m_Query.ToEntityArray(Allocator.Temp))
             {
                 foreach (Entity node in nodes)
@@ -200,7 +202,8 @@ namespace JunctionRules.Zipper
                         conn.ActiveLanes(m_Lanes);
                         if (m_Lanes.Count < 2) continue;
                         if (!TargetEnd(conn.TargetKey, out LaneEnd target)) continue;
-                        if (!Group(em, node, target, planFrom, ref settled)) continue;
+                        // JR-T-084: the connection's own look-up distance (zone length) and arrow interval
+                        if (!Group(em, node, target, conn.LookAhead, conn.ArrowInterval, ref settled)) continue;
                         groups++;
                     }
                 }
@@ -221,7 +224,7 @@ namespace JunctionRules.Zipper
         }
 
         /// <summary>One zipper group: its source lanes as stretches before the merge point, laid out, then placed.</summary>
-        private bool Group(EntityManager em, Entity node, LaneEnd target, float planFrom, ref bool settled)
+        private bool Group(EntityManager em, Entity node, LaneEnd target, float planFrom, float interval, ref bool settled)
         {
             m_Sources.Clear();
             m_Pieces.Clear();
@@ -252,7 +255,7 @@ namespace JunctionRules.Zipper
                 m_Sources.Add(src);
                 m_Pieces.Add(pieces);
             }
-            MergeArrowLayout.Layout(m_Sources, planFrom, m_Spots);
+            MergeArrowLayout.Layout(m_Sources, planFrom, interval, m_Spots);
             foreach (ArrowSpot spot in m_Spots)
             {
                 ArrowSpan span = default;

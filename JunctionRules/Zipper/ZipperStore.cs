@@ -24,8 +24,11 @@ namespace JunctionRules.Zipper
     /// </summary>
     internal static class ZipperStore
     {
-        /// <summary>Raised after links were added or removed.</summary>
+        /// <summary>Raised after links were added or removed, or a connection's values changed (JR-T-084).</summary>
         internal static event Action Changed;
+
+        /// <summary>JR-T-084: counts every change (links or values); part of the arrow system's rebuild key.</summary>
+        internal static int Revision { get; private set; }
 
         internal static int IndexOfLink(EntityManager em, Entity node, LaneEndId target, LaneEndId source)
         {
@@ -177,6 +180,7 @@ namespace JunctionRules.Zipper
 
         private static void RaiseChanged()
         {
+            Revision++;
             try { Changed?.Invoke(); }
             catch (Exception ex) { Mod.log.Error(ex, "zipper links: change notification failed"); }
         }

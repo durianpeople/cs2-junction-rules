@@ -55,6 +55,8 @@ namespace JunctionRules.Tests
             string update = ug >= 0 && ugEnd > ug ? planner.Substring(ug, ugEnd - ug) : "";
             Check(update.Contains("float lookAhead = conn.LookAhead;") && !update.Contains("ZipperOptions.PlanFrom"), "planner: each connection's own look-up distance, never the global");
             Check(planner.Contains("rt.ResolvedLookAhead != lookAhead"), "planner: a changed look-up distance re-resolves the group at once");
+            Check(arrows.Contains("Group(em, node, target, conn.LookAhead, conn.ArrowInterval, ref settled)") && arrows.Contains("MergeArrowLayout.Layout(m_Sources, planFrom, interval, m_Spots)"), "arrows: each connection's look-up distance (zone) and arrow interval");
+            Check(arrows.Contains("ZipperStore.Revision") && StripComments(File.ReadAllText(Path.Combine(z, "ZipperStore.cs"))).Contains("Revision++;"), "arrows: the rebuild key changes with every link or value edit (store revision)");
             string conns = StripComments(File.ReadAllText(Path.Combine(z, "ZipperConnections.cs")));
             Check(conns.Contains("ZipperLimits.EffectiveLookAhead(LookAheadDm, ZipperOptions.PlanFrom)") && conns.Contains("ZipperLimits.EffectiveArrowInterval(ArrowIntervalDm)"), "connection: effective values with the migration fallback");
         }
