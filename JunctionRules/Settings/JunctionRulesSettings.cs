@@ -337,9 +337,14 @@ namespace JunctionRules.Settings
         private float m_ZipperEasingRate = ZipperLimits.EasingRateDefault;
         private float m_ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;
 
-        /// <summary>How far before the merge point (m) the zipper plans the cars (default 120, 50-250).</summary>
-        [SettingsUISlider(min = ZipperLimits.PlanFromMin, max = ZipperLimits.PlanFromMax, step = ZipperLimits.PlanFromStep, unit = "integer")]
-        [SettingsUISection(kSection, kZipperGroup)]
+        /// <summary>
+        /// Hidden since 1.12.0 (JR-T-084, owner 29 Nov): the former global "Plan the zip from" (m, default 120, 50-250).
+        /// The look-up distance is set per zipper in the zipper tool (Ctrl+M) and saved on its links. This stored value is
+        /// kept, without UI, only as (a) the look-up distance of zipper links saved before 1.12.0 (they have none of their
+        /// own) and (b) the look-up distance a newly drawn zipper starts with. Not reset in SetDefaults: "Reset" in the
+        /// options must not change how old zippers behave.
+        /// </summary>
+        [SettingsUIHidden]
         public float ZipperPlanFromMetres
         {
             get => m_ZipperPlanFromMetres;
@@ -570,7 +575,7 @@ namespace JunctionRules.Settings
             ZipperOn = false;                                             // JR-T-067: off by default
             ZipperShowMergeArrows = true;                                 // JR-T-069: arrows on by default
             ZipperHideMergeLine = true;                                   // JR-T-080: no lane line in the taper by default
-            ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;
+            // ZipperPlanFromMetres: hidden since 1.12.0 (JR-T-084), deliberately not reset (old zippers keep their value)
             ZipperUseGameGap = true;                                      // JR-T-073 C: the game's following distance
             ZipperMinGapMetres = ZipperLimits.MinGapDefault;
             ZipperEasingRate = ZipperLimits.EasingRateDefault;
@@ -756,11 +761,9 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Zipper merge" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperOn)), "Off (default): zipper connections stay saved with the city but do nothing; cars merge as the game does. On: where you placed a zipper with the zipper tool (two or more lanes merging into one), the cars of those lanes go into the target lane in order of how close they are to the merge point (no car overtakes another; cars side by side take turns), and each car is eased off early to keep the minimum gap behind the car in front of it instead of braking at the merge. Traffic lights at the merge still decide first; between the linked lanes the zip turn replaces their STOP/YIELD sign priority. Works only while Car driving is set to the Junction Rules copy. Changes take effect at the next simulation step." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "Show merge arrows" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "On (default): while the zipper merge is on, every working zipper gets the game's own curved merge arrows painted on its merging lanes, from just before the merge point back to the 'Plan the zip from' distance, alternating between the lanes so drivers see they take turns. Also on bridges and in tunnels. The arrows are only drawn, never saved: they go away when you remove the zipper, switch this or the zipper off, or remove the mod. Off: no arrows." },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperShowMergeArrows)), "On (default): while the zipper merge is on, every working zipper gets the game's own curved merge arrows painted on its merging lanes, from just before the merge point back to that zipper's look-up distance, a set distance apart (both set per zipper in the zipper tool), alternating between the lanes so drivers see they take turns. Also on bridges and in tunnels. The arrows are only drawn, never saved: they go away when you remove the zipper, switch this or the zipper off, or remove the mod. Off: no arrows." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperHideMergeLine)), "Hide the lane line in zipper merges" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperHideMergeLine)), "On (default): while the zipper merge is on, the game's dashed lane line between the merging lanes is not drawn inside the junction where they merge, so the taper is open road as in real zip merges. Edge lines, centre lines, the line next to a lane that does not merge and everything on the road before the junction stay. Also on bridges and in tunnels. Only the drawing changes, nothing is saved: the line comes back when you remove the zipper, switch this or the zipper off, or remove the mod. Off: the game's line as usual." },
-                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "Use the game's following distance" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "On (default): a merging car makes room behind the car in front of it in the merge order, nearest the merge first, one car from each lane in turn: it aims for the distance the game's closest-following drivers keep in one lane (close when queuing, longer at speed) where there is room to open it gently, and never less than the distance from which it could still stop without hitting that car. Off: it aims for the fixed Minimum gap below instead. Either way each car slows only as much as it needs to, starting early and gently, never harder than Strongest braking for merging, and speeds up again as soon as it can; it stops only when the merge is blocked." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "Minimum gap (m)" },

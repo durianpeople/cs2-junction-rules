@@ -57,6 +57,11 @@ namespace JunctionRules.Tests
             Check(planner.Contains("rt.ResolvedLookAhead != lookAhead"), "planner: a changed look-up distance re-resolves the group at once");
             Check(arrows.Contains("Group(em, node, target, conn.LookAhead, conn.ArrowInterval, ref settled)") && arrows.Contains("MergeArrowLayout.Layout(m_Sources, planFrom, interval, m_Spots)"), "arrows: each connection's look-up distance (zone) and arrow interval");
             Check(arrows.Contains("ZipperStore.Revision") && StripComments(File.ReadAllText(Path.Combine(z, "ZipperStore.cs"))).Contains("Revision++;"), "arrows: the rebuild key changes with every link or value edit (store revision)");
+            string set = File.ReadAllText(Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
+            Check(Regex.IsMatch(set, @"\[SettingsUIHidden\]\s*public float ZipperPlanFromMetres") && !set.Contains("GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres))"), "settings: the global Plan the zip from slider is gone (hidden stored value, no texts)");
+            Check(!Regex.IsMatch(StripComments(set), @"^\s*ZipperPlanFromMetres = ", RegexOptions.Multiline), "settings: Reset does not change the hidden value (old zippers keep behaving as before)");
+            string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
+            Check(mod.Contains("look-up distance per zipper") && !mod.Contains("\"on (plan from \""), "Mod.cs settings line names the per-zipper look-up distance");
             string conns = StripComments(File.ReadAllText(Path.Combine(z, "ZipperConnections.cs")));
             Check(conns.Contains("ZipperLimits.EffectiveLookAhead(LookAheadDm, ZipperOptions.PlanFrom)") && conns.Contains("ZipperLimits.EffectiveArrowInterval(ArrowIntervalDm)"), "connection: effective values with the migration fallback");
         }

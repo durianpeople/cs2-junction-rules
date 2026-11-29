@@ -645,7 +645,7 @@ namespace JunctionRules.Tests
             string set = File.ReadAllText(Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
             Check(set.Contains("ZipperOn = false;") && !System.Text.RegularExpressions.Regex.IsMatch(set, @"bool ZipperOn \{ get; set; \} = true"), "repo: Zipper merge off by default");
             Check(set.Contains("BindingKeyboard.M, kToggleZipperToolAction, ctrl: true"), "repo: zipper tool shortcut Ctrl+M");
-            Check(set.Contains("ZipperPlanFromMetres = ZipperLimits.PlanFromDefault;") && set.Contains("ZipperMinGapMetres = ZipperLimits.MinGapDefault;") && set.Contains("ZipperEasingRate = ZipperLimits.EasingRateDefault;") && set.Contains("ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;"), "repo: zipper SetDefaults use ZipperLimits");
+            Check(!System.Text.RegularExpressions.Regex.IsMatch(set, @"^\s*ZipperPlanFromMetres = ", System.Text.RegularExpressions.RegexOptions.Multiline) && set.Contains("ZipperMinGapMetres = ZipperLimits.MinGapDefault;") && set.Contains("ZipperEasingRate = ZipperLimits.EasingRateDefault;") && set.Contains("ZipperTurnTimeoutSeconds = ZipperLimits.TimeoutDefault;"), "repo: zipper SetDefaults use ZipperLimits (the hidden former Plan the zip from is not reset, JR-T-084)");
             Check(!set.Contains("ZipperGapSeconds {") && set.Contains("ZipperSettingsVersion = ZipperSettingsMigration.Current;"), "repo: the 1.10.0 time-gap setting is gone and the migration stamps the schema version");
             string mod = File.ReadAllText(Path.Combine(root, "JunctionRules", "Mod.cs"));
             int reg = mod.IndexOf("Zipper.ZipperRegistration.Register(updateSystem)", StringComparison.Ordinal);
