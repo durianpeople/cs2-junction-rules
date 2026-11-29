@@ -152,7 +152,10 @@ namespace JunctionRules.Tests.ZipSim
         public int Through;            // cars past the merge point after warmup
         public int Overtakes;          // swaps beyond one car length
         public int OvertakesStrict;    // swaps beyond 1 m (info)
-        public int TooClose;           // merge events below the stock-tightest gap - tolerance
+        public int TooClose;           // merge events below the stock-tightest gap - tolerance (info since 29 Nov, not gated)
+        /// <summary>Every merge event: follower speed at the merge, bumper gap to the car that crossed before it, and whether
+        /// both came from the same lane (stock following) or different lanes (a merge). Feeds the per-speed p10 criterion.</summary>
+        public readonly List<(float V, float Gap, bool Same)> MergeSamples = new List<(float, float, bool)>();
         public double StallVehSec;
         public int HardBrakes;
         public double FlipsMean;
@@ -643,6 +646,7 @@ namespace JunctionRules.Tests.ZipSim
                         SimCar l = m_LastCrosser;
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
+                        M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane));
                         if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name}");
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
                     }

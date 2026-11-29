@@ -28,6 +28,7 @@ namespace JunctionRules.Tests
                 Metrics cur = ZipSimRun(s, true, csvDir);
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane) | {ZipSimCriteria.MergeGapTable(cur, off)}");
                 Check(off.Through > 0 && cur.Through > 0, $"zipsim {s.Name}: cars pass the merge in both modes");
                 List<string> fails = ZipSimCriteria.Evaluate(s, cur, off);
                 foreach (string f in fails) Console.WriteLine($"zipsim: {s.Name}: criterion not met: {f}");
