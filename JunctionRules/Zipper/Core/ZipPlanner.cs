@@ -243,12 +243,11 @@ namespace JunctionRules.Zipper
                 float dF = dist[lane][k];
                 // JR-T-077b lead-in before the zone: only a car ahead of level is brought back (an eased one until released)
                 bool pre = z > 0f && dF > z;
-                if (pre && gap >= -lenL && (ease == null || !ease.TryGetEased(ids[lane][k], out _))) continue;
                 float cap;
                 if (ease == null)
                 {
                     float g = ZoneGap(stockGap ? ZipStock.StockGap(vLead, bL, bF) : minGap, z, v, lenL, rate);
-                    cap = Cap(gap + Shift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
+                    cap = Cap(gap + LeadShift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
                 }
                 else
                 {
@@ -339,10 +338,10 @@ namespace JunctionRules.Zipper
             bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength)
         {
             float g = ZoneGap(stockGap ? ZipStock.StockGap(vLeadSmoothed, bLeader, bFollower) : minGap, zone, v, leaderLength, rate);
-            gap += Shift(d, zone, g, leaderLength);
+            gap += LeadShift(d, zone, g, leaderLength);
             // feed-forward: the virtual leader drifts back as the ramp grows, at v the requirement grows by v * slope per
             // second, so the target follows a leader that much slower (no steady lag behind the ramp)
-            float drift = Math.Max(0f, v) * RampSlope(d, zone, g, leaderLength);
+            float drift = Math.Max(0f, v) * LeadSlope(d, zone, g, leaderLength);
             float vRef = Math.Max(0f, vLeadSmoothed - drift);
             float ahead = GapAhead(gap, vRef, v, period);
             // JR-T-077 departure from 073 addendum C: no stock-speed minimum on the virtual gap (it is 0 at a negative virtual
@@ -413,6 +412,16 @@ namespace JunctionRules.Zipper
         /// <summary>How far (m) the ramp moves the leader ahead: full - <see cref="Required"/> (0 at the merge point).</summary>
         public static float Shift(float d, float zone, float full, float leaderLength) =>
             Math.Max(0f, full - Required(d, zone, full, leaderLength));
+
+        /// <summary>JR-T-077b: <see cref="Shift"/> with the ramp continued before the zone (the lead-in, <see cref="PreZone"/>):
+        /// there the follower may still be ahead of level by the ramp's slope times its distance to the zone start, so a car
+        /// ahead of level drifts back at the ramp's own rate and reaches the zone start level, already at the ramp's speed.</summary>
+        public static float LeadShift(float d, float zone, float full, float leaderLength) =>
+            Shift(d, zone, full, leaderLength) + (zone > 0f && d > zone ? (d - zone) * Math.Max(0f, full + Math.Max(0f, leaderLength)) / zone : 0f);
+
+        /// <summary>d<see cref="LeadShift"/>/d(travel): <see cref="RampSlope"/> inside the zone and over the lead-in before it.</summary>
+        public static float LeadSlope(float d, float zone, float full, float leaderLength) =>
+            zone <= 0f || d <= 0f ? 0f : Math.Max(0f, full + Math.Max(0f, leaderLength)) / zone;
 
         /// <summary>Bumper-to-bumper gap (m) of a car <paramref name="d"/> m from the merge point behind a leader
         /// <paramref name="dLeader"/> m from it and <paramref name="leaderLength"/> m long.</summary>
