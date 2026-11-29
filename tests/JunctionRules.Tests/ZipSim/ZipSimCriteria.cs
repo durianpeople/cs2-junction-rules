@@ -286,9 +286,12 @@ namespace JunctionRules.Tests.ZipSim
             // zipper mean <= zipper-off mean AND zipper p90 <= max(zipper-off p90, SpeedLossAllowance)
             float lossCur = Quantile(cur.SpeedLoss, 0.9), lossOff = Quantile(off.SpeedLoss, 0.9);
             float meanCur = Mean(cur.SpeedLoss), meanOff = Mean(off.SpeedLoss);
-            if (!closestFirstOnly && meanCur > meanOff)
+            // criterion change 12 (main decision 29 Nov, owner F1): in (i) the fast lane slows to give the queue its turns while
+            // stock starves the queue (low entry speeds, small losses): speed loss mean/p90 are report-only there
+            bool lossReportOnly = closestFirstOnly || s.Name.StartsWith("i_");
+            if (!lossReportOnly && meanCur > meanOff)
                 f.Add(string.Format(ci, "speed loss mean {0:0.00} m/s > baseline {1:0.00}", meanCur, meanOff));
-            if (!closestFirstOnly && lossCur > Math.Max(lossOff, SpeedLossAllowance))
+            if (!lossReportOnly && lossCur > Math.Max(lossOff, SpeedLossAllowance))
                 f.Add(string.Format(ci, "speed loss p90 {0:0.00} m/s > max(baseline {1:0.00}, {2:0.0})", lossCur, lossOff, SpeedLossAllowance));
             // (O2) merge speed median and p10 >= zipper-off - 0.5 m/s; light (c): median >= 90% of the source lane limit
             float medCur = Quantile(cur.MergeSpeeds, 0.5), medOff = Quantile(off.MergeSpeeds, 0.5);
