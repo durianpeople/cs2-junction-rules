@@ -25,7 +25,8 @@ namespace JunctionRules.Zipper
     /// - builds the merge order and moves the turn on (Core/TurnLogic.cs ZipState.Step: closest to the merge point first,
     ///   no overtaking between cars both in the zone, ties alternate / round-robin, timeout, 15 m pass rule; Advance);
     /// - eases every car after the first to "Minimum gap" metres bumper to bumper behind the car in front of it in merge
-    ///   order (either lane) at no more than "Easing rate" (Core/ZipPlanner.cs);
+    ///   order (either lane), slowing only to its necessary speed and never harder than "Strongest braking for merging"
+    ///   (Core/ZipPlanner.cs);
     /// - hands the result to the copy through ZipperBridge (ZipperNative.cs): per car a verdict (the turn lane's front
     ///   car: my turn; cars on the other lanes while 2+ lanes have cars: yield; plus the cap) and the set of source-lane
     ///   pairs. The copy's lane speed iterator swaps the stock merge delta for the zipper's on those pairs (S2-61) and the
@@ -667,7 +668,7 @@ namespace JunctionRules.Zipper
                 if (!rt.Present[turn] || !othersWaiting || rt.FrontSpeed[turn] >= kStandingSpeed) rt.TurnSince = frame;
             }
             bool timedOut = timeoutFrames > 0 && turn >= 0 && frame - rt.TurnSince > timeoutFrames;
-            // JR-T-073: pair locks only where the follower can stay behind at the easing rate (else reversed or none),
+            // JR-T-073: pair locks only where the follower can stay behind at ZipPlanner.GentleRate (else reversed or none),
             // broken locks dropped; the same G as the plan below (stock following distance or "Minimum gap")
             // JR-T-077: with the zone (each source's scanned reach) for the ramped feasibility (rule 5)
             // JR-T-077c (main ruling 29 Nov): F1 "waiting" is slow for the car's own lane: the source lane's speed limit

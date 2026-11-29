@@ -95,7 +95,6 @@ namespace JunctionRules.Tests.ZipSim
             }
         }
 
-        /// <summary>Only the cars that reach the merge point (d &lt;= 5 m): the cars of the zipper group, as the planner sees them.</summary>
         /// <summary>JR-T-077d (main 29 Nov): speed by distance to the merge point in <paramref name="band"/> m bands up to
         /// <paramref name="max"/> m: per band "lo-hi mean/p10 (n)" (m/s), nearest band first.</summary>
         public static string Profile(List<TrajSample> samples, float band = 10f, float max = 150f)
@@ -119,6 +118,7 @@ namespace JunctionRules.Tests.ZipSim
             return sb.ToString();
         }
 
+        /// <summary>Only the cars that reach the merge point (d &lt;= 5 m): the cars of the zipper group, as the planner sees them.</summary>
         public static List<TrajSample> GroupCars(List<TrajSample> samples)
         {
             var last = new Dictionary<string, TrajSample>();

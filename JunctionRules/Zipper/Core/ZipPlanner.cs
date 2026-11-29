@@ -10,7 +10,7 @@ namespace JunctionRules.Zipper
     /// merge order (the slot before it, in either lane) at a bumper-to-bumper gap of at least G ("Minimum gap"):
     /// - gap = d - d_leader - length_leader (the leader's length with trailers), judged at the car's next speed
     ///   evaluation (<see cref="GapAhead"/>) because the car holds its cap until then;
-    /// - gap &gt;= G: cap = v_leader + sqrt(2 a (gap - G)) (a = "Easing rate"): the speed from which the car can slow to
+    /// - gap &gt;= G: cap = v_leader + sqrt(2 a (gap - G)) (a = the rate passed in; the 1.10-1.11.3 "Easing rate", tests only since JR-T-077d): the speed from which the car can slow to
     ///   the leader's speed at a by the time the gap is G;
     /// - gap &lt; G: cap = max(0, v_leader - sqrt(2 a (G - gap))): the car drops back gently until the gap is G;
     /// - the cap never asks for more than a: it is at least v - a * period (<see cref="NavEvalPeriod"/>: the game
@@ -161,7 +161,7 @@ namespace JunctionRules.Zipper
         /// <summary>
         /// JR-T-077 (1.11.4), the full planner. Beyond the overloads above:
         /// - held[s] (<see cref="ZipState.Held"/>; null = every cross-lane pair): only a car pair-locked behind the car in the
-        ///   slot before it is eased; an unlocked pair (neither car can stay behind the other at the easing rate) goes by
+        ///   slot before it is eased; an unlocked pair (neither car can stay behind the other at <see cref="GentleRate"/>) goes by
         ///   distance, uncapped. A held car also gets the no-overtaking cap <see cref="NoPass"/> (rule 3), never eased; when
         ///   it binds the eased speed follows it down (one source of truth per car), so it rises again only by the easing rules;
         /// - anchor: the first car in the order follows the last car past the merge point (<see cref="AnchorApplies"/>);
@@ -176,9 +176,9 @@ namespace JunctionRules.Zipper
             Plan(order, dist, speed, length, limit, zone, held, null, anchor, moved, ids, braking, ease, stockGap, dt, minGap, rate, period, caps, gaps, ref work);
 
         /// <summary>JR-T-077c (owner F1): as above, plus firm[s] (<see cref="ZipState.Firm"/>; null = none): the car in slot s
-        /// leaves the slot to a waiting car, so its eased speed may fall at up to <see cref="ZipStock.FirmBrake"/> (instead of
-        /// the easing rate) when easing alone cannot make the slot: the target is still shaped at the easing rate, so the firm
-        /// rate only acts while the car is above that gentle curve (last resort).</summary>
+        /// leaves the slot to a waiting car. Since JR-T-077d (N1) a firm car falls at up to the same ceiling as every car
+        /// (<paramref name="rate"/>, the "Strongest braking for merging" setting) and aims only for the crash-free gap
+        /// (<see cref="FullGap"/>) instead of the ease gap.</summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
             float[] zone, IList<bool> held, IList<bool> firm, ZipAnchor anchor, IList<int>[] moved, IList<long>[] ids, IList<float>[] braking, ZipEase ease,
             bool stockGap, float dt, float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work,
@@ -276,7 +276,7 @@ namespace JunctionRules.Zipper
                     continue;
                 }
                 // JR-T-077: with locks known, only a car pair-locked behind its leader is eased (an unlocked pair is one
-                // neither car can keep behind the other at the easing rate: it goes by distance, uncapped)
+                // neither car can keep behind the other at GentleRate: it goes by distance, uncapped)
                 if (!first && held != null && !(s < held.Count && held[s]))
                 {
                     if (ts >= 0) trace.Flags[ts] |= ZipPlanTrace.FlagUnlocked;
@@ -571,8 +571,8 @@ namespace JunctionRules.Zipper
 
         /// <summary>
         /// JR-T-077b (zone entry by anticipation): how far (m) before the zone start the planner already scans, orders and
-        /// eases cars, so a follower is brought back to level at the easing rate before the zone's no-overtaking cap
-        /// (<see cref="NoPass"/>) applies: the distance to slow from the lane limit to standstill at the easing rate,
+        /// eases cars, so a follower is brought back to level gently before the zone's no-overtaking cap
+        /// (<see cref="NoPass"/>) applies: the distance to slow from the lane limit to standstill at <paramref name="rate"/>,
         /// limit² / (2 rate), at most <see cref="PreZoneMax"/>. Only where the road goes on: the scan still stops at the first
         /// upstream junction (ZipZone.Walk), so a zone cut short by a junction gets no lead-in.
         /// </summary>

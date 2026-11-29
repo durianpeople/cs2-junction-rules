@@ -18,7 +18,9 @@ namespace JunctionRules.Zipper
     ///   option on it is also at most the stock follow speed (<see cref="ZipStock.StockSpeed"/>);
     /// - entry: a car without a v_e gets one only where the stateless <see cref="ZipPlanner.Cap"/> would cap it (the
     ///   JR-T-068f rule); v_e then starts at the car's own speed;
-    /// - each plan v_e moves toward the target by at most rate * dt when falling (rate = the "Easing rate" setting a) and
+    /// - each plan v_e moves toward the target by at most rate * dt when falling (rate = the fixed rate the 1.10-1.11.3
+    ///   "Easing rate" setting gave; since JR-T-077d the game shapes v_e with <see cref="ZipPlanner.Reach"/> instead, capped by
+    ///   the "Strongest braking for merging" setting, and this legacy path runs only in tests) and
     ///   <see cref="RiseRate"/> * dt when rising (<see cref="Approach"/>), never below 0, so the cap never vanishes in one step;
     /// - release (no cap, v_e dropped) only when all three hold: v_e reached the lane limit or the car's speed plus
     ///   <see cref="ZipPlanner.ReleaseMargin"/>; the gap is at least G + <see cref="ReleaseBuffer"/>; and the car is not
@@ -31,8 +33,9 @@ namespace JunctionRules.Zipper
     /// </summary>
     public sealed class ZipEase
     {
-        /// <summary>Fastest rise (m/s²) of v_e toward a higher target or the release: gentle, below the 1.2 m/s² default
-        /// easing rate, so a car leaving the curve speeds up smoothly instead of stepping to its free speed.</summary>
+        /// <summary>Fastest rise (m/s²) of v_e toward a higher target or the release on the legacy fixed-rate path (tests only
+        /// since JR-T-077d): gentle, below <see cref="ZipPlanner.GentleRate"/>, so a car leaving the curve speeds up smoothly
+        /// instead of stepping to its free speed.</summary>
         public const float RiseRate = 1.0f;
 
         /// <summary>Time constant (s) of the leader speed average (a ±1 m/s wobble faster than this is mostly filtered).</summary>

@@ -30,7 +30,7 @@ namespace JunctionRules.Zipper
         /// first (3+ lanes: round-robin).</summary>
         TieAlternate,
         /// <summary>A pair lock kept it first although another car is now closer (JR-T-073: only locks the follower can keep
-        /// at the easing rate, dropped once the follower is more than <see cref="ZipState.BreakMetres"/> ahead).</summary>
+        /// at <see cref="ZipPlanner.GentleRate"/>, dropped once the follower is more than <see cref="ZipState.BreakMetres"/> ahead).</summary>
         Held,
         /// <summary>The stopped timeout gave the turn to another lane until that lane's car passes.</summary>
         Forced,

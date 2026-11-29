@@ -915,7 +915,7 @@ namespace JunctionRules.Tests.ZipSim
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
                         M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking),
-                            ZipPlanner.ZoneReach(m_S.Zone, vNew, l.Type.Length, m_S.Rate), l.V));
+                            ZipPlanner.ZoneReach(m_S.Zone, vNew, l.Type.Length, ZipPlanner.GentleRate), l.V));   // the planner judges short-zone reach at GentleRate (ZipPlanner.Required)
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; }
                     }
                 }
