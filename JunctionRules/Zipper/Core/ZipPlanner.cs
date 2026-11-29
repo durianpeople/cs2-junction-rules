@@ -181,9 +181,11 @@ namespace JunctionRules.Zipper
         /// rate only acts while the car is above that gentle curve (last resort).</summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
             float[] zone, IList<bool> held, IList<bool> firm, ZipAnchor anchor, IList<int>[] moved, IList<long>[] ids, IList<float>[] braking, ZipEase ease,
-            bool stockGap, float dt, float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work)
+            bool stockGap, float dt, float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work,
+            ZipPlanTrace trace = null)
         {
             int n = dist.Length;
+            if (trace != null) trace.Begin();
             if (ids == null) ease = null;
             if (ease != null) ease.Begin();
             int lanesWithCars = 0;
@@ -240,7 +242,11 @@ namespace JunctionRules.Zipper
                     movedL = anchor.Moved;
                     bL = anchor.Braking > 0f ? anchor.Braking : ZipStock.DefaultBraking;
                     prevLead = own;
-                    if (!AnchorApplies(anchor, lane, FullGap(stockGap, minGap, speed[lane][k], vLead))) continue;
+                    if (!AnchorApplies(anchor, lane, FullGap(stockGap, minGap, speed[lane][k], vLead)))
+                    {
+                        if (trace != null) trace.Add(s, lane, k, -1, -1);   // JR-T-083: first car, free (no anchor ahead)
+                        continue;
+                    }
                     // the anchor is past the merge point on the target lane: predicted at its speed (no acceleration credited)
                     lead = Lead.Hold(dLead, ease != null ? ease.Smoothed(leadId, vLead) : vLead);
                 }
@@ -256,11 +262,26 @@ namespace JunctionRules.Zipper
                 float gap = Gap(dist[lane][k], dLead, lenL);
                 if (moved != null) gap -= SeenLag(vLead, movedL, moved[lane][k]);
                 gaps[lane][k] = gap;
+                // JR-T-083: the live trace's per-slot record (null = off: no work)
+                int ts = trace != null ? trace.Add(s, lane, k, first ? -2 : leadLane, first ? -1 : leadK) : -1;
+                if (ts >= 0)
+                {
+                    if (held != null && s < held.Count && held[s]) trace.Flags[ts] |= ZipPlanTrace.FlagHeld;
+                    if (!first && firm != null && s < firm.Count && firm[s]) trace.Flags[ts] |= ZipPlanTrace.FlagFirm;
+                }
                 // same-lane following: the game's own following
-                if (!first && (lanesWithCars < 2 || leadLane == lane)) continue;
+                if (!first && (lanesWithCars < 2 || leadLane == lane))
+                {
+                    if (ts >= 0) trace.Flags[ts] |= ZipPlanTrace.FlagSameLane;
+                    continue;
+                }
                 // JR-T-077: with locks known, only a car pair-locked behind its leader is eased (an unlocked pair is one
                 // neither car can keep behind the other at the easing rate: it goes by distance, uncapped)
-                if (!first && held != null && !(s < held.Count && held[s])) continue;
+                if (!first && held != null && !(s < held.Count && held[s]))
+                {
+                    if (ts >= 0) trace.Flags[ts] |= ZipPlanTrace.FlagUnlocked;
+                    continue;
+                }
                 float v = Math.Max(0f, speed[lane][k]);
                 float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
                 float z = zone == null || lane >= zone.Length ? 0f : zone[lane];
@@ -273,6 +294,14 @@ namespace JunctionRules.Zipper
                 // arrives with the required gap behind the leader's predicted motion (seen at the follower's own move, R5)
                 if (moved != null) lead.D += SeenLag(vLead, movedL, moved[lane][k]);
                 float need = Necessary(dF, v, lead, lenL, limit[lane], stockGap, minGap, bL, bF, z, isFirm, rate);
+                if (ts >= 0)
+                {
+                    trace.Need[ts] = need;
+                    trace.Req[ts] = Required(v, vLead, v, lenL, stockGap, minGap, bL, bF, z, isFirm);
+                    if (pre) trace.Flags[ts] |= ZipPlanTrace.FlagLeadIn;
+                    if (first) trace.Flags[ts] |= ZipPlanTrace.FlagAnchor;
+                    if (ease != null && ease.TryGetEased(ids[lane][k], out _)) trace.Flags[ts] |= ZipPlanTrace.FlagWasEased;
+                }
                 if (ease == null)
                     cap = need >= limit[lane] || need >= v + ReleaseMargin(period) ? TurnLogic.None
                         : Math.Max(need, v - Math.Max(0f, rate) * Math.Max(0f, period));
@@ -285,6 +314,7 @@ namespace JunctionRules.Zipper
                 if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap))
                 {
                     cap = noPass;
+                    if (ts >= 0) trace.Flags[ts] |= ZipPlanTrace.FlagNoPass;
                     // single source of truth (R4): the eased speed follows the no-pass cap down, so it rises again only by the easing rules
                     if (ease != null) ease.SetEased(ids[lane][k], noPass);
                 }

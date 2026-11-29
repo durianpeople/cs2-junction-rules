@@ -120,6 +120,18 @@ namespace JunctionRules.Zipper
             return false;
         }
 
+        /// <summary>JR-T-083 (trace): the eased speed car <paramref name="id"/> got in this update (false: none set in it).</summary>
+        public bool TryGetEasedNow(long id, out float ve)
+        {
+            if (m_Cars.TryGetValue(id, out Entry e) && e.VeStep > 0 && e.VeStep == m_Step)
+            {
+                ve = e.Ve;
+                return true;
+            }
+            ve = 0f;
+            return false;
+        }
+
         /// <summary>Stores car <paramref name="id"/>'s eased speed for this update.</summary>
         public void SetEased(long id, float ve)
         {
