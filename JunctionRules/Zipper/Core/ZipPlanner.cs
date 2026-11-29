@@ -254,7 +254,7 @@ namespace JunctionRules.Zipper
                 float cap;
                 if (ease == null)
                 {
-                    float g = ZoneGap(FullGap(stockGap, minGap, v, vLead), z, v, lenL, rate);
+                    float g = Math.Max(ZoneGap(EaseGap(stockGap, minGap, v, vLead, bL, bF), z, v, lenL, rate), FloorGap(stockGap, v, vLead));
                     cap = Cap(gap + LeadShift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
                 }
                 else
@@ -352,7 +352,12 @@ namespace JunctionRules.Zipper
         public static float Eased(ZipEase ease, long id, float vLeadSmoothed, float gap, float v, float bLeader, float bFollower, float limit,
             bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength, float fall)
         {
-            float g = ZoneGap(FullGap(stockGap, minGap, v, vLeadSmoothed), zone, v, leaderLength, rate);
+            // JR-T-077c: an easing car aims for the game's following distance where the zone lets it open that at the easing
+            // rate (the game restores it right after the merge anyway: a smaller gap there = a late dip, more speed change);
+            // the crash-free gap stays the floor and the slot test. A firm follower (F1, fall above the easing rate) aims only
+            // for the crash-free gap.
+            float g = Math.Max(ZoneGap(fall > rate ? FullGap(stockGap, minGap, v, vLeadSmoothed)
+                : EaseGap(stockGap, minGap, v, vLeadSmoothed, bLeader, bFollower), zone, v, leaderLength, rate), FloorGap(stockGap, v, vLeadSmoothed));
             gap += LeadShift(d, zone, g, leaderLength);
             // feed-forward: the virtual leader drifts back as the ramp grows, at v the requirement grows by v * slope per
             // second, so the target follows a leader that much slower (no steady lag behind the ramp)
@@ -392,6 +397,24 @@ namespace JunctionRules.Zipper
         /// OFF: the "Minimum gap" slider.</summary>
         public static float FullGap(bool stockGap, float minGap, float vFollower, float vLeader) =>
             stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader) : minGap;
+
+        /// <summary>JR-T-077c (owner O3): the crash-free gap is a floor the short-zone limit (<see cref="ZoneGap"/>, R3) never
+        /// goes below ("Use the game's following distance" ON; OFF: 0, the slider's own value is the target).</summary>
+        public static float FloorGap(bool stockGap, float vFollower, float vLeader) =>
+            stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader) : 0f;
+
+        /// <summary>JR-T-077c: the gap an easing follower aims for at the merge point (before the zone limit
+        /// <see cref="ZoneGap"/>): "Use the game's following distance" ON: the crash-free gap plus a share of the stock equilibrium gap
+        /// (<see cref="ZipStock.StockGap"/>, which the game restores right after the merge) weighted by <see cref="EaseWeight"/>
+        /// over the crash-free gap; OFF: minGap.</summary>
+        public static float EaseGap(bool stockGap, float minGap, float vFollower, float vLeader, float bLeader, float bFollower) =>
+            stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader)
+                + EaseWeight * Math.Max(0f, ZipStock.StockGap(vLeader, bLeader, bFollower) - ZipStock.CrashFreeGap(vFollower, vLeader)) : minGap;
+
+        /// <summary>JR-T-077c: the share (0..1) of the stock following gap's excess over the crash-free gap that an easing car
+        /// aims for (<see cref="EaseGap"/>). 0 = owner O3 as written (pending main's ruling on the flips trade-off; the sim
+        /// harness may set it for experiments, the game never does).</summary>
+        public static float EaseWeight = 0f;
 
         /// <summary>
         /// JR-T-077 R3 (main 29 Nov, short zones): the full gap at the merge point, limited to what a follower at

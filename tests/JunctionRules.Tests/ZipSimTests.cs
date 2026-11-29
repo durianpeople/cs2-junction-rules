@@ -23,6 +23,9 @@ namespace JunctionRules.Tests
             bool gate = Environment.GetEnvironmentVariable("JR_ZIPSIM_GATE") == "1";
             string only = Environment.GetEnvironmentVariable("JR_ZIPSIM_SCENARIO");
             string csvDir = ZipSimCsvDir();
+            // experiment knob (JR-T-077c): JR_ZIPSIM_EASE_WEIGHT sets ZipPlanner.EaseWeight (default 0 = owner O3 as written)
+            if (float.TryParse(Environment.GetEnvironmentVariable("JR_ZIPSIM_EASE_WEIGHT"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float ew)) JunctionRules.Zipper.ZipPlanner.EaseWeight = ew;
             Console.WriteLine("zipsim: scenario | mode | " + Metrics.Header);
             int.TryParse(Environment.GetEnvironmentVariable("JR_ZIPSIM_SEED_OFFSET"), out int seedOffset);
             foreach (ScenarioSpec s in ZipSimScenarios.All())

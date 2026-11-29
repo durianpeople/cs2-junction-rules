@@ -560,6 +560,7 @@ namespace JunctionRules.Zipper
 
         private void PlaceWait()
         {
+            PreArm();
             if (WaitLane < 0 || Order.Count == 0) return;
             int at = Order.IndexOf(WaitLane);
             if (at <= 0) return;
@@ -571,6 +572,26 @@ namespace JunctionRules.Zipper
             if (at <= p) return;
             Order.RemoveAt(at);
             Order.Insert(p, WaitLane);
+        }
+
+        /// <summary>
+        /// JR-T-077c (owner F1, planned one turn ahead): the lane that went last (<see cref="Prev"/>) whose front car already
+        /// waits gets its slot right after one car of each other lane (round robin), so the cars it will pass are told early
+        /// and ease back instead of stopping when its turn comes. Only moves that slot forward (never behind a car it leads).
+        /// </summary>
+        private void PreArm()
+        {
+            int c = Prev;
+            if (c < 0 || c == WaitLane || c >= m_WaitId.Length || m_WaitId[c] == 0 || Order.Count < 3) return;
+            int at = Order.IndexOf(c);
+            if (at < 2) return;
+            int p = -1;
+            for (int i = 1; i < at && p < 0; i++)
+                for (int j = 0; j < i; j++)
+                    if (Order[j] == Order[i]) { p = i; break; }
+            if (p < 0) return;
+            Order.RemoveAt(at);
+            Order.Insert(p, c);
         }
 
         /// <summary>
