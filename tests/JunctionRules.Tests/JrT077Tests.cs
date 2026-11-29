@@ -152,8 +152,12 @@ namespace JunctionRules.Tests
                     "JR-T-077 game: Step gets each source's zone (rule 5 feasibility on the ramp)");
                 Check(ps.Contains("ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, anchor, rt.Moved, rt.Ids, rt.Brakings,"),
                     "JR-T-077 game: Plan gets zone, held, anchor and moved (the simulator's full overload)");
-                Check(ps.Contains("GetSharedComponent<UpdateFrame>(car).m_Index") && ps.Contains("ZipPlanner.DistanceNow(cars[k].Dist, cars[k].Speed, cars[k].Moved)"),
-                    "JR-T-077 game: distances extrapolated by each car's UpdateFrame slice");
+                Check(ps.Contains("GetSharedComponent<UpdateFrame>(car).m_Index") && ps.Contains("ZipPlanner.Advance(cars[k].Dist, cars[k].Speed, cars[k].Moved)"),
+                    "JR-T-077 game: distances extrapolated by each car's UpdateFrame slice (JR-T-077b: no 0 floor, as the simulator)");
+                // JR-T-077b lead-in, the game twin of ZipSimulator.ScanReach
+                Check(ps.Contains("rt.ScanTo[i] = lookAhead + ZipPlanner.PreZone(rt.Limit[i], rate);") && ps.Contains("rt.Reach[i] = Math.Min(walked, lookAhead);")
+                    && ps.Contains("if (d > rt.ScanTo[i] || !HeadsInto(em, car, lane)) continue;"),
+                    "JR-T-077b game: cars scanned over the lead-in (plan from + PreZone, walk stops at the junction), zone = walk cut at plan from");
                 bool clean = true;
                 foreach (string f in Directory.GetFiles(Path.Combine(root, "JunctionRules", "Zipper"), "*.cs", SearchOption.AllDirectories))
                     if (File.ReadAllText(f).Contains("GetEnvironmentVariable(\"JR_")) clean = false;

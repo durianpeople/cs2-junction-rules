@@ -68,6 +68,10 @@ namespace JunctionRules.Zipper
             public readonly List<Entity> Sources = new List<Entity>(4);
             public List<MergeGroups.ScanLane>[] Upstream = new List<MergeGroups.ScanLane>[0];
             public float[] Reach = new float[0];
+            /// <summary>JR-T-077b: per source, how far back cars are scanned: plan from + ZipPlanner.PreZone (the lead-in), the
+            /// walk itself still stopping at the first upstream junction. Reach (the zone) stays min(walk, plan from).</summary>
+            public float[] ScanTo = new float[0];
+            public float ResolvedRate;
             public float[] MergeStart = new float[0];
             public float[] Length = new float[0];
             public bool Provisional;
@@ -261,8 +265,8 @@ namespace JunctionRules.Zipper
                             }
                             rt.SeenTick = m_Tick;
                             conn.ActiveLanes(m_TempSources);
-                            if (storeChanged || rt.ResolvedLookAhead != lookAhead || NeedsResolve(em, rt) || !SameLanes(rt.Sources, m_TempSources))
-                                Resolve(em, node, key, rt, lookAhead);
+                            if (storeChanged || rt.ResolvedLookAhead != lookAhead || rt.ResolvedRate != rate || NeedsResolve(em, rt) || !SameLanes(rt.Sources, m_TempSources))
+                                Resolve(em, node, key, rt, lookAhead, rate);
                             if (!rt.Valid)
                             {
                                 inactive++;
@@ -320,7 +324,7 @@ namespace JunctionRules.Zipper
         }
 
         /// <summary>Takes m_TempSources (the connection's active real lanes) as the group's lanes.</summary>
-        private void Resolve(EntityManager em, Entity node, GroupKey key, GroupRuntime rt, float lookAhead)
+        private void Resolve(EntityManager em, Entity node, GroupKey key, GroupRuntime rt, float lookAhead, float rate)
         {
             rt.ResolvedTick = m_Tick;
             bool ok = m_TempSources.Count >= ConnectionLogic.MinSources;
@@ -339,6 +343,7 @@ namespace JunctionRules.Zipper
                 rt.Sources.AddRange(m_TempSources);
                 rt.Upstream = new List<MergeGroups.ScanLane>[n];
                 rt.Reach = new float[n];
+                rt.ScanTo = new float[n];
                 rt.MergeStart = new float[n];
                 rt.Length = new float[n];
                 rt.Cars = new List<Entity>[n];
@@ -382,7 +387,11 @@ namespace JunctionRules.Zipper
                 if (!found) rt.Provisional = true;   // overlaps not built yet: resolve again next update
                 rt.Length[i] = em.GetComponentData<Curve>(rt.Sources[i]).m_Length;
                 rt.Limit[i] = em.HasComponent<Game.Net.CarLane>(rt.Sources[i]) ? em.GetComponentData<Game.Net.CarLane>(rt.Sources[i]).m_SpeedLimit : TurnLogic.None;
-                rt.Reach[i] = MergeGroups.WalkBack(em, node, rt.Sources[i], rt.MergeStart[i] * rt.Length[i], lookAhead, kMaxScanLanes, rt.Upstream[i], m_TempLanes);
+                // JR-T-077b lead-in: walk back to plan from + PreZone (still stopping at the first upstream junction); the zone
+                // is that walk cut at plan from (the sim: scan min(zone + PreZone, junction), zone min(plan from, junction))
+                rt.ScanTo[i] = lookAhead + ZipPlanner.PreZone(rt.Limit[i], rate);
+                float walked = MergeGroups.WalkBack(em, node, rt.Sources[i], rt.MergeStart[i] * rt.Length[i], rt.ScanTo[i], kMaxScanLanes, rt.Upstream[i], m_TempLanes);
+                rt.Reach[i] = Math.Min(walked, lookAhead);
             }
             if (ZipperOptions.LogTurns && (changed || rt.ResolvedLookAhead != lookAhead))
             {
@@ -395,6 +404,7 @@ namespace JunctionRules.Zipper
                 Mod.log.Info($"{Name(key)}: {n} source lanes, scanned back [{sb}] (plan from {lookAhead:0} m)");
             }
             rt.ResolvedLookAhead = lookAhead;
+            rt.ResolvedRate = rate;
             rt.Valid = true;
         }
 
@@ -442,7 +452,7 @@ namespace JunctionRules.Zipper
                         CarCurrentLane cl = em.GetComponentData<CarCurrentLane>(car);
                         if (cl.m_Lane != feed.Lane || cl.m_CurvePosition.z < cl.m_CurvePosition.x) continue;
                         float d = (1f - cl.m_CurvePosition.x) * feed.Length + feed.EndDistance;
-                        if (d > lookAhead || !HeadsInto(em, car, lane)) continue;
+                        if (d > rt.ScanTo[i] || !HeadsInto(em, car, lane)) continue;
                         cars.Add(new CarAt { Car = car, Dist = d, Speed = Speed(em, car), Moved = Moved(em, car, frame) });
                     }
                 }
@@ -466,8 +476,9 @@ namespace JunctionRules.Zipper
                     Entity car = cars[k].Car;
                     if (set.Contains(car)) continue;   // seen on two lanes (lane change)
                     set.Add(car);
-                    // JR-T-077: the distance brought to this frame (cars move once per 16 frames in their own slice)
-                    dist.Add(ZipPlanner.DistanceNow(cars[k].Dist, cars[k].Speed, cars[k].Moved));
+                    // JR-T-077: the distance brought to this frame (cars move once per 16 frames in their own slice); JR-T-077b:
+                    // without the 0 floor, so a leader that crossed the merge point since its last move keeps opening its follower's gap
+                    dist.Add(ZipPlanner.Advance(cars[k].Dist, cars[k].Speed, cars[k].Moved));
                     moved.Add(cars[k].Moved);
                     ids.Add(((long)car.Version << 32) | (uint)car.Index);
                     speeds.Add(cars[k].Speed);
