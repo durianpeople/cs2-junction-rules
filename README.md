@@ -131,6 +131,8 @@ in the settings to suit your city.
 Junction Rules exposes a small public API, `JunctionRules.Api.JunctionRulesApi` (v1: List / Preview / Add / Remove,
 JSON in and out), so other mods can list, preview, add and remove yellow boxes through exactly the same rules as the
 Ctrl+Y tool. Find it by reflection (no compile-time reference needed) and check `ApiVersion` before calling.
+Zippers go through the same class: `ZipperList`, `ZipperPreview`, `ZipperAdd` and `ZipperRemove` (JSON in and out,
+the same rules as the Ctrl+M zipper tool); check `ZipperApiVersion` and that the methods exist before calling.
 
 **Why is this car slowing?** Select a car to see why it slows. While a car is selected (and Junction Rules drives the
 cars), every change of reason goes to `Logs/JunctionRules.Mod.log` as a `why slowed:` line (at most 2 a second): the
