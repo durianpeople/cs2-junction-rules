@@ -131,6 +131,7 @@ namespace JunctionRules.Zipper
         [Preserve]
         protected override void OnStopRunning()
         {
+            FieldFocused = false;
             ResetState();
             Hint = null;
             base.OnStopRunning();
@@ -170,6 +171,8 @@ namespace JunctionRules.Zipper
         {
             try
             {
+                // JR-T-084 review: while a panel field has focus, Esc only leaves the field (the UI blurs it); never the tool
+                if (FieldFocused || UnityEngine.Time.frameCount - s_FieldBlurFrame <= 2) { Frame(); return inputDeps; }
                 if (EscPressed()) { Leave(); return inputDeps; }
                 if (cancelAction.WasPressedThisFrame())
                 {
@@ -188,6 +191,16 @@ namespace JunctionRules.Zipper
             }
             return inputDeps;
         }
+
+        /// <summary>JR-T-084: true while one of the zipper panel's text fields has keyboard focus (set by ZipperUISystem, main thread).</summary>
+        internal static bool FieldFocused
+        {
+            get => s_FieldFocused;
+            set { if (s_FieldFocused && !value) s_FieldBlurFrame = UnityEngine.Time.frameCount; s_FieldFocused = value; }
+        }
+        private static bool s_FieldFocused;
+        /// <summary>Frame the field lost focus: Esc blurs the field first, and that same key press must not then leave the tool.</summary>
+        private static int s_FieldBlurFrame = -100;
 
         private void Leave()
         {

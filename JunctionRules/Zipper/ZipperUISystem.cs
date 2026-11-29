@@ -51,6 +51,7 @@ namespace JunctionRules.Zipper
             AddBinding(new ValueBinding<int>(kGroup, "zipperLookAheadMax", (int)ZipperLimits.PlanFromMax));
             AddBinding(new ValueBinding<int>(kGroup, "zipperArrowIntervalMin", (int)ZipperLimits.ArrowIntervalMin));
             AddBinding(new ValueBinding<int>(kGroup, "zipperArrowIntervalMax", (int)ZipperLimits.ArrowIntervalMax));
+            AddBinding(new TriggerBinding<bool>(kGroup, "zipperFieldFocus", f => ZipperToolSystem.FieldFocused = f));   // review: Esc in a field must not leave the tool
             AddBinding(new TriggerBinding<int>(kGroup, "setZipperLookAhead", v => Request(() => m_Tool.RequestValues(v, null))));
             AddBinding(new TriggerBinding<int>(kGroup, "setZipperArrowInterval", v => Request(() => m_Tool.RequestValues(null, v))));
             AddBinding(new TriggerBinding<int, bool>(kGroup, "stepZipperLookAhead", (d, fine) => Request(() => m_Tool.RequestStep(true, d, fine))));

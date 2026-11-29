@@ -128,14 +128,27 @@ function ZipperField(props) {
         if (e.stopPropagation) e.stopPropagation();
         step(e.deltaY < 0 ? 1 : -1, e.shiftKey);
     };
+    // React's wheel listener is passive (preventDefault ignored): add a native non-passive one so the camera does not zoom
+    const rowRef = React.useRef(null);
+    const wheelRef = React.useRef(onWheel);
+    wheelRef.current = onWheel;
+    React.useEffect(() => {
+        const el = rowRef.current;
+        if (!el || !el.addEventListener) return undefined;
+        const h = (e) => wheelRef.current(e);
+        el.addEventListener("wheel", h, { passive: false });
+        return () => el.removeEventListener("wheel", h);
+    }, []);
+    React.useEffect(() => () => call("zipperFieldFocus", false), []);
     const text = draft !== null ? draft : String(props.value);
     const input = TextInput
         ? React.createElement(TextInput, {
             value: text, className: style.input, vkTitle: props.label, selectAllOnFocus: true,
-            onChange: (e) => setDraft(e.target.value), onBlur: commit, onKeyDown: onKeyDown, onWheel: onWheel,
+            onChange: (e) => setDraft(e.target.value), onFocus: () => call("zipperFieldFocus", true),
+            onBlur: () => { commit(); call("zipperFieldFocus", false); }, onKeyDown: onKeyDown,
         })
         : React.createElement("span", null, text);
-    return React.createElement("div", { className: style.row, onWheel: onWheel, title: props.tooltip },
+    return React.createElement("div", { className: style.row, ref: rowRef, title: props.tooltip },
         React.createElement("div", { className: style.label }, props.label),
         React.createElement("div", { className: style.control, style: { display: "flex", flexDirection: "row", alignItems: "center" } },
             input, React.createElement("span", { style: { marginLeft: "6rem" } }, "m")));
