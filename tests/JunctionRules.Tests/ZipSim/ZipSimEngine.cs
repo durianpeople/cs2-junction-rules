@@ -374,6 +374,29 @@ namespace JunctionRules.Tests.ZipSim
             return m_ZoneArr;
         }
 
+        private ZipAnchor m_LastAnchor;
+        private long m_AnchorId;
+        private int m_AnchorLane;
+
+        /// <summary>JR-T-077 anchor (mirrors ZipperPlannerSystem): the last front car that left a source lane's zone across
+        /// the merge point, looked up by id; dropped when it is gone from the target lane.</summary>
+        private ZipAnchor Anchor()
+        {
+            int n = m_S.Lanes.Length;
+            SimCar best = m_Cars.Find(c => c.Id == m_AnchorId);
+            for (int i = 0; i < n; i++)
+            {
+                long prev = m_PrevFront[i];
+                if (prev == 0 || m_Ids[i].Contains(prev)) continue;
+                SimCar c = m_Cars.Find(x => x.Id == prev);
+                if (c == null || c.D > 0f) continue;
+                if (best == null || c.D > best.D) { best = c; m_AnchorId = c.Id; m_AnchorLane = i; }
+            }
+            if (best == null) { m_AnchorId = 0; return default; }
+            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = best.D, Speed = best.V,
+                Length = best.Type.Length, Braking = best.Type.Braking };
+        }
+
         private void Planner()
         {
             int n = m_S.Lanes.Length;
@@ -408,7 +431,7 @@ namespace JunctionRules.Tests.ZipSim
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
-            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_Ids, m_Brk, m_Ease, m_S.StockGap,
+            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Ids, m_Brk, m_Ease, m_S.StockGap,
                 PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
             if (measuring)
@@ -451,7 +474,8 @@ namespace JunctionRules.Tests.ZipSim
         private void TraceOrder(int turn)
         {
             var sb = new StringBuilder();
-            sb.Append(string.Format(CultureInfo.InvariantCulture, "t={0:0.0} turn={1} locks={2} order:", Time, turn, m_Zip.LockedCount));
+            sb.Append(string.Format(CultureInfo.InvariantCulture, "t={0:0.0} turn={1} locks={2} anchor={3} order:", Time, turn, m_Zip.LockedCount,
+                m_LastAnchor.Valid ? string.Format(CultureInfo.InvariantCulture, "L{0} d={1:0.0} v={2:0.0}", m_LastAnchor.Lane, m_LastAnchor.Distance, m_LastAnchor.Speed) : "-"));
             int[] idx = new int[m_S.Lanes.Length];
             foreach (int lane in m_Zip.Order)
             {
@@ -647,7 +671,7 @@ namespace JunctionRules.Tests.ZipSim
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
                         M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane));
-                        if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name}");
+                        if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind} sg={ZipStock.StockGap(l.V, l.Type.Braking, c.Type.Braking):0.00} lock={(m_Zipper ? m_Zip.LockedLeader(l.Id, c.Id) : 0)} lid={l.Id} cid={c.Id}");
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
                     }
                 }

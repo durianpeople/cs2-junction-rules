@@ -23,6 +23,16 @@ namespace JunctionRules.Zipper
     /// own lane is left to the game's own following. No time gap and no arrival slots. Caps only ever lower the game's
     /// own speed (the caller takes the minimum).
     /// </summary>
+    /// <summary>JR-T-077: the last car past the merge point (see ZipPlanner.Plan): its source lane, id, distance to the merge
+    /// point (negative past it), speed, length and braking. default = none.</summary>
+    public struct ZipAnchor
+    {
+        public bool Valid;
+        public int Lane;
+        public long Id;
+        public float Distance, Speed, Length, Braking;
+    }
+
     public static class ZipPlanner
     {
         /// <summary>
@@ -97,6 +107,14 @@ namespace JunctionRules.Zipper
         /// </summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
             float[] zone, IList<bool> held, IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
+            float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work) =>
+            Plan(order, dist, speed, length, limit, zone, held, default, ids, braking, ease, stockGap, dt, minGap, rate, period, caps, gaps, ref work);
+
+        /// <summary>As above, plus <paramref name="anchor"/>: the last car that crossed the merge point while it is still near
+        /// it. The first car in the order follows it with the ramp (full gap at d = 0) when it came from another lane, so
+        /// the full gap holds up to the follower's own merge instead of ending when its leader crosses.</summary>
+        public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
+            float[] zone, IList<bool> held, ZipAnchor anchor, IList<long>[] ids, IList<float>[] braking, ZipEase ease, bool stockGap, float dt,
             float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work)
         {
             int n = dist.Length;
@@ -115,6 +133,7 @@ namespace JunctionRules.Zipper
                 }
                 if (dist[i].Count > 0) lanesWithCars++;
             }
+            if (ease != null && anchor.Valid) ease.Observe(anchor.Id, anchor.Speed, dt);
             if (order.Count == 0)
             {
                 if (ease != null) ease.End();
@@ -131,21 +150,37 @@ namespace JunctionRules.Zipper
                 int k = idx[lane]++;
                 if (k >= dist[lane].Count) continue;
                 int leadLane = prevLane, leadK = prevK;
+                bool first = leadLane < 0;
                 prevLane = lane;
                 prevK = k;
-                if (leadLane < 0) continue;   // the first car in the order is never capped
-                float gap = Gap(dist[lane][k], dist[leadLane][leadK], length[leadLane][leadK]);
+                float vLead, lenL, bL, dLead;
+                long leadId;
+                if (first)
+                {
+                    // the first car in the order is capped only behind the anchor (another lane's car past the merge)
+                    if (Environment.GetEnvironmentVariable("JR_AN") != "1") continue;
+                    vLead = Math.Max(0f, anchor.Speed); lenL = anchor.Length; dLead = anchor.Distance; leadId = anchor.Id;
+                    bL = anchor.Braking > 0f ? anchor.Braking : ZipStock.DefaultBraking;
+                    float bF0 = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
+                    if (!AnchorApplies(anchor, lane, stockGap ? ZipStock.StockGap(vLead, bL, bF0) : minGap)) continue;
+                }
+                else
+                {
+                    vLead = Math.Max(0f, speed[leadLane][leadK]); lenL = length[leadLane][leadK]; dLead = dist[leadLane][leadK];
+                    leadId = ids == null ? 0 : ids[leadLane][leadK];
+                    bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
+                }
+                float gap = Gap(dist[lane][k], dLead, lenL);
                 gaps[lane][k] = gap;
-                // lone cars and same-lane following: the game's own following
-                if (lanesWithCars < 2 || leadLane == lane) continue;
+                // same-lane following: the game's own following
+                if (!first && (lanesWithCars < 2 || leadLane == lane)) continue;
                 // JR-T-077: with locks known, only a car pair-locked behind its leader is eased (an unlocked pair is one
                 // neither car can keep behind the other at the easing rate: it goes by distance, uncapped)
-                if (Environment.GetEnvironmentVariable("JR_HO") == "1" && held != null && !(s < held.Count && held[s])) continue;
-                float vLead = Math.Max(0f, speed[leadLane][leadK]), v = Math.Max(0f, speed[lane][k]);
-                float bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
+                if (!first && Environment.GetEnvironmentVariable("JR_HO") == "1" && held != null && !(s < held.Count && held[s])) continue;
+                float v = Math.Max(0f, speed[lane][k]);
                 float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
                 float z = zone == null || lane >= zone.Length ? 0f : zone[lane];
-                float lenL = length[leadLane][leadK], dF = dist[lane][k];
+                float dF = dist[lane][k];
                 float cap;
                 if (ease == null)
                 {
@@ -154,11 +189,11 @@ namespace JunctionRules.Zipper
                 }
                 else
                 {
-                    cap = Eased(ease, ids[lane][k], ease.Smoothed(ids[leadLane][leadK], vLead), gap, v, bL, bF, limit[lane], stockGap,
+                    cap = Eased(ease, ids[lane][k], ease.Smoothed(leadId, vLead), gap, v, bL, bF, limit[lane], stockGap,
                         dt, minGap, rate, period, dF, z, lenL);
                 }
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
-                float noPass = Environment.GetEnvironmentVariable("JR_NP") != "0" && held != null && s < held.Count && held[s] ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
+                float noPass = !first && Environment.GetEnvironmentVariable("JR_NP") != "0" && held != null && s < held.Count && held[s] ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
                 if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap)) cap = noPass;
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
@@ -167,6 +202,17 @@ namespace JunctionRules.Zipper
             if (ease != null) ease.End();
             return capped;
         }
+
+        /// <summary>Metres beyond the full gap past which the anchor no longer leads: its rear is already that far past the
+        /// merge point, so the follower reaches the merge with at least the full gap.</summary>
+        public const float AnchorMargin = 5f;
+
+        /// <summary>JR-T-077: whether <paramref name="anchor"/> leads the first car of the order on <paramref name="lane"/>:
+        /// it exists, came from another lane (same lane = the game's own following), is past the merge point and its rear
+        /// is at most the full gap <paramref name="fullGap"/> + <see cref="AnchorMargin"/> past it.</summary>
+        public static bool AnchorApplies(ZipAnchor anchor, int lane, float fullGap) =>
+            anchor.Valid && anchor.Lane != lane && anchor.Distance <= 0f
+            && -anchor.Distance - Math.Max(0f, anchor.Length) <= fullGap + AnchorMargin;
 
         /// <summary>One eased follower (see the stateful <see cref="Plan(List{int}, IList{float}[], IList{float}[], IList{float}[], float[], IList{long}[], IList{float}[], ZipEase, bool, float, float, float, float, List{float}[], List{float}[], ref int[])"/>):
         /// its v_e for this plan, or <see cref="TurnLogic.None"/> when it is (or stays) released.</summary>
@@ -200,6 +246,7 @@ namespace JunctionRules.Zipper
             }
             ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
             bool risen = ve >= limit || ve >= v + margin;
+            if (Environment.GetEnvironmentVariable("JR_RT") == "1") risen = risen || target >= limit || target >= v + margin;
             bool roomy = gap >= g + ZipEase.ReleaseBuffer;
             bool closing = v - vRef > ZipEase.ClosingEps;
             if (risen && roomy && !closing)
