@@ -127,9 +127,12 @@ namespace JunctionRules.Tests.ZipSim
             // follower-speed bin the zipper's cross-lane merge-gap p10 is at least the zipper-off run's same-lane following-gap
             // p10 - 0.5 m, seeds pooled (decision 2). The stock-tightest formula (tc) stays a reported column only: stock following itself scores below it.
             f.AddRange(MergeGapVsStock(s, curGap ?? new[] { cur }, offGap ?? new[] { off }));
-            // never side by side at the merge
-            if (cur.GapMin != float.MaxValue && cur.GapMin < 0f)
-                f.Add(string.Format(ci, "min merge gap {0:0.00} m < 0 (side by side at the merge)", cur.GapMin));
+            // never side by side at the merge, on every pooled seed (main decision 29 Nov, 3)
+            IList<Metrics> all = curGap ?? new[] { cur };
+            for (int i = 0; i < all.Count; i++)
+                if (all[i].GapMin != float.MaxValue && all[i].GapMin < 0f)
+                    f.Add(string.Format(ci, "min merge gap {0:0.00} m < 0 at seed offset {1} (side by side at the merge)", all[i].GapMin,
+                        curGap == null ? 0 : GapSeedOffsets[i]));
             double churn = cur.Minutes > 0 ? (cur.LocksDropped + cur.LocksReversed) / cur.Minutes : 0;
             if (churn > ChurnPerMinute)
                 f.Add(string.Format(ci, "lock churn {0:0.0}/min (dropped {1}, reversed {2}) > {3}", churn, cur.LocksDropped, cur.LocksReversed, ChurnPerMinute));
