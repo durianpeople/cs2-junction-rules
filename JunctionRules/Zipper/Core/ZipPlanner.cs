@@ -254,7 +254,8 @@ namespace JunctionRules.Zipper
                 float cap;
                 if (ease == null)
                 {
-                    float g = Math.Max(ZoneGap(EaseGap(stockGap, minGap, v, vLead, bL, bF), z, v, lenL, rate), FloorGap(stockGap, v, vLead));
+                    float vc = ClosingSpeed(gap, vLead, rate, limit[lane]);
+                    float g = Math.Max(ZoneGap(EaseGap(stockGap, minGap, vc, vLead, bL, bF), z, v, lenL, rate), FloorGap(stockGap, vc, vLead));
                     cap = Cap(gap + LeadShift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
                 }
                 else
@@ -356,8 +357,11 @@ namespace JunctionRules.Zipper
             // rate (the game restores it right after the merge anyway: a smaller gap there = a late dip, more speed change);
             // the crash-free gap stays the floor and the slot test. A firm follower (F1, fall above the easing rate) aims only
             // for the crash-free gap.
-            float g = Math.Max(ZoneGap(fall > rate ? FullGap(stockGap, minGap, v, vLeadSmoothed)
-                : EaseGap(stockGap, minGap, v, vLeadSmoothed, bLeader, bFollower), zone, v, leaderLength, rate), FloorGap(stockGap, v, vLeadSmoothed));
+            // the closing term is judged at the speed the target curve itself allows at this gap (ClosingSpeed), not at the car's
+            // own speed: judged at v it fed back (dG/dv = v / FirmBrake, ~5 m per m/s) and the cap hunted around the leader's speed
+            float vc = ClosingSpeed(gap, vLeadSmoothed, rate, limit);
+            float g = Math.Max(ZoneGap(fall > rate ? FullGap(stockGap, minGap, vc, vLeadSmoothed)
+                : EaseGap(stockGap, minGap, vc, vLeadSmoothed, bLeader, bFollower), zone, v, leaderLength, rate), FloorGap(stockGap, vc, vLeadSmoothed));
             gap += LeadShift(d, zone, g, leaderLength);
             // feed-forward: the virtual leader drifts back as the ramp grows, at v the requirement grows by v * slope per
             // second, so the target follows a leader that much slower (no steady lag behind the ramp)
@@ -397,6 +401,23 @@ namespace JunctionRules.Zipper
         /// OFF: the "Minimum gap" slider.</summary>
         public static float FullGap(bool stockGap, float minGap, float vFollower, float vLeader) =>
             stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader) : minGap;
+
+        /// <summary>JR-T-077c: the follower speed (m/s) at which the crash-free closing term is judged for a follower
+        /// <paramref name="gap"/> m behind a leader at <paramref name="vLeader"/>: the highest v (leader speed .. limit) that
+        /// the target curve still allows with that v's own crash-free gap, v = Target(gap, vLeader, CrashFreeGap(v, vLeader), rate)
+        /// (a function of the gap only, so the target does not feed back on the car's speed).</summary>
+        public static float ClosingSpeed(float gap, float vLeader, float rate, float limit)
+        {
+            float lo = Math.Max(0f, vLeader), hi = Math.Max(lo, limit);
+            if (Target(gap, lo, ZipStock.CrashFreeGap(lo, lo), rate) <= lo) return lo;
+            if (Target(gap, lo, ZipStock.CrashFreeGap(hi, lo), rate) >= hi) return hi;
+            for (int i = 0; i < 14; i++)
+            {
+                float m = 0.5f * (lo + hi);
+                if (Target(gap, vLeader, ZipStock.CrashFreeGap(m, vLeader), rate) >= m) lo = m; else hi = m;
+            }
+            return lo;
+        }
 
         /// <summary>JR-T-077c (owner O3): the crash-free gap is a floor the short-zone limit (<see cref="ZoneGap"/>, R3) never
         /// goes below ("Use the game's following distance" ON; OFF: 0, the slider's own value is the target).</summary>
