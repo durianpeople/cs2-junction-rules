@@ -277,8 +277,26 @@ namespace JunctionRules.Zipper
         /// <summary>JR-T-077c (owner F1, 29 Nov): a lane's front car WAITS when it is within this distance (m) of the merge point
         /// and slower than <see cref="WaitSpeed"/> (the gate's starvation definition, main's crawl correction).</summary>
         public const float WaitWithin = 30f;
-        /// <summary>JR-T-077c (owner F1): speed (m/s) below which a front car near the merge point waits (a crawling queue counts).</summary>
+        /// <summary>JR-T-077c (owner F1): speed (m/s) below which a front car near the merge point waits (a crawling queue counts),
+        /// at most; see <see cref="WaitThreshold"/>.</summary>
         public const float WaitSpeed = 3f;
+        /// <summary>JR-T-077c (main ruling 29 Nov, "slow for its own lane"): share of the lane's free speed below which a front
+        /// car waits (<see cref="WaitThreshold"/>).</summary>
+        public const float WaitShare = 0.5f;
+        /// <summary>JR-T-077c: speed (m/s) below which a front car counts as stopped (waiting whatever its lane's free speed).</summary>
+        public const float WaitStopped = 0.1f;
+
+        /// <summary>JR-T-077c (main ruling 29 Nov): a front car within <see cref="WaitWithin"/> of the merge point waits when it is
+        /// slower than min(<see cref="WaitSpeed"/>, <see cref="WaitShare"/> x its lane's free speed <paramref name="free"/>), or
+        /// stopped (<see cref="WaitStopped"/>). A lane whose normal speed is ~3 m/s is not waiting just by driving at its own
+        /// speed. <paramref name="free"/> &lt;= 0 or not finite: unknown, <see cref="WaitSpeed"/> alone.</summary>
+        public static bool IsWaiting(float v, float free) =>
+            v < WaitStopped || v < (free > 0f && free < TurnLogic.None ? Math.Min(WaitSpeed, WaitShare * free) : WaitSpeed);
+
+        /// <summary>JR-T-077c: per source lane, the free speed (m/s) of its front car used by <see cref="IsWaiting"/> (game: the
+        /// source lane's speed limit; sim: the limit at the front car's position). Null = unknown (<see cref="WaitSpeed"/>).
+        /// Set by the caller before <c>Step</c>.</summary>
+        public float[] FreeSpeed;
         /// <summary>JR-T-077c (owner F1): the launch acceleration (m/s²) credited to a waiting car once it has its turn, when
         /// judging whether an approaching car can still leave it the slot (a low bound: cars launch at several m/s²).</summary>
         public const float WaitLaunch = 1.5f;
@@ -516,7 +534,7 @@ namespace JunctionRules.Zipper
 
         /// <summary>
         /// JR-T-077c (owner F1, 29 Nov): strict one-for-one while a lane's front car waits at the merge. A wait starts when a
-        /// lane's front car is within <see cref="WaitWithin"/> m of the merge point below <see cref="WaitSpeed"/>, another lane
+        /// lane's front car is within <see cref="WaitWithin"/> m of the merge point and waiting (<see cref="IsWaiting"/>), another lane
         /// has a car, and the lane that went last is another one (with no lane gone yet: only when it is the only waiting lane).
         /// It ends when that car passes (<see cref="Commit"/>) or is no longer its lane's front car.
         /// </summary>
@@ -530,7 +548,8 @@ namespace JunctionRules.Zipper
             int best = -1, waiting = 0;
             for (int i = 0; i < n; i++)
             {
-                if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin || V((i << 20) | 0) >= WaitSpeed) { m_WaitId[i] = 0; continue; }
+                if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin
+                    || !IsWaiting(V((i << 20) | 0), FreeSpeed != null && i < FreeSpeed.Length ? FreeSpeed[i] : 0f)) { m_WaitId[i] = 0; continue; }
                 if (m_WaitId[i] != m_Ids[i][0])
                 {
                     m_WaitId[i] = m_Ids[i][0]; m_WaitSince[i] = m_StepNo;

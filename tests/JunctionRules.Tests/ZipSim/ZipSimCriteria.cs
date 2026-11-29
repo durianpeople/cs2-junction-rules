@@ -35,6 +35,10 @@ namespace JunctionRules.Tests.ZipSim
         public const float MergeGapTolerance = 0.5f;
         /// <summary>Seed offsets whose merge events are pooled for the merge-gap criterion (base seed + 3 extra; the same
         /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
+        /// <summary>Criterion change 11 (main decision 29 Nov, owner ruling G): speed loss p90 allowance (m/s) for the gentle
+        /// drop-back that opens the game's following gap.</summary>
+        public const float SpeedLossAllowance = 1.0f;
+
         public static readonly int[] GapSeedOffsets = { 0, 100, 200, 300 };
 
         /// <summary>Criterion change 9 (owner O3): a zipper cross-lane merge sample may sit this far (m) below the crash-free
@@ -278,9 +282,14 @@ namespace JunctionRules.Tests.ZipSim
             }
             // (O1 a) the stall check above counts cars anywhere before the merge point (ZipSimulator.StallBeyond = 0)
             // (O1 b) per-car speed loss in the zone (entry speed - lowest speed): zipper p90 <= zipper-off p90
+            // criterion change 11 (main decision 29 Nov, owner ruling G): a gentle drop-back to open the game's gap is allowed:
+            // zipper mean <= zipper-off mean AND zipper p90 <= max(zipper-off p90, SpeedLossAllowance)
             float lossCur = Quantile(cur.SpeedLoss, 0.9), lossOff = Quantile(off.SpeedLoss, 0.9);
-            if (!closestFirstOnly && lossCur > lossOff)
-                f.Add(string.Format(ci, "speed loss p90 {0:0.00} m/s > baseline {1:0.00}", lossCur, lossOff));
+            float meanCur = Mean(cur.SpeedLoss), meanOff = Mean(off.SpeedLoss);
+            if (!closestFirstOnly && meanCur > meanOff)
+                f.Add(string.Format(ci, "speed loss mean {0:0.00} m/s > baseline {1:0.00}", meanCur, meanOff));
+            if (!closestFirstOnly && lossCur > Math.Max(lossOff, SpeedLossAllowance))
+                f.Add(string.Format(ci, "speed loss p90 {0:0.00} m/s > max(baseline {1:0.00}, {2:0.0})", lossCur, lossOff, SpeedLossAllowance));
             // (O2) merge speed median and p10 >= zipper-off - 0.5 m/s; light (c): median >= 90% of the source lane limit
             float medCur = Quantile(cur.MergeSpeeds, 0.5), medOff = Quantile(off.MergeSpeeds, 0.5);
             float p10Cur = Quantile(cur.MergeSpeeds, 0.1), p10Off = Quantile(off.MergeSpeeds, 0.1);

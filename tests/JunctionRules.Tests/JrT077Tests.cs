@@ -238,6 +238,17 @@ namespace JunctionRules.Tests
                 ZipState farCar = Run(new[] { 40f }, new[] { 10f }, new[] { 31f }, new[] { 0.5f });
                 Check(farCar.WaitLane < 0, "JR-T-077c F1: a slow front car more than 30 m from the merge is not waiting");
                 Check(ZipState.WaitWithin == 30f && ZipState.WaitSpeed == 3f, "JR-T-077c F1: waiting = front car < 3 m/s within 30 m (the gate's definition)");
+                Check(ZipState.IsWaiting(2.9f, 13.9f) && !ZipState.IsWaiting(2.9f, 3f) && ZipState.IsWaiting(1.4f, 3f) && ZipState.IsWaiting(0.05f, 0.08f)
+                    && ZipState.IsWaiting(2.9f, 0f) && !ZipState.IsWaiting(3f, 13.9f),
+                    "JR-T-077c (main ruling 29 Nov): waiting = slower than min(3 m/s, half the lane's free speed) or stopped; a 3 m/s crawl lane is not waiting at its own speed");
+                {
+                    var z = new ZipState();
+                    z.FreeSpeed = new[] { 13.9f, 3f };
+                    var ids = new IList<long>[] { new long[] { 1 }, new long[] { 2 } };
+                    z.Step(new IList<float>[] { new[] { 40f }, new[] { 10f } }, ids, new IList<float>[] { new[] { 10f }, new[] { 2.8f } },
+                        new IList<float>[] { len1, len1 }, new IList<float>[] { brk1, brk1 }, zone, true, 4f, 1.2f, false, false);
+                    Check(z.WaitLane < 0, "JR-T-077c (main ruling 29 Nov): a front car at 2.8 m/s on a 3 m/s lane is not waiting (ZipState.FreeSpeed)");
+                }
             }
 
             // scenario checks in the simulator (fast): no upstream stall, no order violation, both lanes keep moving

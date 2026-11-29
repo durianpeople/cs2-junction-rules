@@ -192,7 +192,7 @@ namespace JunctionRules.Tests.ZipSim
         public int Spawned, Backlog;
         public double MeanTravel;      // s from spawn to merge point
         /// <summary>Starvation (report only, main 29 Nov, Belmont->Hickory live finding): per lane, the longest time (s) one
-        /// front car of that lane waits slow (below ZipSimulator.StarveSpeed) within ZipSimulator.StarveWithin of the merge,
+        /// front car of that lane waits slow (ZipState.IsWaiting at its own free speed, change 11) within ZipSimulator.StarveWithin of the merge,
         /// and the most cars of other lanes that crossed the merge during one such wait. Not a gate criterion.</summary>
         public float[] StarveSec = new float[0];
         public int[] StarvePass = new int[0];
@@ -511,6 +511,8 @@ namespace JunctionRules.Tests.ZipSim
                 if (m_Ids[turn].Count == 0 || !othersWaiting || frontSpeed >= StandingSpeed) m_TurnSince = m_Frame;
             }
             bool timedOut = timeoutFrames > 0 && turn >= 0 && m_Frame - m_TurnSince > timeoutFrames;
+            // JR-T-077c (main ruling 29 Nov): F1 waiting = slow for its own lane: the limit at each lane's front car
+            m_Zip.FreeSpeed = FrontFree();
             m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, ZoneArr(), m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
             bool measuring = Time >= m_S.Warmup;
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
@@ -658,6 +660,25 @@ namespace JunctionRules.Tests.ZipSim
             return Math.Min(limit, c.Type.MaxSpeed);
         }
 
+        private float[] m_FrontFree;
+
+        /// <summary>Per lane, the free speed at its front car before the merge point (limit there, capped by the car's max speed); 0 = no car.</summary>
+        private float[] FrontFree()
+        {
+            int n = m_LaneCars.Length;
+            if (m_FrontFree == null || m_FrontFree.Length != n) m_FrontFree = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                SimCar f = null;
+                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && (f == null || c.D < f.D)) f = c;
+                m_FrontFree[i] = f == null ? 0f : FreeOf(f);
+            }
+            return m_FrontFree;
+        }
+
+        /// <summary>Free speed of a car before the merge point: its lane's limit at its position, capped by its max speed.</summary>
+        private float FreeOf(SimCar c) => Math.Min(LaneLimit(c), c.Type.MaxSpeed);
+
         private float NodeLimitOf(int lane) =>
             m_S.NodeLimit >= 0f ? m_S.NodeLimit : 0.5f * (m_S.Lanes[lane].Limit + m_S.TargetLimit);
 
@@ -724,11 +745,12 @@ namespace JunctionRules.Tests.ZipSim
         }
 
         /// <summary>Starvation bookkeeping: a wait runs while one front car of the lane is within StarveWithin of the merge
-        /// and below StarveSpeed; it ends when that car speeds up, crosses or stops being the front car.</summary>
+        /// and waiting (ZipState.IsWaiting: below min(StarveSpeed, 0.5 x its free speed) or stopped); it ends when that car speeds up, crosses or stops being the front car.</summary>
         private void TrackStarve(SimCar c, float vNew)
         {
             int l = c.Lane;
-            bool waiting = c.D > 0f && c.D <= StarveWithin && vNew < StarveSpeed && IsFront(c);
+            // criterion change 11 (main ruling 29 Nov): waiting = slow for its own lane (ZipState.IsWaiting: < min(3 m/s, 0.5 x free speed) or stopped)
+            bool waiting = c.D > 0f && c.D <= StarveWithin && ZipState.IsWaiting(vNew, FreeOf(c)) && IsFront(c);
             if (waiting)
             {
                 if (m_WaitCar[l] != c.Id) { m_WaitCar[l] = c.Id; m_WaitStart[l] = Time; m_WaitPass[l] = 0; for (int j = 0; j < m_WaitPassBy.GetLength(1); j++) m_WaitPassBy[l, j] = 0; }

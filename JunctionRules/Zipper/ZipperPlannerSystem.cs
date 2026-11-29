@@ -636,6 +636,8 @@ namespace JunctionRules.Zipper
             // JR-T-073: pair locks only where the follower can stay behind at the easing rate (else reversed or none),
             // broken locks dropped; the same G as the plan below (stock following distance or "Minimum gap")
             // JR-T-077: with the zone (each source's scanned reach) for the ramped feasibility (rule 5)
+            // JR-T-077c (main ruling 29 Nov): F1 "waiting" is slow for the car's own lane: the source lane's speed limit
+            rt.Zip.FreeSpeed = rt.Limit;
             TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, rt.Reach, stockGap, minGap, rate, passed, timedOut);
             LocksDropped += rt.Zip.DroppedThisStep;
             LocksReversed += rt.Zip.ReversedThisStep;
