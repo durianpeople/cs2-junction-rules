@@ -90,6 +90,9 @@ namespace JunctionRules.Tests.ZipSim
         public float Rate = 0.25f;         // spawns per second (Poisson) when Times is null
         public float SpawnSpeed = 13.89f;
         public List<float> Times;          // fixed spawn times (s), overrides Rate
+        /// <summary>Replayed arrivals (calibration): spawn time (s), distance to the merge point (m), speed (m/s). Overrides
+        /// Times / Rate / SpawnSpeed and spawns at that distance instead of the lane start.</summary>
+        public List<(float T, float D, float V)> Arrivals;
         public int StockDelta;             // the stock overlap priority delta of this lane vs the others (0 = equal merge)
         public float SlowFrom = -1f, SlowTo = -1f, SlowLimit = 0f;  // optional slow stretch on this lane (d range, m)
     }
@@ -191,6 +194,12 @@ namespace JunctionRules.Tests.ZipSim
         private readonly List<SimCar> m_Cars = new List<SimCar>();
         private readonly List<SimCar> m_Gone = new List<SimCar>();
         private readonly Queue<float>[] m_Pending;
+        private readonly Queue<(float D, float V)>[] m_PendingAt;
+
+        /// <summary>Calibration sampling: at these frames every car is written to <see cref="SampleOut"/> (simulator CSV
+        /// format), so the simulator is sampled at the recording's own cadence.</summary>
+        public HashSet<uint> SampleAt;
+        public TextWriter SampleOut;
         private long m_NextId = 1;
         private uint m_Frame;
         private TextWriter m_Csv;
@@ -225,6 +234,7 @@ namespace JunctionRules.Tests.ZipSim
             m_Csv = csv;
             int n = s.Lanes.Length;
             m_Pending = new Queue<float>[n];
+            m_PendingAt = new Queue<(float, float)>[n];
             m_Dist = New<float>(n); m_Speed = New<float>(n); m_Len = New<float>(n); m_Brk = New<float>(n);
             m_Caps = New<float>(n); m_Gaps = New<float>(n); m_Ids = New<long>(n);
             m_LaneCars = new List<SimCar>[n];
@@ -236,6 +246,14 @@ namespace JunctionRules.Tests.ZipSim
                 m_LaneCars[i] = new List<SimCar>();
                 m_Limit[i] = s.Lanes[i].Limit;
                 m_Pending[i] = new Queue<float>(SpawnTimes(s.Lanes[i], s.Duration));
+                m_PendingAt[i] = new Queue<(float, float)>();
+                if (s.Lanes[i].Arrivals != null)
+                {
+                    var arr = new List<(float T, float D, float V)>(s.Lanes[i].Arrivals);
+                    arr.Sort((a, b) => a.T.CompareTo(b.T));
+                    m_Pending[i].Clear();
+                    foreach (var a in arr) { m_Pending[i].Enqueue(a.T); m_PendingAt[i].Enqueue((a.D, a.V)); }
+                }
                 m_PrevFrontDist[i] = float.MaxValue;
             }
             m_Zip.Reset(n);
@@ -290,6 +308,10 @@ namespace JunctionRules.Tests.ZipSim
             foreach (SimCar c in m_Cars) if (c.Slice == slice) batch.Add((c, Navigate(c)));
             foreach (var (c, v) in batch) Move(c, v);
             if (m_Frame % PlannerInterval == 0) Observe();
+            if (SampleOut != null && SampleAt != null && SampleAt.Contains(m_Frame))
+                foreach (SimCar c in m_Cars)
+                    SampleOut.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:0.000},{1},{2},{3},{4:0.00},{5:0.00},,",
+                        Time, c.Id, c.Lane, c.Type.Name, c.D, c.V));
             m_Cars.RemoveAll(c => c.D < -(m_S.Overlap + m_S.Exit));
             m_Frame++;
         }
@@ -303,13 +325,15 @@ namespace JunctionRules.Tests.ZipSim
             {
                 LaneSpec l = m_S.Lanes[i];
                 if (m_Pending[i].Count == 0 || m_Pending[i].Peek() > t) continue;
-                SimCar last = null;
-                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && (last == null || c.D > last.D)) last = c;
+                bool replay = m_PendingAt[i].Count > 0;
+                float at = replay ? m_PendingAt[i].Peek().D : l.Length;
+                SimCar last = null;   // the nearest car ahead of the spawn point on this lane
+                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && c.D <= at && (last == null || c.D > last.D)) last = c;
                 CarType type = PickType();
-                float room = last == null ? float.MaxValue : l.Length - last.D - last.Type.Length;
+                float room = last == null ? float.MaxValue : at - last.D - last.Type.Length;
                 if (room < 2f) { continue; }   // lane full at the spawn point: stays pending (backlog)
                 m_Pending[i].Dequeue();
-                float v = l.SpawnSpeed;
+                float v = replay ? m_PendingAt[i].Dequeue().V : l.SpawnSpeed;
                 if (last != null)
                 {
                     float safe = ZipSimGame.FollowSpeed(room - ZipSimGame.FollowMargin, last.V, last.Type.Braking, type.Braking, ZipSimGame.TimeStep + 0.3f);
@@ -317,7 +341,7 @@ namespace JunctionRules.Tests.ZipSim
                 }
                 var car = new SimCar
                 {
-                    Id = m_NextId++, Lane = i, Type = type, D = l.Length, V = Math.Max(0f, v),
+                    Id = m_NextId++, Lane = i, Type = type, D = at, V = Math.Max(0f, v),
                     Slice = m_Rng.Next(ZipSimGame.Slices), Phase = (float)(m_Rng.NextDouble() * Math.PI * 2), SpawnT = t
                 };
                 m_Cars.Add(car);

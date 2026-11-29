@@ -37,19 +37,64 @@ namespace JunctionRules.Tests
             List<TrajSample> sim = ZipSimCalibration.Parse(sw.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
             Check(sim.Count > 100 && sim.TrueForAll(x => x.Lane >= 0), "zipsim calib: simulator CSV imports");
 
+            // replay + matched sampling on synthetic rows: arrivals per lane, samples at the recording's frames
+            var arrivals = ZipSimCalibration.Arrivals(ZipSimCalibration.GroupCars(s.ConvertAll(x => { x.D -= 100f; return x; })), 2, s[0].T, 5f);
+            Check(arrivals[0].Count + arrivals[1].Count == 3 && Math.Abs(arrivals[la][0].T - 5f) < 1e-4f, "zipsim calib: arrivals per lane from the first sample");
+
             string rec = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB");
-            if (!string.IsNullOrEmpty(rec) && File.Exists(rec))
+            if (!string.IsNullOrEmpty(rec) && File.Exists(rec)) ZipSimCalibrate(rec);
+        }
+
+        /// <summary>
+        /// Compares a recording with the simulator, apples to apples:
+        ///   raw     = recording vs the simulator's own per-update rows, Poisson calib_flow arrivals (the first version);
+        ///   matched = the recording's group cars (reaching the merge) vs a replay of exactly those arrivals (time, lane from
+        ///             lat, distance, speed), with the simulator sampled at the recording's own frames (same cadence, same
+        ///             finite differences, same statistics). Zipper on, as recorded.
+        /// </summary>
+        private static void ZipSimCalibrate(string path)
+        {
+            List<TrajSample> all = ZipSimCalibration.Load(path);
+            TrajStats r = ZipSimCalibration.Stats(all);
+            ScenarioSpec cs = ZipSimCalibScenario();
+            var w = new StringWriter();
+            new ZipSimulator(cs, true, w).Run();
+            TrajStats m = ZipSimCalibration.Stats(ZipSimCalibration.Parse(w.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)));
+            Console.WriteLine("zipsim calib raw: recording " + r.Row());
+            Console.WriteLine("zipsim calib raw: simulator " + m.Row());
+            Console.WriteLine($"zipsim calib raw: worst {ZipSimCalibration.Compare(r, m, out string d1):0%}: {d1}");
+
+            List<TrajSample> group = ZipSimCalibration.GroupCars(all);
+            double t0 = double.MaxValue, t1 = 0;
+            foreach (TrajSample x in all) { t0 = Math.Min(t0, x.T); t1 = Math.Max(t1, x.T); }
+            const float offset = 30f;   // simulator warm-up before the first recorded frame
+            // the site's speed limit (m/s): JR_ZIPSIM_CALIB_LIMIT, default 100 km/h (the 02:28 recording reaches 27.4 m/s
+            // at the merge, so the lanes there are not 50 km/h)
+            float limit = float.TryParse(Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_LIMIT"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float lim) ? lim : 100f / 3.6f;
+            var arrivals = ZipSimCalibration.Arrivals(group, 2, t0, offset);
+            var frames = new HashSet<uint>();
+            foreach (TrajSample x in all) frames.Add((uint)Math.Round((x.T - t0 + offset) * 60.0));
+            var spec = new ScenarioSpec
             {
-                TrajStats r = ZipSimCalibration.Stats(ZipSimCalibration.Load(rec));
-                ScenarioSpec cs = ZipSimCalibScenario();
-                var w = new StringWriter();
-                new ZipSimulator(cs, true, w).Run();
-                TrajStats m = ZipSimCalibration.Stats(ZipSimCalibration.Parse(w.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)));
-                double e = ZipSimCalibration.Compare(r, m, out string detail);
-                Console.WriteLine("zipsim calib: recording " + r.Row());
-                Console.WriteLine("zipsim calib: simulator " + m.Row());
-                Console.WriteLine($"zipsim calib: worst relative error {e:0%}: {detail}");
-            }
+                Name = "calib_replay", Description = "replay of the recorded arrivals",
+                Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = limit }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = limit } },
+                TargetLimit = limit, Zone = 150f, Duration = (float)(t1 - t0) + offset + 1f, Warmup = 0f, Seed = 22,
+            };
+            var sw = new StringWriter();
+            bool zipper = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_OFF") != "1";   // 1 = replay with the zipper off
+            var sim = new ZipSimulator(spec, zipper) { SampleAt = frames, SampleOut = sw };
+            sim.Run();
+            string csvDir = ZipSimCsvDir();
+            if (csvDir != null) File.WriteAllText(Path.Combine(csvDir, $"calib_replay_{(zipper ? "current" : "off")}.csv"), "t,id,lane,type,d,v,cap,kind\n" + sw);
+            List<TrajSample> simSamples = ZipSimCalibration.Parse(("t,id,lane,type,d,v,cap,kind\n" + sw).Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            simSamples = simSamples.FindAll(x => x.D >= 0f && x.D <= 150f);
+            TrajStats rg = ZipSimCalibration.Stats(group), sg = ZipSimCalibration.Stats(simSamples);
+            Console.WriteLine($"zipsim calib matched: arrivals lane0 {arrivals[0].Count}, lane1 {arrivals[1].Count}");
+            Console.WriteLine("zipsim calib matched: recording " + rg.Row());
+            Console.WriteLine("zipsim calib matched: simulator " + sg.Row());
+            Console.WriteLine($"zipsim calib matched: worst {ZipSimCalibration.Compare(rg, sg, out string d2):0%}: {d2}");
+            Console.WriteLine($"zipsim calib matched: sim metrics {sim.M.Row()}");
         }
 
         private static ScenarioSpec ZipSimCalibScenario()

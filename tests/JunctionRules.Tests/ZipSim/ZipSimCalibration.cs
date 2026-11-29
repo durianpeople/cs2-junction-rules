@@ -95,6 +95,29 @@ namespace JunctionRules.Tests.ZipSim
             }
         }
 
+        /// <summary>Only the cars that reach the merge point (d &lt;= 5 m): the cars of the zipper group, as the planner sees them.</summary>
+        public static List<TrajSample> GroupCars(List<TrajSample> samples)
+        {
+            var pass = new HashSet<string>();
+            foreach (TrajSample s in samples) if (s.D <= 5f) pass.Add(s.Car);
+            return samples.FindAll(s => pass.Contains(s.Car) && s.Lane >= 0);
+        }
+
+        /// <summary>
+        /// The recorded arrivals per lane (calibration replay): each group car's first sample as (time since the recording's
+        /// first frame + offset, d, v). laneCount lanes; cars on unknown lanes are skipped.
+        /// </summary>
+        public static List<(float T, float D, float V)>[] Arrivals(List<TrajSample> group, int laneCount, double t0, float offset)
+        {
+            var first = new Dictionary<string, TrajSample>();
+            foreach (TrajSample s in group) if (!first.TryGetValue(s.Car, out TrajSample f) || s.T < f.T) first[s.Car] = s;
+            var arr = new List<(float, float, float)>[laneCount];
+            for (int i = 0; i < laneCount; i++) arr[i] = new List<(float, float, float)>();
+            foreach (TrajSample f in first.Values)
+                if (f.Lane >= 0 && f.Lane < laneCount) arr[f.Lane].Add(((float)(f.T - t0) + offset, f.D, f.V));
+            return arr;
+        }
+
         public static TrajStats Stats(List<TrajSample> samples)
         {
             var st = new TrajStats { Samples = samples.Count };
