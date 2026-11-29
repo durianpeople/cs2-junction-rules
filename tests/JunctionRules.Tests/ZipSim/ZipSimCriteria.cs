@@ -117,6 +117,13 @@ namespace JunctionRules.Tests.ZipSim
             Mean(cur.SpeedLoss), Quantile(cur.SpeedLoss, 0.9), Mean(off.SpeedLoss), Quantile(off.SpeedLoss, 0.9),
             Quantile(cur.MergeSpeeds, 0.5), Quantile(cur.MergeSpeeds, 0.1), Quantile(off.MergeSpeeds, 0.5), Quantile(off.MergeSpeeds, 0.1));
 
+        /// <summary>Report line (criterion change 13): late-braking share (share of a car's zone speed reduction made in the last
+        /// 20 m) mean/p90 and cars counted, zipper vs zipper-off.</summary>
+        public static string LateTable(Metrics cur, Metrics off) => string.Format(CultureInfo.InvariantCulture,
+            "late braking share (last {0:0} m) mean/p90 cur {1:0.00}/{2:0.00} (n{3}) off {4:0.00}/{5:0.00} (n{6}) (gated: cur mean <= off mean, criterion change 13)",
+            ZipSimulator.LateMetres, Mean(cur.LateBrakeShare), Quantile(cur.LateBrakeShare, 0.9), cur.LateBrakeShare.Count,
+            Mean(off.LateBrakeShare), Quantile(off.LateBrakeShare, 0.9), off.LateBrakeShare.Count);
+
         /// <summary>Dense scenarios, where at least one speed bin must be evaluated (no vacuous pass).</summary>
         public static bool NeedsGapBin(ScenarioSpec s) =>
             s.Name.StartsWith("a_") || s.Name.StartsWith("d_") || s.Name.StartsWith("e_") || s.Name.StartsWith("f_");
@@ -304,6 +311,12 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "light traffic merge speed median {0:0.00} m/s < 90% of the lane limit {1:0.00}", medCur, s.Lanes[0].Limit));
             if (closestFirstOnly && cur.FastStopsBehindMoving > 0)
                 f.Add(string.Format(ci, "fast-lane stops while the ordered leader moves > 2 m/s: {0} > 0", cur.FastStopsBehindMoving));
+            // criterion change 13 (main decision 29 Nov, owner N1 "shed speed sooner"): per car, the share of its zone speed
+            // reduction made in the last 20 m before the merge point; zipper mean <= zipper-off mean in every scenario (p90
+            // reported). A side with no counted car (nobody slowed by 0.3 m/s or more) has nothing to compare: no fail.
+            if (cur.LateBrakeShare.Count > 0 && off.LateBrakeShare.Count > 0 && Mean(cur.LateBrakeShare) > Mean(off.LateBrakeShare))
+                f.Add(string.Format(ci, "late braking share mean {0:0.00} > baseline {1:0.00} (share of zone speed reduction in the last {2:0} m)",
+                    Mean(cur.LateBrakeShare), Mean(off.LateBrakeShare), ZipSimulator.LateMetres));
             if (cur.Backlog > off.Backlog + 2)
                 f.Add(string.Format(ci, "spawn backlog {0} > baseline {1} + 2 (queue reached the lane start)", cur.Backlog, off.Backlog));
             return f;

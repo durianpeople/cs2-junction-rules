@@ -143,6 +143,8 @@ namespace JunctionRules.Tests.ZipSim
         public float SpawnT;
         public float EntryV = -1f;   // speed when first inside the zone (criterion change 8, speed loss)
         public float MinV = float.MaxValue;   // lowest speed inside the zone
+        public float ZoneDrop;   // criterion change 13: total speed reduction inside the zone (m/s, sum of per-step drops)
+        public float LateDrop;   // criterion change 13: the part of ZoneDrop in the last LateMetres before the merge point
         public bool Crossed;     // passed d = 0
         public int LastSign;     // accel sign (deadband) for flip counting
         public int Flips;
@@ -178,6 +180,10 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Criterion change 8 (owner O1): per car through the merge, entry speed into the zone minus its lowest speed in
         /// the zone (m/s).</summary>
         public readonly List<float> SpeedLoss = new List<float>();
+        /// <summary>Criterion change 13 (main decision 29 Nov, owner N1 "shed speed sooner"): per car through the merge whose total
+        /// speed reduction in the zone is at least <see cref="ZipSimulator.LateMinDrop"/>, the share of that reduction made in the
+        /// last <see cref="ZipSimulator.LateMetres"/> before the merge point (0..1).</summary>
+        public readonly List<float> LateBrakeShare = new List<float>();
         /// <summary>Criterion change 8 (owner O2): per car, its speed when crossing the merge point (m/s).</summary>
         public readonly List<float> MergeSpeeds = new List<float>();
         public int HardBrakes;
@@ -253,6 +259,11 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Criterion change 8 (owner O1, main 29 Nov): stall = a car below StallSpeed ANYWHERE before the merge point (was:
         /// more than 20 m before it) while the merge area is free.</summary>
         public const float StallSpeed = 1f, StallBeyond = 0f;
+        /// <summary>Criterion change 13: "late" = within this many metres before the merge point (main decision 29 Nov).</summary>
+        public const float LateMetres = 20f;
+        /// <summary>Criterion change 13: a car counts for the late-braking share only with at least this total speed reduction
+        /// (m/s) in the zone; below it the share is noise (a car that never slows has no share). The flip deadband scale.</summary>
+        public const float LateMinDrop = 0.3f;
         public const float HardDecel = 3f;
         public const float FlipDeadband = 0.3f;        // m/s^2
 
@@ -808,6 +819,9 @@ namespace JunctionRules.Tests.ZipSim
                 {
                     if (c.EntryV < 0f) c.EntryV = c.V;
                     c.MinV = Math.Min(c.MinV, Math.Min(c.V, vNew));
+                    float drop = Math.Max(0f, c.V - vNew);
+                    c.ZoneDrop += drop;
+                    if (c.D <= LateMetres) c.LateDrop += drop;
                 }
                 TrackStarve(c, vNew);
                 // criterion change 10: a fast-lane car stopping while its ordered leader still moves
@@ -828,6 +842,7 @@ namespace JunctionRules.Tests.ZipSim
                     M.Through++;
                     M.MergeSpeeds.Add(vNew);
                     if (c.EntryV >= 0f) M.SpeedLoss.Add(Math.Max(0f, c.EntryV - c.MinV));
+                    if (c.ZoneDrop >= LateMinDrop) M.LateBrakeShare.Add(c.LateDrop / c.ZoneDrop);
                     for (int l = 0; l < m_WaitCar.Length; l++)
                     {
                         if (l == c.Lane) { m_Run[l] = 0; continue; }
