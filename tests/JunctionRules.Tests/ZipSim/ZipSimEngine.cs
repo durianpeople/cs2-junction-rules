@@ -695,7 +695,7 @@ namespace JunctionRules.Tests.ZipSim
                     int sign = diff > OvertakeTie ? 1 : diff < -OvertakeTie ? -1 : 0;
                     if (sign != 0)
                     {
-                        if (m_PairSign.TryGetValue(key, out int old) && old != sign) M.Overtakes++;
+                        if (m_PairSign.TryGetValue(key, out int old) && old != sign) { M.Overtakes++; if (Environment.GetEnvironmentVariable("JR_DBG") == "4" && m_Zipper) Console.WriteLine($"OT t={Time:0.0} {x.Id}L{x.Lane}@{x.D:0.0}v{x.V:0.0}c{(x.Cap==float.MaxValue?-1:x.Cap):0.0} {y.Id}L{y.Lane}@{y.D:0.0}v{y.V:0.0}c{(y.Cap==float.MaxValue?-1:y.Cap):0.0} lockleader={m_Zip.LockedLeader(x.Id, y.Id)}"); }
                         m_PairSign[key] = sign;
                     }
                     int strict = diff > OvertakeTieStrict ? 1 : diff < -OvertakeTieStrict ? -1 : 0;

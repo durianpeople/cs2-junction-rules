@@ -242,7 +242,7 @@ namespace JunctionRules.Zipper
         /// another lane can still stay behind the leader's front bumper (level at most): the stock following rule
         /// (<see cref="ZipStock.StockSpeed"/>) toward a point <paramref name="leaderLength"/> m further ahead.</summary>
         public static float NoPass(float gap, float vLeader, float leaderLength, float bLeader, float bFollower) =>
-            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength) + ZipState.BreakMetres, vLeader, bLeader, bFollower);
+            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength) + ZipState.BreakMetres + (Environment.GetEnvironmentVariable("JR_NE") == "1" ? ZipStock.StockGap(vLeader, bLeader, bFollower) : 0f), vLeader, bLeader, bFollower);
 
         /// <summary>How far (m) the ramp moves the leader ahead: full - <see cref="Required"/> (0 at the merge point).</summary>
         public static float FeedForward = float.Parse(System.Environment.GetEnvironmentVariable("JR_FF") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
