@@ -174,6 +174,31 @@ namespace JunctionRules.Core
             return len;
         }
 
+        /// <summary>
+        /// JR-T-080: the union of range lists (several owners cutting one lane: yellow box and zipper merge), sorted, with
+        /// overlapping or touching ranges merged. Empty when every list is empty.
+        /// </summary>
+        public static List<Range> Union(IEnumerable<IList<Range>> lists)
+        {
+            var all = new List<Range>();
+            foreach (IList<Range> l in lists) if (l != null) all.AddRange(l);
+            all.Sort((x, y) => x.Min.CompareTo(y.Min));
+            var result = new List<Range>(all.Count);
+            foreach (Range r in all)
+            {
+                if (r.Max <= r.Min) continue;
+                if (result.Count > 0 && r.Min - result[result.Count - 1].Max < 1e-9)
+                {
+                    Range last = result[result.Count - 1];
+                    if (r.Max > last.Max) last.Max = r.Max;
+                    result[result.Count - 1] = last;
+                    continue;
+                }
+                result.Add(r);
+            }
+            return result;
+        }
+
         /// <summary>True when the two range lists are the same (within 1e-4 curve delta).</summary>
         public static bool SameRanges(IList<Range> a, IList<Range> b)
         {

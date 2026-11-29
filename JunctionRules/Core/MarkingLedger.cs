@@ -31,6 +31,17 @@ namespace JunctionRules.Core
         void Rerender(T e);
     }
 
+    /// <summary>JR-T-080: who asked for a marking cut / hide (one ledger, several owners; the entities carry the union).</summary>
+    internal static class MarkingOwner
+    {
+        /// <summary>Road markings under the yellow boxes (0.4.4, JR-T-011 B).</summary>
+        public const int Box = 0;
+        /// <summary>The lane line between the merging lanes of a zipper merge (JR-T-080).</summary>
+        public const int Zipper = 1;
+
+        public static string Name(int owner) => owner == Zipper ? "zipper merges" : "yellow boxes";
+    }
+
     /// <summary>Outcome of <see cref="MarkingLedger{T}.StripForSave"/>.</summary>
     internal struct MarkingStripResult
     {
@@ -62,9 +73,15 @@ namespace JunctionRules.Core
     ///   is left so the caller logs it.
     /// - Clear always queues a re-render of every tracked entity; while stripped it only takes off what is still ours
     ///   (emptied buffers) and drops the pending restore, so the render never stays cut.
+    /// JR-T-080: several owners (<see cref="MarkingOwner"/>: yellow boxes, zipper merges) share one ledger. Each owner
+    /// states its own wanted cuts / hides; the entities carry the UNION (lane ranges merged, MarkingMask.Union). Changing
+    /// or clearing one owner never un-hides what another owner still wants (a lane both cut keeps the other's ranges).
     /// </summary>
     internal sealed class MarkingLedger<T>
     {
+        /// <summary>JR-T-080: each owner's wanted lane ranges / objects (the entities carry the union).</summary>
+        private readonly Dictionary<int, Dictionary<T, List<MarkingMask.Range>>> m_OwnerLanes = new Dictionary<int, Dictionary<T, List<MarkingMask.Range>>>();
+        private readonly Dictionary<int, HashSet<T>> m_OwnerObjects = new Dictionary<int, HashSet<T>>();
         private readonly Dictionary<T, List<MarkingMask.Range>> m_Lanes = new Dictionary<T, List<MarkingMask.Range>>();
         private readonly HashSet<T> m_Objects = new HashSet<T>();
         /// <summary>Lanes whose cut list was emptied in place by a failed strip (the buffer left on is still ours).</summary>
@@ -80,10 +97,68 @@ namespace JunctionRules.Core
         public IEnumerable<T> Lanes => m_Lanes.Keys;
         public IEnumerable<T> Objects => m_Objects;
 
-        /// <summary>Makes ours exactly the wanted cuts / hides (puts a stripped state back first). Throws on a write failure.</summary>
+        /// <summary>True when the owner has wanted cuts / hides recorded.</summary>
+        public bool HasOwner(int owner) => m_OwnerLanes.ContainsKey(owner);
+
+        /// <summary>The yellow-box owner's <see cref="Sync(IMarkingWorld{T}, int, IDictionary{T, List{MarkingMask.Range}}, ICollection{T})"/>.</summary>
         public void Sync(IMarkingWorld<T> w, IDictionary<T, List<MarkingMask.Range>> wantLanes, ICollection<T> wantObjects)
+            => Sync(w, MarkingOwner.Box, wantLanes, wantObjects);
+
+        /// <summary>
+        /// JR-T-080: records the owner's wanted cuts / hides (replacing its earlier ones) and makes the entities carry the
+        /// union of every owner's (puts a stripped state back first). Throws on a write failure.
+        /// </summary>
+        public void Sync(IMarkingWorld<T> w, int owner, IDictionary<T, List<MarkingMask.Range>> wantLanes, ICollection<T> wantObjects)
+        {
+            m_OwnerLanes[owner] = new Dictionary<T, List<MarkingMask.Range>>(wantLanes);
+            m_OwnerObjects[owner] = new HashSet<T>(wantObjects);
+            SyncUnion(w);
+        }
+
+        /// <summary>
+        /// JR-T-080: forgets one owner's cuts / hides; what other owners still want stays (lanes keep the other owners'
+        /// ranges). The last owner going = <see cref="Clear"/>. Never throws; returns the failures.
+        /// </summary>
+        public int ClearOwner(IMarkingWorld<T> w, int owner, out Exception first)
+        {
+            first = null;
+            m_OwnerLanes.Remove(owner);
+            m_OwnerObjects.Remove(owner);
+            if (m_OwnerLanes.Count == 0) return Clear(w, out first);
+            try { SyncUnion(w); return 0; }
+            catch (Exception e) { first = e; return 1; }
+        }
+
+        /// <summary>The union of every owner's wanted state, applied (tracked before written).</summary>
+        private void SyncUnion(IMarkingWorld<T> w)
         {
             RestoreIfStripped(w);
+            // review fix (JR-T-080): an owner's recorded wants outlive its lanes (a road edit re-creates the marking lanes
+            // before the owner re-syncs); another owner's sync must not write a cut onto a dead entity (throws) -> forget them
+            foreach (var ol in m_OwnerLanes.Values)
+            {
+                List<T> dead = null;
+                foreach (T k in ol.Keys) if (!w.Alive(k)) (dead ??= new List<T>()).Add(k);
+                if (dead != null) foreach (T k in dead) ol.Remove(k);
+            }
+            var wantLanes = new Dictionary<T, List<MarkingMask.Range>>();
+            var wantObjects = new HashSet<T>();
+            if (m_OwnerLanes.Count == 1)
+            {
+                foreach (var l in m_OwnerLanes.Values) foreach (var kv in l) wantLanes[kv.Key] = kv.Value;
+            }
+            else
+            {
+                var perLane = new Dictionary<T, List<IList<MarkingMask.Range>>>();
+                foreach (var l in m_OwnerLanes.Values)
+                    foreach (var kv in l)
+                    {
+                        if (!perLane.TryGetValue(kv.Key, out var lists)) perLane[kv.Key] = lists = new List<IList<MarkingMask.Range>>();
+                        lists.Add(kv.Value);
+                    }
+                foreach (var kv in perLane) wantLanes[kv.Key] = kv.Value.Count == 1 ? new List<MarkingMask.Range>(kv.Value[0]) : MarkingMask.Union(kv.Value);
+            }
+            foreach (var o in m_OwnerObjects.Values) wantObjects.UnionWith(o);
             foreach (T lane in new List<T>(m_Lanes.Keys))
             {
                 if (!wantLanes.ContainsKey(lane)) { UncutLane(w, lane); m_Lanes.Remove(lane); }
@@ -158,6 +233,8 @@ namespace JunctionRules.Core
             m_Lanes.Clear();
             m_Objects.Clear();
             m_Emptied.Clear();
+            m_OwnerLanes.Clear();
+            m_OwnerObjects.Clear();
             m_Stripped = false;
         }
 
@@ -206,8 +283,8 @@ namespace JunctionRules.Core
             m_Stripped = false;
             foreach (var kv in new List<KeyValuePair<T, List<MarkingMask.Range>>>(m_Lanes))
             {
-                if (!w.Alive(kv.Key)) { m_Lanes.Remove(kv.Key); continue; }
-                if (w.HasCut(kv.Key) && !m_Emptied.Contains(kv.Key)) { m_Lanes.Remove(kv.Key); continue; }   // someone else's now
+                if (!w.Alive(kv.Key)) { DropLane(kv.Key); continue; }
+                if (w.HasCut(kv.Key) && !m_Emptied.Contains(kv.Key)) { DropLane(kv.Key); continue; }   // someone else's now
                 w.WriteCut(kv.Key, kv.Value);   // with a re-render: re-instanced meanwhile (LOD / camera)? rebuild to be sure
             }
             m_Emptied.Clear();
@@ -216,6 +293,13 @@ namespace JunctionRules.Core
                 if (!w.Alive(o)) { m_Objects.Remove(o); continue; }
                 if (!w.HasHidden(o)) w.AddHidden(o);
             }
+        }
+
+        /// <summary>Forgets a lane that is gone or is someone else's now: no owner may write to it again.</summary>
+        private void DropLane(T lane)
+        {
+            m_Lanes.Remove(lane);
+            foreach (var ol in m_OwnerLanes.Values) ol.Remove(lane);
         }
 
         private static void UncutLane(IMarkingWorld<T> w, T lane)

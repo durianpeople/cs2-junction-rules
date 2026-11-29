@@ -158,7 +158,10 @@ namespace JunctionRules.Tests
             // only adapts the EntityManager, logs, and never lets a strip failure pass silently
             Check(hider.Contains("m_Ledger.StripForSave(new EntityWorld(em))") && Regex.Matches(hider, @"Mod\.log\.Critical\(").Count >= 2 && hider.Contains("THIS SAVE MAY CONTAIN HIDDEN ROAD MARKINGS"), "G2 F2: a strip that may leave a cut in the save is logged CRITICAL, never swallowed");
             Check(hider.Contains("public void RemoveCut(Entity lane) => m_Em.RemoveComponent<CutRange>(lane);") && Regex.IsMatch(hider, @"public void EmptyCut\(Entity lane\) \{ if \(m_Em\.HasBuffer<CutRange>\(lane\)\) m_Em\.GetBuffer<CutRange>\(lane\)\.Clear\(\); \}"), "G2 F2: save fallback empties our cut list in place (empty list = whole lane drawn)");
-            Check(Regex.IsMatch(hider, @"public void Run\(EntityManager em\)[\s\S]*?if \(p == Pending\.Clear\) \{ ClearNow\(em\); return; \}") && Regex.IsMatch(hider, @"public void ClearNow\(EntityManager em\)[\s\S]*?m_Ledger\.Clear\("), "G2 F3: a clear goes straight to the ledger's clear (re-render even while stripped), no restore first");
+            // JR-T-080: the box clear takes only the box owner off (the ledger's ClearOwner = its Clear when no other owner
+            // is left: re-render even while stripped, no restore first; else the zipper's cuts stay, MarkingLedgerTests /
+            // JrT080LedgerTests); ClearNow (unload / destroy) still clears every owner through the ledger's Clear
+            Check(Regex.IsMatch(hider, @"public void Run\(EntityManager em\)[\s\S]*?if \(p == Pending\.Clear\) \{ ClearOwner\(em, MarkingOwner\.Box\); return; \}") && Regex.IsMatch(hider, @"public void ClearNow\(EntityManager em\)[\s\S]*?m_Ledger\.Clear\(") && Regex.IsMatch(hider, @"public void ClearOwner\(EntityManager em, int owner\)[\s\S]*?m_Ledger\.ClearOwner\("), "G2 F3: a clear goes straight to the ledger's (owner) clear, no restore first");
 
             string reg = StripComments(File.ReadAllText(Path.Combine(paint, "PaintRegistration.cs")));
             Check(reg.Contains("updateSystem.UpdateBefore<MarkingSaveGuardSystem>(SystemUpdatePhase.Serialize);"), "save guard runs in the Serialize phase ahead of the serializer");
