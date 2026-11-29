@@ -186,7 +186,7 @@ starts or ends at the node). Excluded, with the reason the tool logs:
 | 1 road arm (dead end) | nothing to keep clear |
 | 2 road arms | a mid-road node, not a junction (an entrance box is the tool there) |
 | road + paths only | a path joining a road is a crossing, not a junction |
-| any highway arm (RoadFlags.UseHighwayRules) | no box on highways (the brief) |
+| any highway arm (RoadFlags.UseHighwayRules) | no box on highways (the brief); lifted in 1.12.1 (JR-T-086): highways take boxes |
 | roundabout (Roundabout component / node composition flag) | the box would cover the island |
 | level crossing (node composition flag) | rail runs through it; the game's own rail rules apply |
 | node with an Owner | part of a building's / asset's own network (not the city's road) |
