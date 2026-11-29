@@ -171,6 +171,7 @@ namespace JunctionRules.Zipper
                     bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
                 }
                 float gap = Gap(dist[lane][k], dLead, lenL);
+                if (SeenAdj != null) gap -= SeenAdj(ids[lane][k], leadId, vLead);
                 gaps[lane][k] = gap;
                 // same-lane following: the game's own following
                 if (!first && (lanesWithCars < 2 || leadLane == lane)) continue;
@@ -307,6 +308,7 @@ namespace JunctionRules.Zipper
         /// in d over the zone (<paramref name="zone"/> m), from level (front bumpers side by side: -leaderLength, the
         /// no-overtaking floor of rule 3) at the zone start to the full gap at the merge point. zone &lt;= 0: the full gap.
         /// </summary>
+        public static Func<long, long, float, float> SeenAdj;
         static readonly long DbgId = long.Parse(Environment.GetEnvironmentVariable("JR_DBGID") ?? "0");
         public static float Required(float d, float zone, float full, float leaderLength)
         {

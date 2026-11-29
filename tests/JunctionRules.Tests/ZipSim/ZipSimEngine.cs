@@ -438,6 +438,7 @@ namespace JunctionRules.Tests.ZipSim
             }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
+            if (Environment.GetEnvironmentVariable("JR_SEEN") == "1") ZipPlanner.SeenAdj = (f, l, vl) => { SimCar cf = null, cl = null; foreach (SimCar c in m_Cars) { if (c.Id == f) cf = c; if (c.Id == l) cl = c; } return cf == null || cl == null ? 0f : Math.Max(0f, vl) * ((cf.Slice - cl.Slice) & 15) / ZipPlanner.FramesPerSecond; };
             ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Ids, m_Brk, m_Ease, m_S.StockGap,
                 PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
