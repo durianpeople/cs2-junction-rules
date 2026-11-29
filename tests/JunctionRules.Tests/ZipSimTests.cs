@@ -42,7 +42,7 @@ namespace JunctionRules.Tests
                 Metrics cur = curGap[0];
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
-                Console.WriteLine($"zipsim: {s.Name,-20} | starvation (gated: <= 1 pass per wait; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | starvation (gated: <= 1 pass per other lane per wait; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.SpeedTable(cur, off)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.CrashFreeTable(curGap)} (gated, criterion change 9)");
                 Console.WriteLine($"zipsim: {s.Name,-20} | (info, not gated since change 9) merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane; seeds pooled) | {ZipSimCriteria.MergeGapTable(curGap, offGap)}");
@@ -55,9 +55,9 @@ namespace JunctionRules.Tests
 
         private static string StarvePooled(List<Metrics> runs)
         {
-            var m = new Metrics { StarveSec = (float[])runs[0].StarveSec.Clone(), StarvePass = (int[])runs[0].StarvePass.Clone(), StarveRun = (int[])runs[0].StarveRun.Clone(), WaitSpeedSum = new double[runs[0].StarveSec.Length], WaitSpeedN = new int[runs[0].StarveSec.Length] };
+            var m = new Metrics { StarveSec = (float[])runs[0].StarveSec.Clone(), StarvePass = (int[])runs[0].StarvePass.Clone(), StarveRun = (int[])runs[0].StarveRun.Clone(), StarvePassPerLane = (int[])runs[0].StarvePassPerLane.Clone(), WaitSpeedSum = new double[runs[0].StarveSec.Length], WaitSpeedN = new int[runs[0].StarveSec.Length] };
             foreach (Metrics r in runs)
-                for (int i = 0; i < m.StarveSec.Length; i++) { m.StarveSec[i] = Math.Max(m.StarveSec[i], r.StarveSec[i]); m.StarvePass[i] = Math.Max(m.StarvePass[i], r.StarvePass[i]); m.StarveRun[i] = Math.Max(m.StarveRun[i], r.StarveRun[i]); m.WaitSpeedSum[i] += r.WaitSpeedSum[i]; m.WaitSpeedN[i] += r.WaitSpeedN[i]; }
+                for (int i = 0; i < m.StarveSec.Length; i++) { m.StarveSec[i] = Math.Max(m.StarveSec[i], r.StarveSec[i]); m.StarvePass[i] = Math.Max(m.StarvePass[i], r.StarvePass[i]); m.StarveRun[i] = Math.Max(m.StarveRun[i], r.StarveRun[i]); m.StarvePassPerLane[i] = Math.Max(m.StarvePassPerLane[i], r.StarvePassPerLane[i]); m.WaitSpeedSum[i] += r.WaitSpeedSum[i]; m.WaitSpeedN[i] += r.WaitSpeedN[i]; }
             return m.StarveRow();
         }
 

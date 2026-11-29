@@ -84,7 +84,7 @@ namespace JunctionRules.Tests.ZipSim
 
         /// <summary>Criterion change 8 (owner F1): other-lane cars allowed to cross the merge during one wait of a lane's front
         /// car (slow below ZipSimulator.StarveSpeed within ZipSimulator.StarveWithin): strict one for one.</summary>
-        public const int StarvePassMax = 1;
+        public const int StarvePassMax = 1;   // per other lane (change 8b)
         /// <summary>Criterion change 8 (owner O2): merge speed median and p10 may sit this far (m/s) below the zipper-off run's.</summary>
         public const float MergeSpeedTolerance = 0.5f;
         /// <summary>Criterion change 8 (owner O2): in the light scenario (c) the merge speed median is at least this share of the
@@ -261,13 +261,15 @@ namespace JunctionRules.Tests.ZipSim
             // criterion change 8 (main decision 29 Nov, owner F1 + O1 + O2):
             // (1) starvation: during one wait of a lane's front car (slow < 3 m/s within 30 m), at most 1 other-lane car crosses
             //     the merge, every lane, every pooled seed (the report's pooled maximum). Working-vehicle blocks: none modelled yet.
+            //     Change 8b (main decision 29 Nov, round robin): at most 1 car from EACH other lane (n lanes: <= n - 1 in total,
+            //     never 2 from the same lane); two lanes unchanged.
             for (int l = 0; l < cur.StarvePass.Length; l++)
             {
                 int worst = 0, seeds = 0;
                 foreach (Metrics m in all)
-                    if (l < m.StarvePass.Length && m.StarvePass[l] > StarvePassMax) { worst = Math.Max(worst, m.StarvePass[l]); seeds++; }
+                    if (l < m.StarvePassPerLane.Length && m.StarvePassPerLane[l] > StarvePassMax) { worst = Math.Max(worst, m.StarvePassPerLane[l]); seeds++; }
                 if (seeds > 0)
-                    f.Add(string.Format(ci, "starvation: lane {0} front car waited while {1} other-lane cars crossed > {2} ({3} of {4} pooled seeds)", l, worst, StarvePassMax, seeds, all.Count));
+                    f.Add(string.Format(ci, "starvation: lane {0} front car waited while {1} cars of one other lane crossed > {2} ({3} of {4} pooled seeds)", l, worst, StarvePassMax, seeds, all.Count));
             }
             // (O1 a) the stall check above counts cars anywhere before the merge point (ZipSimulator.StallBeyond = 0)
             // (O1 b) per-car speed loss in the zone (entry speed - lowest speed): zipper p90 <= zipper-off p90
