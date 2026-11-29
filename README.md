@@ -90,7 +90,8 @@ A yellow box marks an area drivers must not stop in.
   between the road and the building's access; where two overlap, the nearer one wins.
 - Junctions and exits on bridges, elevated roads and in tunnels take boxes too; for a tunnel, switch the tool to the
   underground view (the game's underground button or elevation keys).
-- If a spot can't take a box (highways, roundabouts, level crossings and so on), the tool says why.
+- Highway junctions and exits take boxes too (1.12.1).
+- If a spot can't take a box (roundabouts, level crossings and so on), the tool says why.
 
 **How boxes are drawn.**
 - Straight sides, kerb to kerb.
