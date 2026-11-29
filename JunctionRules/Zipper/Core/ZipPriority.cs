@@ -116,5 +116,13 @@ namespace JunctionRules.Zipper
             double next = (grid + direction) * step;
             return Clamp((float)Math.Round(next), min, max, min);
         }
+
+        /// <summary>The panel's look-up distance step: 10 m, <paramref name="fine"/> (Shift) 1 m, within 50-250 m.</summary>
+        public static float StepLookAhead(float v, int direction, bool fine) =>
+            Step(LookAhead(v), direction, fine ? FineStep : PlanFromStep, PlanFromMin, PlanFromMax);
+
+        /// <summary>The panel's arrow interval step: 5 m, <paramref name="fine"/> (Shift) 1 m, within 10-100 m.</summary>
+        public static float StepArrowInterval(float v, int direction, bool fine) =>
+            Step(ArrowInterval(v), direction, fine ? FineStep : ArrowIntervalStep, ArrowIntervalMin, ArrowIntervalMax);
     }
 }

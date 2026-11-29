@@ -27,6 +27,10 @@ namespace JunctionRules.Zipper
     /// - A target with 2 or more links whose real lanes match is a zipper (cars take turns); a link alone waits for a second.
     /// - The broken marker at the junction centre (a link whose edge was replaced) removes the broken links when clicked.
     /// - Right click: unpick the source, then deselect the junction, then leave. Esc: leave.
+    /// - JR-T-084: one saved zipper of the junction is selected (the first one when the junction is selected; clicking an
+    ///   orange dot of a saved zipper while no source is picked selects it; adding or removing a link selects that
+    ///   zipper). The panel (UI module, ZipperUISystem) shows its look-up distance and arrow interval; the tool draws its
+    ///   zone (its lanes back to the look-up distance) and applies the panel's edits in its frame (ZipperEdit.SetValues).
     /// Writes only its own buffer on the node; never adds Updated; never creates or changes lanes. Never throws out of a frame.
     /// </summary>
     public partial class ZipperToolSystem : ToolBaseSystem
@@ -39,6 +43,9 @@ namespace JunctionRules.Zipper
         private static readonly Color kTarget = new Color(1f, 0.55f, 0.15f, 0.9f);
         private static readonly Color kHoverOutline = new Color(1f, 1f, 1f, 1f);
         private static readonly Color kNodeOutline = new Color(1f, 1f, 1f, 0.6f);
+        private static readonly Color kZone = new Color(1f, 0.1f, 0.85f, 0.28f);
+        private const float kZoneWidth = 2.6f;
+        private const int kZoneMaxLanes = 64;
         private const float kDot = 1.4f;
         private const float kPickEnd = 1.6f;
         private const float kNodeMargin = 5f;
@@ -64,9 +71,41 @@ namespace JunctionRules.Zipper
         private string m_Message;
         private TooltipColor m_MessageColor;
         private float m_MessageUntil;
+        /// <summary>JR-T-084: the selected zipper (target lane end key) of the selected junction, and its values now.</summary>
+        private bool m_HasSel;
+        private ulong m_SelKey;
+        private ZipperConnection m_Sel;
+        private readonly List<MergeGroups.ScanLane> m_Scan = new List<MergeGroups.ScanLane>(16);
+        private readonly List<Entity> m_Temp = new List<Entity>(16);
+        private readonly List<Entity> m_ZoneLanes = new List<Entity>(4);
+        /// <summary>Panel edits queued by ZipperUISystem (UI thread = main thread), applied in the next tool frame.</summary>
+        private float? m_PendingLook, m_PendingInterval;
+        private int m_PendingLookStep, m_PendingIntervalStep;
+        private bool m_PendingLookFine, m_PendingIntervalFine;
 
         /// <summary>The selected junction the tool is drawing (the overlay skips it).</summary>
         internal Entity ActiveNode => m_Node;
+
+        /// <summary>For the panel: is a zipper selected, its look-up distance and arrow interval (m) and a short label.</summary>
+        internal bool HasSelection => m_Sel != null;
+        internal float SelectedLookAhead => m_Sel?.LookAhead ?? 0f;
+        internal float SelectedArrowInterval => m_Sel?.ArrowInterval ?? 0f;
+        internal string SelectedLabel { get; private set; } = "";
+
+        /// <summary>The panel typed a value (clamped and saved in the next frame).</summary>
+        internal void RequestValues(float? lookAhead, float? arrowInterval)
+        {
+            if (lookAhead.HasValue) { m_PendingLook = lookAhead; m_PendingLookStep = 0; }
+            if (arrowInterval.HasValue) { m_PendingInterval = arrowInterval; m_PendingIntervalStep = 0; }
+        }
+
+        /// <summary>The panel stepped a value (Up/Down key or wheel; fine = Shift), from a value typed just before if any.</summary>
+        internal void RequestStep(bool lookAhead, int direction, bool fine)
+        {
+            direction = Math.Sign(direction);
+            if (lookAhead) { m_PendingLookStep += direction; m_PendingLookFine = fine; }
+            else { m_PendingIntervalStep += direction; m_PendingIntervalFine = fine; }
+        }
 
         public override PrefabBase GetPrefab() => null;
 
@@ -106,6 +145,16 @@ namespace JunctionRules.Zipper
             m_HasSource = false;
             m_HoverEnd = m_HoverConn = m_HoverSource = -1;
             m_Message = null;
+            m_HasSel = false;
+            m_Sel = null;
+            SelectedLabel = "";
+            ClearPending();
+        }
+
+        private void ClearPending()
+        {
+            m_PendingLook = m_PendingInterval = null;
+            m_PendingLookStep = m_PendingIntervalStep = 0;
         }
 
         public override void InitializeRaycast()
@@ -166,6 +215,10 @@ namespace JunctionRules.Zipper
             {
                 m_LastNode = Entity.Null;
                 m_HasSource = false;
+                m_HasSel = false;
+                m_Sel = null;
+                SelectedLabel = "";
+                ClearPending();
                 if (applyAction.WasPressedThisFrame() && m_HoverNode != Entity.Null) m_Node = m_HoverNode;
                 else
                 {
@@ -179,14 +232,17 @@ namespace JunctionRules.Zipper
             {
                 m_LastNode = m_Node;
                 m_HasSource = false;
+                m_HasSel = false;
+                ClearPending();
                 Mod.log.Info($"zipper tool: junction {m_Node.Index} selected");
             }
             Resolve(em, hasHit);
+            if (ApplyPending(em)) Resolve(em, hasHit);
             // the click that selected the junction does nothing else; a click that changed links or the junction re-resolves
             if (!fresh && applyAction.WasPressedThisFrame())
             {
                 Click(em);
-                if (m_Node != m_LastNode) { m_LastNode = m_Node; m_HasSource = false; }
+                if (m_Node != m_LastNode) { m_LastNode = m_Node; m_HasSource = false; m_HasSel = false; ClearPending(); }
                 Resolve(em, hasHit);
             }
             Draw(em);
@@ -199,7 +255,67 @@ namespace JunctionRules.Zipper
             ZipperConnections.FindLaneEnds(em, m_Node, m_Ends);
             ZipperConnections.Build(em, m_Node, m_Conns);
             if (m_HasSource) RefreshSource();
+            RefreshSelection();
             if (hasHit) Pick(em, m_Cursor);
+        }
+
+        /// <summary>The selected zipper must still be saved on the junction; without one, the first saved zipper is selected.</summary>
+        private void RefreshSelection()
+        {
+            m_Sel = null;
+            if (m_HasSel)
+                for (int c = 0; c < m_Conns.Count; c++)
+                    if (m_Conns[c].TargetKey == m_SelKey && m_Conns[c].Sources.Count > 0) { m_Sel = m_Conns[c]; break; }
+            if (m_Sel == null)
+            {
+                m_HasSel = false;
+                for (int c = 0; c < m_Conns.Count; c++)
+                    if (m_Conns[c].Sources.Count > 0) { m_Sel = m_Conns[c]; m_HasSel = true; m_SelKey = m_Sel.TargetKey; break; }
+            }
+            SelectedLabel = m_Sel == null ? "" : LabelFor(m_Sel);
+        }
+
+        private string LabelFor(ZipperConnection c)
+        {
+            int index = 0, count = 0;
+            for (int i = 0; i < m_Conns.Count; i++)
+            {
+                if (m_Conns[i].Sources.Count == 0) continue;
+                count++;
+                if (m_Conns[i] == c) index = count;
+            }
+            string state = c.Active ? $"{c.Matched} lanes take turns" : "waits for a second lane";
+            return count > 1 ? $"Zipper {index} of {count} at this junction: {state}" : $"Zipper at this junction: {state}";
+        }
+
+        private void Select(ulong targetKey)
+        {
+            m_HasSel = true;
+            m_SelKey = targetKey;
+            ClearPending();
+        }
+
+        /// <summary>The panel's queued edit for the selected zipper (ZipperEdit.SetValues, as the API). True when saved.</summary>
+        private bool ApplyPending(EntityManager em)
+        {
+            if (m_PendingLook == null && m_PendingInterval == null && m_PendingLookStep == 0 && m_PendingIntervalStep == 0) return false;
+            if (m_Sel == null) { ClearPending(); return false; }
+            float? look = m_PendingLook, interval = m_PendingInterval;
+            if (m_PendingLookStep != 0)
+            {
+                float v = m_PendingLook ?? m_Sel.LookAhead;
+                for (int i = Math.Abs(m_PendingLookStep); i > 0; i--) v = ZipperLimits.StepLookAhead(v, Math.Sign(m_PendingLookStep), m_PendingLookFine);
+                look = v;
+            }
+            if (m_PendingIntervalStep != 0)
+            {
+                float v = m_PendingInterval ?? m_Sel.ArrowInterval;
+                for (int i = Math.Abs(m_PendingIntervalStep); i > 0; i--) v = ZipperLimits.StepArrowInterval(v, Math.Sign(m_PendingIntervalStep), m_PendingIntervalFine);
+                interval = v;
+            }
+            ClearPending();
+            ZipperEdit.SetValues(em, m_Node, m_Sel.Target, look, interval, "zipper tool", out bool changed);
+            return changed;
         }
 
         /// <summary>The picked source must still be a lane end of the junction (it can vanish when the road is rebuilt).</summary>
@@ -285,7 +401,16 @@ namespace JunctionRules.Zipper
                     else { m_Source = end; m_HasSource = true; }
                     m_Message = null;
                 }
-                else if (!m_HasSource) Say("First click a lane end where cars come in (blue dot).", TooltipColor.Warning);
+                else if (!m_HasSource)
+                {
+                    ZipperConnection into = ConnectionInto(end.Key);
+                    if (into != null && into.Sources.Count > 0)
+                    {
+                        Select(end.Key);
+                        Say("Zipper selected: set its look-up distance and arrow interval in the panel.", TooltipColor.Success);
+                    }
+                    else Say("First click a lane end where cars come in (blue dot).", TooltipColor.Warning);
+                }
                 else ToggleLink(em, end);
                 return;
             }
@@ -320,6 +445,7 @@ namespace JunctionRules.Zipper
             LinkToggle t = ToggleFor(c);
             // JR-T-081: the same edit + report as the API (ZipperEdit); the source stays picked for the next target (as Traffic)
             ZipperEdit.Apply(em, m_Node, target.Id, m_Source.Id, t, "zipper tool");
+            Select(target.Key);   // JR-T-084: the panel follows the zipper just edited
             ZipperConnection now = ZipperEdit.ConnectionInto(em, m_Node, target.Key);
             string text = ZipperEdit.Message(t, now, m_Source.Key, out bool warn);
             Say(text, warn ? TooltipColor.Warning : TooltipColor.Success);
@@ -346,6 +472,7 @@ namespace JunctionRules.Zipper
         {
             OverlayRenderSystem.Buffer buffer = m_Overlay.GetBuffer(out JobHandle deps);
             deps.Complete();
+            if (m_Sel != null) DrawZone(em, buffer, m_Sel);
             for (int c = 0; c < m_Conns.Count; c++)
                 ZipperDraw.Connection(em, buffer, m_Conns[c], m_Ends, true, c == m_HoverConn ? m_HoverSource : -1);
 
@@ -380,12 +507,44 @@ namespace JunctionRules.Zipper
                 LaneEnd e = m_Ends[i];
                 bool picked = m_HasSource && e.IsSource && e.Key == m_Source.Key;
                 bool hover = i == m_HoverEnd;
+                bool selected = m_Sel != null && !e.IsSource && e.Key == m_Sel.TargetKey;
                 Color fill = picked ? ZipperDraw.kZipper : (e.IsSource ? kSource : kTarget);
                 // the dots that can be clicked next are bright: sources first, then targets
                 if (!picked && e.IsSource == m_HasSource) fill.a = 0.45f;
-                Color outline = hover || picked ? kHoverOutline : fill;
+                Color outline = hover || picked ? kHoverOutline : selected ? ZipperDraw.kZipper : fill;
                 float size = hover ? kDot * 1.25f : kDot;
-                buffer.DrawCircle(outline, fill, hover || picked ? 0.25f : 0f, 0, new float2(0f, 1f), e.Position, size);
+                buffer.DrawCircle(outline, fill, hover || picked || selected ? 0.25f : 0f, 0, new float2(0f, 1f), e.Position, size);
+            }
+        }
+
+        /// <summary>
+        /// JR-T-084: the selected zipper's zone, the stretch its look-up distance covers: each linked lane from its merge
+        /// point back through the lanes feeding it (MergeGroups.WalkBack, as the planner and the arrows), cut at the
+        /// look-up distance. A wide faint band under the links, so a changed value shows at once.
+        /// </summary>
+        private void DrawZone(EntityManager em, OverlayRenderSystem.Buffer buffer, ZipperConnection c)
+        {
+            float look = c.LookAhead;
+            m_ZoneLanes.Clear();
+            foreach (ZipperSource s in c.Sources) if (s.RealLane != Entity.Null && em.Exists(s.RealLane)) m_ZoneLanes.Add(s.RealLane);
+            foreach (Entity lane in m_ZoneLanes)
+            {
+                if (!em.HasComponent<Curve>(lane)) continue;
+                Curve curve = em.GetComponentData<Curve>(lane);
+                float mergeStart = MergeGroups.MergeStart(em, lane, m_ZoneLanes, out _);
+                float sed = mergeStart * curve.m_Length;
+                if (mergeStart > 0.01f) buffer.DrawCurve(kZone, MathUtils.Cut(curve.m_Bezier, new float2(0f, mergeStart)), kZoneWidth, new float2(1f, 1f));
+                MergeGroups.WalkBack(em, m_Node, lane, sed, look, kZoneMaxLanes, m_Scan, m_Temp);
+                foreach (MergeGroups.ScanLane sl in m_Scan)
+                {
+                    if (!em.HasComponent<Curve>(sl.Lane) || sl.Length <= 0.01f) continue;
+                    float left = look - sl.EndDistance;
+                    if (left <= 0f) continue;
+                    Bezier4x3 bez = em.GetComponentData<Curve>(sl.Lane).m_Bezier;
+                    // the part within the look-up distance: the lane's last 'left' metres (length fraction, close enough to draw)
+                    if (left < sl.Length) bez = MathUtils.Cut(bez, new float2(1f - left / sl.Length, 1f));
+                    buffer.DrawCurve(kZone, bez, kZoneWidth, new float2(1f, 1f));
+                }
             }
         }
 
@@ -411,7 +570,14 @@ namespace JunctionRules.Zipper
                     if (m_HasSource && e.Key == m_Source.Key) SetHint("Click: unpick this lane.", TooltipColor.Info);
                     else SetHint(m_HasSource ? "Click: start from this lane instead." : "Click: start from this lane (cars come in here).", TooltipColor.Info);
                 }
-                else if (!m_HasSource) SetHint("Cars leave here. First click a lane end where cars come in (blue dot).", TooltipColor.Info);
+                else if (!m_HasSource)
+                {
+                    ZipperConnection into = ConnectionInto(e.Key);
+                    if (into != null && into.Sources.Count > 0)
+                        SetHint(m_Sel == into ? "This zipper is selected: set its look-up distance and arrow interval in the panel."
+                                              : "Click: select this zipper (its look-up distance and arrow interval show in the panel).", TooltipColor.Info);
+                    else SetHint("Cars leave here. First click a lane end where cars come in (blue dot).", TooltipColor.Info);
+                }
                 else HintForTarget(e);
                 return;
             }

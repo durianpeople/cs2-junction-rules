@@ -13,6 +13,10 @@ namespace JunctionRules.Zipper
     /// Switches the zipper tool on and off: the toolbar button (UI module JunctionRules.mjs: trigger "JunctionRules"/
     /// "toggleZipperTool", reads "JunctionRules"/"zipperToolActive"), the rebindable shortcut (default Ctrl+M) and the Options button.
     /// The shortcut is enabled only in a city or the editor (Junction Rules' YellowBoxUISystem pattern).
+    /// JR-T-084: the zipper panel (UI module: the game's DraggablePanel + IntInput) reads "zipperSelected",
+    /// "zipperLookAhead", "zipperArrowInterval", "zipperSelectedLabel" and the limits "zipper{LookAhead,ArrowInterval}{Min,Max}"; it calls
+    /// "setZipperLookAhead"/"setZipperArrowInterval" (typed value, int m) and "stepZipperLookAhead"/"stepZipperArrowInterval"
+    /// (direction +1/-1, fine = Shift). The tool applies them to its selected zipper in its next frame (ZipperEdit.SetValues).
     /// </summary>
     public partial class ZipperUISystem : UISystemBase
     {
@@ -38,6 +42,19 @@ namespace JunctionRules.Zipper
             if (m_ToggleAction != null) m_ToggleAction.shouldBeEnabled = false;
             AddBinding(new TriggerBinding(kGroup, "toggleZipperTool", Toggle));
             AddUpdateBinding(new GetterValueBinding<bool>(kGroup, "zipperToolActive", () => m_ToolSystem != null && m_ToolSystem.activeTool == m_Tool));
+            AddUpdateBinding(new GetterValueBinding<bool>(kGroup, "zipperSelected", () => ToolOn && m_Tool.HasSelection));
+            AddUpdateBinding(new GetterValueBinding<int>(kGroup, "zipperLookAhead", () => ToolOn ? (int)Math.Round(m_Tool.SelectedLookAhead) : 0));
+            AddUpdateBinding(new GetterValueBinding<int>(kGroup, "zipperArrowInterval", () => ToolOn ? (int)Math.Round(m_Tool.SelectedArrowInterval) : 0));
+            AddUpdateBinding(new GetterValueBinding<string>(kGroup, "zipperSelectedLabel", () => ToolOn ? m_Tool.SelectedLabel ?? "" : ""));
+            // the limits (whole metres, ZipperLimits) for the fields' own clamping while typing
+            AddBinding(new ValueBinding<int>(kGroup, "zipperLookAheadMin", (int)ZipperLimits.PlanFromMin));
+            AddBinding(new ValueBinding<int>(kGroup, "zipperLookAheadMax", (int)ZipperLimits.PlanFromMax));
+            AddBinding(new ValueBinding<int>(kGroup, "zipperArrowIntervalMin", (int)ZipperLimits.ArrowIntervalMin));
+            AddBinding(new ValueBinding<int>(kGroup, "zipperArrowIntervalMax", (int)ZipperLimits.ArrowIntervalMax));
+            AddBinding(new TriggerBinding<int>(kGroup, "setZipperLookAhead", v => Request(() => m_Tool.RequestValues(v, null))));
+            AddBinding(new TriggerBinding<int>(kGroup, "setZipperArrowInterval", v => Request(() => m_Tool.RequestValues(null, v))));
+            AddBinding(new TriggerBinding<int, bool>(kGroup, "stepZipperLookAhead", (d, fine) => Request(() => m_Tool.RequestStep(true, d, fine))));
+            AddBinding(new TriggerBinding<int, bool>(kGroup, "stepZipperArrowInterval", (d, fine) => Request(() => m_Tool.RequestStep(false, d, fine))));
         }
 
         [Preserve]
@@ -59,6 +76,15 @@ namespace JunctionRules.Zipper
         {
             base.OnUpdate();
             if (m_ToggleAction != null && m_ToggleAction.WasPerformedThisFrame()) Toggle();
+        }
+
+        private bool ToolOn => m_ToolSystem != null && m_Tool != null && m_ToolSystem.activeTool == m_Tool;
+
+        /// <summary>A panel edit, only while the tool is on. Never throws.</summary>
+        private void Request(Action edit)
+        {
+            try { if (ToolOn) edit(); }
+            catch (Exception e) { Mod.log.Error(e, "zipper panel: edit failed"); }
         }
 
         /// <summary>Options button. Never throws.</summary>

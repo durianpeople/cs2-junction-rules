@@ -146,6 +146,8 @@ namespace JunctionRules.Tests
             Check(ZipperLimits.Step(123f, 1, 10f, 50f, 250f) == 130f && ZipperLimits.Step(123f, -1, 10f, 50f, 250f) == 120f, "step: off-grid value snaps to the grid");
             Check(ZipperLimits.Step(250f, 1, 10f, 50f, 250f) == 250f && ZipperLimits.Step(50f, -1, 10f, 50f, 250f) == 50f, "step: clamped at the ends");
             Check(ZipperLimits.Step(123f, 1, 1f, 50f, 250f) == 124f && ZipperLimits.Step(25f, -1, 5f, 10f, 100f) == 20f && ZipperLimits.Step(12f, -1, 5f, 10f, 100f) == 10f, "step: fine 1 m, interval 5 m");
+            Check(ZipperLimits.StepLookAhead(200f, 1, false) == 210f && ZipperLimits.StepLookAhead(200f, -1, true) == 199f && ZipperLimits.StepLookAhead(245f, 1, false) == 250f && ZipperLimits.StepLookAhead(30f, -1, false) == 50f, "step: panel look-up distance 10 m / Shift 1 m, 50-250");
+            Check(ZipperLimits.StepArrowInterval(25f, 1, false) == 30f && ZipperLimits.StepArrowInterval(25f, -1, true) == 24f && ZipperLimits.StepArrowInterval(98f, 1, false) == 100f && ZipperLimits.StepArrowInterval(10f, -1, false) == 10f, "step: panel arrow interval 5 m / Shift 1 m, 10-100");
             // connection values: the first link's; a disagreement is reported
             Check(ConnectionLogic.ConnectionValues(new ushort[] { 1500, 1500 }, new ushort[] { 300, 300 }, out ushort lk, out ushort iv) && lk == 1500 && iv == 300, "values: links agree");
             Check(!ConnectionLogic.ConnectionValues(new ushort[] { 1500, 2000 }, new ushort[] { 300, 300 }, out lk, out iv) && lk == 1500, "values: disagreement reported, first link wins");

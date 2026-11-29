@@ -64,6 +64,21 @@ namespace JunctionRules.Tests
             Check(mod.Contains("look-up distance per zipper") && !mod.Contains("\"on (plan from \""), "Mod.cs settings line names the per-zipper look-up distance");
             string conns = StripComments(File.ReadAllText(Path.Combine(z, "ZipperConnections.cs")));
             Check(conns.Contains("ZipperLimits.EffectiveLookAhead(LookAheadDm, ZipperOptions.PlanFrom)") && conns.Contains("ZipperLimits.EffectiveArrowInterval(ArrowIntervalDm)"), "connection: effective values with the migration fallback");
+
+            // step 7: the tool's panel (native game components only) and its edits
+            string tool = StripComments(File.ReadAllText(Path.Combine(z, "ZipperToolSystem.cs")));
+            Check(tool.Contains("ZipperEdit.SetValues(em, m_Node, m_Sel.Target, look, interval, \"zipper tool\", out bool changed)"), "tool: panel edits save through ZipperEdit.SetValues (as the API)");
+            Check(tool.Contains("ZipperLimits.StepLookAhead(") && tool.Contains("ZipperLimits.StepArrowInterval("), "tool: Up/Down and wheel steps use ZipperLimits (10 m / 5 m, Shift 1 m)");
+            Check(tool.Contains("DrawZone(em, buffer, m_Sel)") && tool.Contains("MergeGroups.WalkBack(em, m_Node, lane, sed, look,"), "tool: the selected zipper's zone is drawn to its look-up distance (live)");
+            string ui = StripComments(File.ReadAllText(Path.Combine(z, "ZipperUISystem.cs")));
+            string mjs = File.ReadAllText(Path.Combine(root, "JunctionRules", "UI", "JunctionRules.mjs"));
+            string[] names = { "zipperSelected", "zipperSelectedLabel", "zipperLookAhead", "zipperArrowInterval", "zipperLookAheadMin", "zipperLookAheadMax",
+                "zipperArrowIntervalMin", "zipperArrowIntervalMax", "setZipperLookAhead", "setZipperArrowInterval", "stepZipperLookAhead", "stepZipperArrowInterval" };
+            bool all = true;
+            foreach (string n in names) if (!ui.Contains("\"" + n + "\"") || !mjs.Contains("\"" + n + "\"")) { all = false; Console.WriteLine("    missing binding " + n); }
+            Check(all, "panel: every binding the UI module uses is defined by ZipperUISystem");
+            Check(mjs.Contains("\"game-ui/common/panel/draggable-panel/draggable-panel.tsx\"") && mjs.Contains("\"game-ui/common/input/text/text-input.tsx\"")
+                && mjs.Contains("append(\"Game\", ZipperPanel)") && !mjs.Contains("createElement(\"input\""), "panel: the game's own DraggablePanel and TextInput, no bespoke input");
         }
     }
 }
