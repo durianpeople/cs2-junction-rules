@@ -67,10 +67,15 @@ namespace JunctionRules.Zipper
 
         /// <summary>The stock equilibrium gap (m, bumper to bumper): the gap at which <see cref="StockSpeed"/> equals the
         /// leader's speed, so a follower at the leader's speed keeps it. Never below <see cref="StockStopMargin"/>.</summary>
-        public static float StockGap(float vLeader, float bLeader, float bFollower)
+        public static float StockGap(float vLeader, float bLeader, float bFollower) => StockGapFor(vLeader, vLeader, bLeader, bFollower);
+
+        /// <summary>The smallest gap (m, bumper to bumper) at which <see cref="StockSpeed"/> still allows a follower
+        /// <paramref name="vFollower"/> m/s behind a leader at <paramref name="vLeader"/> m/s: the game's following rule for
+        /// that pair of speeds (= <see cref="StockGap"/> when both are equal). Never below <see cref="StockStopMargin"/>.</summary>
+        public static float StockGapFor(float vFollower, float vLeader, float bLeader, float bFollower)
         {
-            float v = Math.Max(0f, vLeader);
-            float vl = LeaderSpeed(v, bLeader);
+            float v = Math.Max(0f, vFollower);
+            float vl = LeaderSpeed(Math.Max(0f, vLeader), bLeader);
             float bf = B(bFollower);
             const float T = FollowSafeTimeStep;
             // BrakingSpeed(D, vres, T) = v  <=>  D = (v² + 2 T b v - vres²) / (2 b)

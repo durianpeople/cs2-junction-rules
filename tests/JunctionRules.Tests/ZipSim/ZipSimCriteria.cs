@@ -48,6 +48,9 @@ namespace JunctionRules.Tests.ZipSim
         /// Main decision 29 Nov (4): a stock same-lane sample counts only when the follower is actually following (the stock
         /// following rule holds it below its free speed, Metrics.MergeSamples.Following); free-arriving pairs are arrival
         /// spacing, not following distance. The zipper cross-lane side is unchanged.
+        /// Main decision 29 Nov (5, final): a bin with 20+ zipper cross-lane samples but fewer than 20 stock following samples
+        /// compares against the game's own following rule instead: p10 of the per-sample rule gaps (ZipStock.StockGapFor at the
+        /// pair's speeds: the planner's full-gap function, same seen-gap basis) - 0.5 m. Such a bin counts as evaluated for the dense guard.
         /// </summary>
         public static List<string> MergeGapVsStock(ScenarioSpec s, IList<Metrics> cur, IList<Metrics> off)
         {
@@ -58,12 +61,13 @@ namespace JunctionRules.Tests.ZipSim
             {
                 float lo = SpeedBins[b], hi = b + 1 < SpeedBins.Length ? SpeedBins[b + 1] : float.MaxValue;
                 List<float> z = Gaps(cur, false, lo, hi), st = Gaps(off, true, lo, hi);
-                if (z.Count < MinBinSamples || st.Count < MinBinSamples) continue;
+                if (z.Count < MinBinSamples) continue;
+                bool rule = st.Count < MinBinSamples;
                 evaluated++;
-                float zp = P10(z), sp = P10(st);
+                float zp = P10(z), sp = rule ? P10(RuleGaps(cur, lo, hi)) : P10(st);
                 if (zp < sp - MergeGapTolerance)
-                    f.Add(string.Format(ci, "merge gap p10 at {0}-{1} m/s: zipper cross-lane {2:0.00} m < stock same-lane {3:0.00} m - 0.5 (n {4}/{5})",
-                        lo, hi == float.MaxValue ? "" : hi.ToString(ci), zp, sp, z.Count, st.Count));
+                    f.Add(string.Format(ci, "merge gap p10 at {0}-{1} m/s: zipper cross-lane {2:0.00} m < {3} {4:0.00} m - 0.5 (n {5}/{6})",
+                        lo, hi == float.MaxValue ? "" : hi.ToString(ci), zp, rule ? "game following rule" : "stock same-lane", sp, z.Count, st.Count));
             }
             if (evaluated == 0 && NeedsGapBin(s))
                 f.Add("merge gap vs stock following: insufficient data (no speed bin with 20+ samples on both sides)");
@@ -80,10 +84,12 @@ namespace JunctionRules.Tests.ZipSim
             {
                 float lo = SpeedBins[b], hi = b + 1 < SpeedBins.Length ? SpeedBins[b + 1] : float.MaxValue;
                 List<float> z = Gaps(cur, false, lo, hi), st = Gaps(off, true, lo, hi);
-                bool ok = z.Count >= MinBinSamples && st.Count >= MinBinSamples;
+                bool ok = z.Count >= MinBinSamples;
+                bool rule = ok && st.Count < MinBinSamples;
                 if (ok) evaluated++;
                 sb.AppendFormat(ci, "{0}{1}+: x {2} (n{3}) / s {4} (n{5}){6}", b == 0 ? "" : " | ", lo,
-                    z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count, ok ? "" : " skip");
+                    z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count,
+                    !ok ? " skip" : rule ? " / rule " + P10(RuleGaps(cur, lo, hi)).ToString("0.00", ci) : "");
             }
             if (evaluated == 0) sb.Append(" | no bin evaluated");
             return sb.ToString();
@@ -94,6 +100,16 @@ namespace JunctionRules.Tests.ZipSim
             var r = new List<float>();
             foreach (Metrics m in ms)
                 foreach (var e in m.MergeSamples) if (e.Same == same && (!same || e.Following) && e.V >= lo && e.V < hi) r.Add(e.Gap);
+            r.Sort();
+            return r;
+        }
+
+        /// <summary>Main decision 29 Nov (5): the game's own following gap per zipper cross-lane sample (fallback reference).</summary>
+        private static List<float> RuleGaps(IList<Metrics> ms, float lo, float hi)
+        {
+            var r = new List<float>();
+            foreach (Metrics m in ms)
+                foreach (var e in m.MergeSamples) if (!e.Same && e.V >= lo && e.V < hi) r.Add(e.RuleGap);
             r.Sort();
             return r;
         }
