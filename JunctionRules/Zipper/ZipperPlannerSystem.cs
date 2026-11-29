@@ -83,6 +83,11 @@ namespace JunctionRules.Zipper
             public List<float>[] Brakings = new List<float>[0];
             public List<float>[] Caps = new List<float>[0];
             public List<float>[] Gaps = new List<float>[0];
+            /// <summary>JR-T-077: per source, frames since each car's last move (its UpdateFrame slice, ZipPlanner.FramesSinceMove).</summary>
+            public List<int>[] Moved = new List<int>[0];
+            /// <summary>JR-T-077: the anchor (last car past the merge point, ZipAnchorTrack) and the car entity it names.</summary>
+            public readonly ZipAnchorTrack Anchor = new ZipAnchorTrack();
+            public Entity AnchorCar;
             /// <summary>Per source: the lane's speed limit (m/s, Game.Net.CarLane.m_SpeedLimit).</summary>
             public float[] Limit = new float[0];
             public float[] FrontSpeed = new float[0];
@@ -107,6 +112,7 @@ namespace JunctionRules.Zipper
         {
             public Entity Car;
             public float Dist, Speed;
+            public int Moved;
         }
 
         private readonly Dictionary<GroupKey, GroupRuntime> m_Groups = new Dictionary<GroupKey, GroupRuntime>();
@@ -263,7 +269,7 @@ namespace JunctionRules.Zipper
                                 continue;
                             }
                             active++;
-                            ScanCars(em, rt, lookAhead);
+                            ScanCars(em, rt, lookAhead, frame);
                             Advance(key, rt, frame, timeoutFrames, stockGap, minGap, rate);
                             capped += Publish(rt);
                         }
@@ -343,6 +349,7 @@ namespace JunctionRules.Zipper
                 rt.Brakings = new List<float>[n];
                 rt.Caps = new List<float>[n];
                 rt.Gaps = new List<float>[n];
+                rt.Moved = new List<int>[n];
                 rt.Limit = new float[n];
                 rt.FrontSpeed = new float[n];
                 rt.Present = new bool[n];
@@ -361,9 +368,12 @@ namespace JunctionRules.Zipper
                     rt.Brakings[i] = new List<float>(8);
                     rt.Caps[i] = new List<float>(8);
                     rt.Gaps[i] = new List<float>(8);
+                    rt.Moved[i] = new List<int>(8);
                 }
                 rt.Zip.Reset(n);
                 rt.Ease.Clear();
+                rt.Anchor.Clear();
+                rt.AnchorCar = Entity.Null;
             }
             rt.Provisional = false;
             for (int i = 0; i < n; i++)
@@ -396,7 +406,7 @@ namespace JunctionRules.Zipper
         /// lanes include the node lane), in driving order with their ids, speeds and lengths with trailers. The nearest is the
         /// front car.
         /// </summary>
-        private void ScanCars(EntityManager em, GroupRuntime rt, float lookAhead)
+        private void ScanCars(EntityManager em, GroupRuntime rt, float lookAhead, uint frame)
         {
             int n = rt.Sources.Count;
             for (int i = 0; i < n; i++)
@@ -416,7 +426,7 @@ namespace JunctionRules.Zipper
                         if (cl.m_Lane != lane) continue;   // body overlap only (blocked lane entry)
                         float x = cl.m_CurvePosition.x;
                         if (x >= s) continue;               // already in / past the merge
-                        cars.Add(new CarAt { Car = car, Dist = (s - x) * len, Speed = Speed(em, car) });
+                        cars.Add(new CarAt { Car = car, Dist = (s - x) * len, Speed = Speed(em, car), Moved = Moved(em, car, frame) });
                     }
                 }
                 List<MergeGroups.ScanLane> up = rt.Upstream[i];
@@ -433,13 +443,14 @@ namespace JunctionRules.Zipper
                         if (cl.m_Lane != feed.Lane || cl.m_CurvePosition.z < cl.m_CurvePosition.x) continue;
                         float d = (1f - cl.m_CurvePosition.x) * feed.Length + feed.EndDistance;
                         if (d > lookAhead || !HeadsInto(em, car, lane)) continue;
-                        cars.Add(new CarAt { Car = car, Dist = d, Speed = Speed(em, car) });
+                        cars.Add(new CarAt { Car = car, Dist = d, Speed = Speed(em, car), Moved = Moved(em, car, frame) });
                     }
                 }
                 cars.Sort((a, b) => a.Dist.CompareTo(b.Dist));
                 List<Entity> set = rt.Cars[i];
                 List<float> dist = rt.Dist[i], speeds = rt.Speeds[i], lengths = rt.Lengths[i], brakings = rt.Brakings[i];
                 List<long> ids = rt.Ids[i];
+                List<int> moved = rt.Moved[i];
                 Entity prevFront = set.Count > 0 ? set[0] : Entity.Null;
                 rt.PrevFront[i] = prevFront;
                 rt.PrevFrontDist[i] = dist.Count > 0 ? dist[0] : float.MaxValue;
@@ -449,12 +460,15 @@ namespace JunctionRules.Zipper
                 speeds.Clear();
                 lengths.Clear();
                 brakings.Clear();
+                moved.Clear();
                 for (int k = 0; k < cars.Count; k++)
                 {
                     Entity car = cars[k].Car;
                     if (set.Contains(car)) continue;   // seen on two lanes (lane change)
                     set.Add(car);
-                    dist.Add(cars[k].Dist);
+                    // JR-T-077: the distance brought to this frame (cars move once per 16 frames in their own slice)
+                    dist.Add(ZipPlanner.DistanceNow(cars[k].Dist, cars[k].Speed, cars[k].Moved));
+                    moved.Add(cars[k].Moved);
                     ids.Add(((long)car.Version << 32) | (uint)car.Index);
                     speeds.Add(cars[k].Speed);
                     lengths.Add(CarLength(em, car));
@@ -463,6 +477,74 @@ namespace JunctionRules.Zipper
                 rt.FrontSpeed[i] = cars.Count > 0 ? cars[0].Speed : 0f;
                 rt.Present[i] = set.Count > 0;
             }
+        }
+
+        /// <summary>JR-T-077: frames since the car last moved: it moves in the frame whose index mod 16 is its UpdateFrame
+        /// (JRCarNavigationSystem / CarMoveSystem <c>frameIndex % 16</c>); this system runs before CarNavigationSystem.</summary>
+        private static int Moved(EntityManager em, Entity car, uint frame)
+        {
+            if (!em.HasComponent<UpdateFrame>(car)) return 0;
+            return ZipPlanner.FramesSinceMove(frame, em.GetSharedComponent<UpdateFrame>(car).m_Index);
+        }
+
+        /// <summary>
+        /// JR-T-077: how far (m) car <paramref name="car"/> is past source <paramref name="i"/>'s merge point (&lt;= 0 past
+        /// it): on the source lane beyond the merge start, or on the next lane (the source no longer among its next lanes).
+        /// False when it is not past the merge point or cannot be read.
+        /// </summary>
+        private static bool PastMerge(EntityManager em, GroupRuntime rt, int i, Entity car, out float dist)
+        {
+            dist = 0f;
+            if (car == Entity.Null || !em.Exists(car) || !em.HasComponent<CarCurrentLane>(car)) return false;
+            CarCurrentLane cl = em.GetComponentData<CarCurrentLane>(car);
+            Entity source = rt.Sources[i];
+            float s = rt.MergeStart[i], len = rt.Length[i];
+            if (cl.m_Lane == source)
+            {
+                if (cl.m_CurvePosition.x < s) return false;
+                dist = -(cl.m_CurvePosition.x - s) * len;
+                return true;
+            }
+            if (!em.HasComponent<Curve>(cl.m_Lane) || HeadsInto(em, car, source)) return false;
+            dist = -((1f - s) * len + cl.m_CurvePosition.x * em.GetComponentData<Curve>(cl.m_Lane).m_Length);
+            return true;
+        }
+
+        /// <summary>
+        /// JR-T-077 anchor (mirrors the simulator's Anchor): the front car a source lane lost since the last pass that is now
+        /// past the merge point (it was within the pass distance), kept while it stays readable past the merge point.
+        /// </summary>
+        private ZipAnchor Anchor(EntityManager em, GroupRuntime rt, uint frame)
+        {
+            int n = rt.Sources.Count;
+            ZipAnchorTrack track = rt.Anchor;
+            if (track.Valid)
+            {
+                if (!PastMerge(em, rt, track.Lane, rt.AnchorCar, out float d) || !track.Keep(d))
+                {
+                    track.Clear();
+                    rt.AnchorCar = Entity.Null;
+                }
+            }
+            for (int i = 0; i < n; i++)
+            {
+                Entity prev = rt.PrevFront[i];
+                if (prev == Entity.Null || rt.PrevFrontDist[i] > kPassNear || InAnyLane(rt, prev)) continue;
+                if (!PastMerge(em, rt, i, prev, out float d)) continue;
+                if (track.Offer(((long)prev.Version << 32) | (uint)prev.Index, i, d)) rt.AnchorCar = prev;
+            }
+            if (!track.Valid) return default;
+            Entity car = rt.AnchorCar;
+            float v = Speed(em, car);
+            int moved = Moved(em, car, frame);
+            return new ZipAnchor { Valid = true, Lane = track.Lane, Id = track.Id, Distance = ZipPlanner.Advance(track.Distance, v, moved),
+                Speed = v, Length = CarLength(em, car), Braking = Braking(em, car), Moved = moved };
+        }
+
+        private static bool InAnyLane(GroupRuntime rt, Entity car)
+        {
+            for (int i = 0; i < rt.Cars.Length && i < rt.Sources.Count; i++) if (rt.Cars[i].Contains(car)) return true;
+            return false;
         }
 
         private static float Speed(EntityManager em, Entity car)
@@ -538,7 +620,8 @@ namespace JunctionRules.Zipper
             bool timedOut = timeoutFrames > 0 && turn >= 0 && frame - rt.TurnSince > timeoutFrames;
             // JR-T-073: pair locks only where the follower can stay behind at the easing rate (else reversed or none),
             // broken locks dropped; the same G as the plan below (stock following distance or "Minimum gap")
-            TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, stockGap, minGap, rate, passed, timedOut);
+            // JR-T-077: with the zone (each source's scanned reach) for the ramped feasibility (rule 5)
+            TurnReason reason = rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, rt.Reach, stockGap, minGap, rate, passed, timedOut);
             LocksDropped += rt.Zip.DroppedThisStep;
             LocksReversed += rt.Zip.ReversedThisStep;
             int next = rt.Zip.Turn;
@@ -547,7 +630,11 @@ namespace JunctionRules.Zipper
             TurnLogic.Ranks(order, rt.Rank);
             // the caps and gaps of this order (Publish hands them over; the log shows the gaps)
             // eased per car (addendum A, rt.Ease), at the stock following distance when stockGap (addendum C)
-            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Ids, rt.Brakings, rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond,
+            // JR-T-077: ramped gap over each source's zone, pair-locked followers only, the anchor leads the first car, the
+            // gap as each follower sees it at its own move (ZipPlanner.Plan, the full overload)
+            ZipAnchor anchor = Anchor(EntityManager, rt, frame);
+            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, anchor, rt.Moved, rt.Ids, rt.Brakings,
+                rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond,
                 minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
             if (next != turn && turn >= 0 && next >= 0) Flips++;
             int present = 0;

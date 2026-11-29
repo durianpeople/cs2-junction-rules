@@ -1,0 +1,169 @@
+// JR-T-077 (1.11.4, owner 29 Nov): zipper ramped gap + stable order. Rules: ramped gap behind other-lane merge-order leaders
+// (level at the zone start, full at the merge point), full gap = the game's own following rule at its tightest, no overtaking
+// (level at most), stable order within a car length, feasibility on the ramped gap; main rulings R1 anchor, R2 release on
+// target, R3 short zones, R4 one source of truth for the cap, R5 the gap the follower sees at its own move.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using JunctionRules.Tests.ZipSim;
+using JunctionRules.Zipper;
+
+namespace JunctionRules.Tests
+{
+    internal static partial class Program
+    {
+        private static void JrT077Tests()
+        {
+            const float L = ZipState.DefaultLength;
+
+            // rule 1: stagger grows toward the merge (monotone in distance-to-merge, level at the zone start, full at the merge)
+            {
+                float zone = 120f, full = 9.11f;
+                bool mono = true;
+                float prev = float.MaxValue;
+                for (float d = 0f; d <= zone; d += 2f)
+                {
+                    float r = ZipPlanner.Required(d, zone, full, L);
+                    if (r > prev + 1e-4f) mono = false;
+                    prev = r;
+                }
+                Check(mono, "JR-T-077 rule 1: required gap never grows with distance to the merge (stagger grows toward it)");
+                Check(Math.Abs(ZipPlanner.Required(zone, zone, full, L) + L) < 1e-4f && Math.Abs(ZipPlanner.Required(0f, zone, full, L) - full) < 1e-4f,
+                    "JR-T-077 rule 1: level (-length) at the zone start, the full gap at the merge point");
+                Check(ZipPlanner.Required(50f, 0f, full, L) == full, "JR-T-077 rule 1: no zone = the full gap everywhere");
+                Check(Math.Abs(ZipPlanner.Shift(0f, zone, full, L)) < 1e-5f && Math.Abs(ZipPlanner.Shift(zone, zone, full, L) - (full + L)) < 1e-4f,
+                    "JR-T-077 rule 1: the virtual leader shift is full + length at the zone start, 0 at the merge");
+                Check(Math.Abs(ZipPlanner.RampSlope(60f, zone, full, L) - (full + L) / zone) < 1e-5f && ZipPlanner.RampSlope(-1f, zone, full, L) == 0f
+                    && ZipPlanner.RampSlope(zone + 1f, zone, full, L) == 0f, "JR-T-077: ramp slope (feed-forward) inside the zone only");
+            }
+
+            // rule 2: stock-tightest safety time = GetDrivingStyle 0.3 - 0.2 (pinned against the decomp when present and the nav copy)
+            {
+                Check(ZipStock.FollowSafetyTime == 0.1f && Math.Abs(ZipStock.FollowSafetyTime - (ZipSimGame.SafetyMean - ZipSimGame.SafetyAmp)) < 1e-6f,
+                    "JR-T-077 rule 2: the planner's safety time is the least careful driver's 0.3 - 0.2 = 0.1 s");
+                Check(Math.Abs(ZipStock.FollowSafeTimeStep - (4f / 15f + 0.1f)) < 1e-6f, "JR-T-077 rule 2: safeTimeStep = 4/15 + 0.1 s");
+                string root = RepoRoot();
+                string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
+                Check(nav.Contains("VehicleUtils.GetDrivingStyle(") && nav.Contains("carLaneSpeedIterator.m_SafeTimeStep = num + safetyTime;"),
+                    "JR-T-077 rule 2: the nav copy takes safetyTime from the game's VehicleUtils.GetDrivingStyle (not copied)");
+                string vu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
+                if (File.Exists(vu))
+                    Check(File.ReadAllText(vu).Contains("math.select(new float2(0.3f, 0.2f), new float2(0.2f, 0.1f), isBicycle);"),
+                        "JR-T-077 rule 2: decomp GetDrivingStyle safetyTime = 0.3 + 0.2 sin(x) (a stock change breaks this pin)");
+                // StockGapFor generalises StockGap (equal speeds) and is the smallest gap at which StockSpeed allows the follower its speed
+                bool ok = true;
+                foreach (float vl in new[] { 3f, 8f, 13.89f })
+                    foreach (float vf in new[] { 2f, 8f, 13.89f })
+                    {
+                        float g = ZipStock.StockGapFor(vf, vl, 15f, 15f);
+                        if (g > ZipStock.StockStopMargin + 1e-3f && Math.Abs(ZipStock.StockSpeed(g, vl, 15f, 15f) - vf) > 1e-2f) ok = false;
+                        if (vf == vl && Math.Abs(g - ZipStock.StockGap(vl, 15f, 15f)) > 1e-5f) ok = false;
+                    }
+                Check(ok, "JR-T-077: StockGapFor(vF, vL) inverts StockSpeed; = StockGap at equal speeds");
+            }
+
+            // R3: short zones limit the full gap to what the follower can open from level at the easing rate
+            {
+                float g30 = ZipPlanner.ZoneGap(9.11f, 30f, 10f, L, 1.2f);
+                Check(Math.Abs(g30 - (1.2f * 9f / 4f - L)) < 1e-4f, "JR-T-077 R3: 30 m at 10 m/s, 1.2 m/s^2 -> rate (zone/v)^2 / 4 - length");
+                Check(ZipPlanner.ZoneGap(9.11f, 200f, 13.89f, L, 1.2f) == 9.11f && ZipPlanner.ZoneGap(9.11f, 0f, 13.89f, L, 1.2f) == 9.11f,
+                    "JR-T-077 R3: long zones (and no zone) keep the full gap");
+            }
+
+            // R5 / extrapolation: slices and the seen gap
+            {
+                Check(ZipPlanner.FramesSinceMove(100, 99) == 1 && ZipPlanner.FramesSinceMove(100, 100 % 16) == 16 && ZipPlanner.FramesSinceMove(17, 0) == 1,
+                    "JR-T-077: frames since a car's last move (it moves in frames f % 16 == slice, before this frame's navigation)");
+                Check(Math.Abs(ZipPlanner.DistanceNow(10f, 6f, 10) - 9f) < 1e-5f && ZipPlanner.DistanceNow(0.5f, 6f, 16) == 0f
+                    && Math.Abs(ZipPlanner.Advance(-2f, 6f, 10) + 3f) < 1e-5f, "JR-T-077: distances brought to the plan's frame");
+                Check(Math.Abs(ZipPlanner.SeenLag(12f, 10, 4) - 12f * 6f / 60f) < 1e-5f && Math.Abs(ZipPlanner.SeenLag(12f, 4, 10) - 12f * 10f / 60f) < 1e-5f
+                    && ZipPlanner.SeenLag(12f, 0, 4) == 0f, "JR-T-077 R5: the follower sees the leader's position ((movedL - movedF) & 15) frames old");
+            }
+
+            // R1: anchor choice and when it leads
+            {
+                var t = new ZipAnchorTrack();
+                Check(!t.Offer(1, 0, 2f) && !t.Valid, "JR-T-077 R1: a car not yet past the merge point is no anchor");
+                Check(t.Offer(1, 0, -3f) && t.Id == 1 && t.Lane == 0, "JR-T-077 R1: the first car past the merge point anchors");
+                Check(!t.Offer(2, 1, -5f) && t.Id == 1, "JR-T-077 R1: an older crossing (further past) does not replace the latest");
+                Check(t.Offer(3, 1, -0.5f) && t.Id == 3 && t.Lane == 1, "JR-T-077 R1: the latest crossing (nearest the merge point) wins");
+                Check(t.Keep(-2f) && t.Distance == -2f, "JR-T-077 R1: the anchor is kept while it drives on past the merge point");
+                Check(!t.Keep(1f) && !t.Keep(-1f), "JR-T-077 R1: dropped when it reads before the merge point or nearer to it (left the target lane)");
+                var a = new ZipAnchor { Valid = true, Lane = 1, Distance = -6f, Length = L };
+                Check(ZipPlanner.AnchorApplies(a, 0, 9.11f) && !ZipPlanner.AnchorApplies(a, 1, 9.11f),
+                    "JR-T-077 R1: the anchor leads the first car of another lane only (same lane = the game's own following)");
+                a.Distance = -(9.11f + ZipPlanner.AnchorMargin + L + 0.1f);
+                Check(!ZipPlanner.AnchorApplies(a, 0, 9.11f), "JR-T-077 R1: an anchor more than full gap + margin past the merge no longer leads");
+            }
+
+            // rule 4: level cars keep their order within a car length; a real pass beyond it drops the lock
+            {
+                var z = new ZipState();
+                long[] idA = { 1 }, idB = { 2 };
+                float[] len = { L }, brk = { 15f }, zone = { 120f, 120f };
+                Func<float, float, IList<float>[]> D = (da, db) => new IList<float>[] { new[] { da }, new[] { db } };
+                var ids = new IList<long>[] { idA, idB };
+                var sp = new IList<float>[] { new[] { 12f }, new[] { 12f } };
+                var ln = new IList<float>[] { len, len };
+                var br = new IList<float>[] { brk, brk };
+                z.Step(D(80f, 80.3f), ids, sp, ln, br, zone, true, 4f, 1.2f, false, false);
+                long leader = z.LockedLeader(1, 2);
+                Check(leader != 0, "JR-T-077 rule 4: two near-level cars lock an order");
+                long follower = leader == 1 ? 2 : 1;
+                // the follower drifts 3 m ahead (within a car length): same order, no drop / reverse
+                float dl = 78f, df = 75f;
+                z.Step(leader == 1 ? D(dl, df) : D(df, dl), ids, sp, ln, br, zone, true, 4f, 1.2f, false, false);
+                Check(z.LockedLeader(1, 2) == leader && z.DroppedThisStep == 0 && z.ReversedThisStep == 0,
+                    "JR-T-077 rule 4: a follower up to one car length ahead keeps the order (no drop / reverse churn)");
+                // a real pass beyond one car length drops the lock
+                dl = 76f; df = 70f;
+                z.Step(leader == 1 ? D(dl, df) : D(df, dl), ids, sp, ln, br, zone, true, 4f, 1.2f, false, false);
+                Check(z.LockedLeader(1, 2) != leader || z.DroppedThisStep > 0, "JR-T-077 rule 4: a pass beyond one car length drops / reorders");
+                Check(ZipState.BreakMetres == L && ZipState.HoldMetres == L && ZipState.ReverseHold == -L && ZipState.LevelBand == L,
+                    "JR-T-077 rule 4: break / hold / reverse / level band = one car length");
+            }
+
+            // rule 3: the no-overtaking cap keeps a held follower at most level (equilibrium at level in the stock rule)
+            {
+                float vl = 12f;
+                float level = -L;
+                Check(Math.Abs(ZipPlanner.NoPass(level, vl, L, 15f, 15f) - vl) < 0.05f, "JR-T-077 rule 3: no-pass cap = the leader's speed when level");
+                Check(ZipPlanner.NoPass(level - 2f, vl, L, 15f, 15f) < vl && ZipPlanner.NoPass(level + 2f, vl, L, 15f, 15f) > vl,
+                    "JR-T-077 rule 3: below the leader's speed when ahead of level, above it when behind");
+            }
+
+            // scenario checks in the simulator (fast): no upstream stall, no order violation, both lanes keep moving
+            foreach (string name in new[] { "a_", "d_", "f_" })
+            {
+                ScenarioSpec s = ZipSimScenarios.Find(name);
+                Metrics on = new ZipSimulator(s, true).Run(), off = new ZipSimulator(ZipSimScenarios.Find(name), false).Run();
+                Check(on.StallVehSec <= ZipSimCriteria.StallTolerance, $"JR-T-077 {s.Name}: two-lane queue does not stall upstream while the merge is free ({on.StallVehSec:0.0} veh-s)");
+                Check(on.Throughput >= off.Throughput * 0.97, $"JR-T-077 {s.Name}: both lanes keep moving (throughput {on.Throughput:0.0} vs stock {off.Throughput:0.0}/min)");
+                Check(on.OrderViolations <= Math.Max(1.0, ZipSimCriteria.OvertakesPerCar * on.Through),
+                    $"JR-T-077 {s.Name}: no follower gets ahead of its ordered leader ({on.OrderViolations} order violations)");
+                Check(on.GapMin == float.MaxValue || on.GapMin >= 0f, $"JR-T-077 {s.Name}: never side by side at the merge (min gap {on.GapMin:0.00})");
+            }
+
+            // game side mirrors the simulator's planner inputs (and no temporary switches remain)
+            {
+                string root = RepoRoot();
+                string ps = File.ReadAllText(Path.Combine(root, "JunctionRules", "Zipper", "ZipperPlannerSystem.cs"));
+                Check(ps.Contains("rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, rt.Reach, stockGap,"),
+                    "JR-T-077 game: Step gets each source's zone (rule 5 feasibility on the ramp)");
+                Check(ps.Contains("ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, anchor, rt.Moved, rt.Ids, rt.Brakings,"),
+                    "JR-T-077 game: Plan gets zone, held, anchor and moved (the simulator's full overload)");
+                Check(ps.Contains("GetSharedComponent<UpdateFrame>(car).m_Index") && ps.Contains("ZipPlanner.DistanceNow(cars[k].Dist, cars[k].Speed, cars[k].Moved)"),
+                    "JR-T-077 game: distances extrapolated by each car's UpdateFrame slice");
+                bool clean = true;
+                foreach (string f in Directory.GetFiles(Path.Combine(root, "JunctionRules", "Zipper"), "*.cs", SearchOption.AllDirectories))
+                    if (File.ReadAllText(f).Contains("GetEnvironmentVariable(\"JR_")) clean = false;
+                foreach (string f in Directory.GetFiles(Path.Combine(root, "tests", "JunctionRules.Tests", "ZipSim"), "*.cs"))
+                {
+                    string t = File.ReadAllText(f);
+                    if (t.Contains("\"JR_DBG\"") || t.Contains("\"JR_EX\"") || t.Contains("\"JR_SEEN\"")) clean = false;
+                }
+                Check(clean, "JR-T-077: no temporary JR_* switches or debug prints in the zipper or the simulator");
+            }
+        }
+    }
+}

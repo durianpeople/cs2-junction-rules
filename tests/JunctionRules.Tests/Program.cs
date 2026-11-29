@@ -314,6 +314,7 @@ namespace JunctionRules.Tests
             ("ZipStockRepoTests", ZipStockRepoTests),
             ("ZipZoneTests", ZipZoneTests),
             ("ZipSimRepoTests", ZipSimRepoTests),
+            ("JrT077Tests", JrT077Tests),
             ("ZipSimCalibrationTests", ZipSimCalibrationTests),
             ("ZipSimReport", ZipSimReport),
         };

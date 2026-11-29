@@ -387,26 +387,30 @@ namespace JunctionRules.Tests.ZipSim
         }
 
         private ZipAnchor m_LastAnchor;
-        private long m_AnchorId;
-        private int m_AnchorLane;
+        private readonly ZipAnchorTrack m_Anchor = new ZipAnchorTrack();
 
-        /// <summary>JR-T-077 anchor (mirrors ZipperPlannerSystem): the last front car that left a source lane's zone across
-        /// the merge point, looked up by id; dropped when it is gone from the target lane.</summary>
+        /// <summary>JR-T-077 anchor (mirrors ZipperPlannerSystem.Anchor): the last front car that left a source lane's zone
+        /// across the merge point (ZipAnchorTrack); dropped when it is gone.</summary>
         private ZipAnchor Anchor()
         {
             int n = m_S.Lanes.Length;
-            SimCar best = m_Cars.Find(c => c.Id == m_AnchorId);
+            if (m_Anchor.Valid)
+            {
+                SimCar cur = m_Cars.Find(c => c.Id == m_Anchor.Id);
+                if (cur == null || !m_Anchor.Keep(cur.D)) m_Anchor.Clear();
+            }
             for (int i = 0; i < n; i++)
             {
                 long prev = m_PrevFront[i];
-                if (prev == 0 || m_Ids[i].Contains(prev)) continue;
+                if (prev == 0 || m_PrevFrontDist[i] > PassNear || m_Ids[i].Contains(prev)) continue;
                 SimCar c = m_Cars.Find(x => x.Id == prev);
-                if (c == null || c.D > 0f) continue;
-                if (best == null || c.D > best.D) { best = c; m_AnchorId = c.Id; m_AnchorLane = i; }
+                if (c == null) continue;
+                m_Anchor.Offer(c.Id, i, c.D);
             }
-            if (best == null) { m_AnchorId = 0; return default; }
+            if (!m_Anchor.Valid) return default;
+            SimCar best = m_Cars.Find(c => c.Id == m_Anchor.Id);
             int moved = ZipPlanner.FramesSinceMove(m_Frame, (uint)best.Slice);
-            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = ZipPlanner.Advance(best.D, best.V, moved), Speed = best.V,
+            return new ZipAnchor { Valid = true, Lane = m_Anchor.Lane, Id = best.Id, Distance = ZipPlanner.Advance(best.D, best.V, moved), Speed = best.V,
                 Length = best.Type.Length, Braking = best.Type.Braking, Moved = moved };
         }
 

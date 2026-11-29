@@ -35,6 +35,44 @@ namespace JunctionRules.Zipper
         public int Moved;
     }
 
+    /// <summary>
+    /// JR-T-077 (main ruling R1): which car is the anchor, the last car past the merge point, for one group. Each plan the
+    /// caller first re-reads the current anchor's distance past the merge point (<see cref="Keep"/>), then offers every
+    /// front car a source lane lost since the last plan that is now past the merge point (<see cref="Offer"/>); the car
+    /// nearest the merge point (the latest to cross) wins. Distances are m to the merge point, &lt;= 0 past it.
+    /// </summary>
+    public sealed class ZipAnchorTrack
+    {
+        /// <summary>A re-read this much (m) nearer the merge point than the last one means another car / lane: dropped.</summary>
+        public const float BackTolerance = 0.5f;
+
+        public bool Valid { get; private set; }
+        public long Id { get; private set; }
+        public int Lane { get; private set; }
+        /// <summary>The anchor's last read distance to the merge point (m, &lt;= 0).</summary>
+        public float Distance { get; private set; }
+
+        public void Clear() { Valid = false; Id = 0; Lane = -1; Distance = 0f; }
+
+        /// <summary>The anchor's distance now; false (caller clears) when it is no longer past the merge point or reads
+        /// nearer to it than before (it left the target lane).</summary>
+        public bool Keep(float dist)
+        {
+            if (!Valid || dist > 0f || dist > Distance + BackTolerance) return false;
+            Distance = dist;
+            return true;
+        }
+
+        /// <summary>Offers car <paramref name="id"/> from source <paramref name="lane"/>, <paramref name="dist"/> m to the
+        /// merge point; true when it becomes the anchor (past the merge point and nearer to it than the current anchor).</summary>
+        public bool Offer(long id, int lane, float dist)
+        {
+            if (dist > 0f || (Valid && dist <= Distance)) return false;
+            Valid = true; Id = id; Lane = lane; Distance = dist;
+            return true;
+        }
+    }
+
     public static class ZipPlanner
     {
         /// <summary>
