@@ -516,12 +516,12 @@ namespace JunctionRules.Zipper
                 var key = new CarPair(a, b);
                 if (m_Locks.ContainsKey(key)) continue;
                 bool hyst = m_Hyst.TryGetValue(key, out long allowed);
-                if ((!hyst || allowed == a) && Holds(pp, pos) && Feasible(pp, pos))
+                if ((!hyst || allowed == a) && Holds(pp, pos) && LeadIn(pp, pos) && Feasible(pp, pos))
                 {
                     m_Locks[key] = a;
                     m_Unlocked.Remove(key);
                 }
-                else if ((!hyst || allowed == b) && D(pos) - D(pp) <= ReverseHold && Feasible(pos, pp) && !Reaches(a, b))
+                else if ((!hyst || allowed == b) && D(pos) - D(pp) <= ReverseHold && LeadIn(pos, pp) && Feasible(pos, pp) && !Reaches(a, b))
                 {
                     m_Locks[key] = b;
                     m_Unlocked.Remove(key);
@@ -538,6 +538,17 @@ namespace JunctionRules.Zipper
         /// (a flowing car 80 m behind a queued one) would be dropped on the next update and its hysteresis would then ban
         /// the real order; such a pair stays unlocked and is tried again every update (it locks once the cars are level).</summary>
         private bool Holds(int l, int f) => D(l) - D(f) <= HoldMetres;
+
+        /// <summary>JR-T-077b: a follower at <paramref name="f"/> still before its zone (the planner's lead-in,
+        /// <see cref="ZipPlanner.PreZone"/>) locks only near level with the leader at <paramref name="l"/>: at most the leader's
+        /// length + <see cref="LevelBand"/> behind its front. The lead-in only smooths the zone entry of near-level pairs;
+        /// a car farther back is ordered (and capped) from the zone start as before.</summary>
+        private bool LeadIn(int l, int f)
+        {
+            int lane = f >> 20;
+            float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
+            return zone <= 0f || D(f) <= zone || D(f) - D(l) <= Len(l) + LevelBand;
+        }
 
         /// <summary>The follower at <paramref name="f"/> can keep gap &gt;= G behind the leader at <paramref name="l"/> at
         /// decel &lt;= a: its speed is at most the planner's target speed for that gap (<see cref="ZipPlanner.Target"/>).

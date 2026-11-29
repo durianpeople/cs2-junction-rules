@@ -241,6 +241,9 @@ namespace JunctionRules.Zipper
                 float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
                 float z = zone == null || lane >= zone.Length ? 0f : zone[lane];
                 float dF = dist[lane][k];
+                // JR-T-077b lead-in before the zone: only a car ahead of level is brought back (an eased one until released)
+                bool pre = z > 0f && dF > z;
+                if (pre && gap >= -lenL && (ease == null || !ease.TryGetEased(ids[lane][k], out _))) continue;
                 float cap;
                 if (ease == null)
                 {
@@ -253,7 +256,9 @@ namespace JunctionRules.Zipper
                         dt, minGap, rate, period, dF, z, lenL);
                 }
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
-                float noPass = !first && held != null && s < held.Count && held[s] ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
+                // (JR-T-077b: not before the zone, where the eased target alone brings the car to level by the zone start)
+                float noPass = !first && held != null && s < held.Count && held[s] && !pre
+                    ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
                 if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap))
                 {
                     cap = noPass;
@@ -267,6 +272,19 @@ namespace JunctionRules.Zipper
             if (ease != null) ease.End();
             return capped;
         }
+
+        /// <summary>
+        /// JR-T-077b (zone entry by anticipation): how far (m) before the zone start the planner already scans, orders and
+        /// eases cars, so a follower is brought back to level at the easing rate before the zone's no-overtaking cap
+        /// (<see cref="NoPass"/>) applies: the distance to slow from the lane limit to standstill at the easing rate,
+        /// limit² / (2 rate), at most <see cref="PreZoneMax"/>. Only where the road goes on: the scan still stops at the first
+        /// upstream junction (ZipZone.Walk), so a zone cut short by a junction gets no lead-in.
+        /// </summary>
+        public static float PreZone(float limit, float rate) =>
+            rate <= 0f || !(limit > 0f) ? 0f : Math.Min(PreZoneMax, limit * limit / (2f * rate));
+
+        /// <summary>Upper bound (m) of <see cref="PreZone"/>.</summary>
+        public const float PreZoneMax = 150f;
 
         /// <summary>Navigation slices: a car is evaluated and moved once per this many frames, in the frame whose index mod
         /// this equals its UpdateFrame index (JRCarNavigationSystem.OnUpdate / CarMoveSystem: <c>frameIndex % 16</c>).</summary>

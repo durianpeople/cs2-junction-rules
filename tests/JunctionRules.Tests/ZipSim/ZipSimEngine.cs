@@ -103,6 +103,9 @@ namespace JunctionRules.Tests.ZipSim
         public string Description;
         public LaneSpec[] Lanes;
         public float Zone = 120f;          // zone length = min(plan from, distance to the first upstream junction)
+        /// <summary>Distance (m) of the first upstream junction; below 0 none within the lane (the zone ends at plan from).
+        /// The planner's scan (zone + ZipPlanner.PreZone lead-in) stops there, like ZipZone.Walk in the game.</summary>
+        public float JunctionAt = -1f;
         public float Overlap = 10f;        // physical side-by-side merge area beyond the planner's merge point (m)
         public float TargetLimit = 13.89f;
         /// <summary>Distance before the merge point where the source NODE lanes start (the planner's MergeStart * node lane
@@ -414,13 +417,23 @@ namespace JunctionRules.Tests.ZipSim
                 Length = best.Type.Length, Braking = best.Type.Braking, Moved = moved };
         }
 
+        /// <summary>JR-T-077b: lane i's scan reach (mirrors ZipperPlannerSystem: ZipZone.Walk to plan from + PreZone at the
+        /// source lane's limit, stopped at the first upstream junction); the zone itself stays m_S.Zone.</summary>
+        private float ScanReach(int i)
+        {
+            float r = m_S.Zone + ZipPlanner.PreZone(m_Limit[i], m_S.Rate);
+            if (m_S.JunctionAt >= 0f) r = Math.Min(r, m_S.JunctionAt);
+            return Math.Max(r, m_S.Zone);
+        }
+
         private void Planner()
         {
             int n = m_S.Lanes.Length;
             for (int i = 0; i < n; i++)
             {
                 m_LaneCars[i].Clear();
-                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && c.D <= m_S.Zone) m_LaneCars[i].Add(c);
+                float scan = ScanReach(i);
+                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && c.D <= scan) m_LaneCars[i].Add(c);
                 m_LaneCars[i].Sort((a, b) => a.D.CompareTo(b.D));
                 m_PrevFrontDist[i] = m_Dist[i].Count > 0 ? m_Dist[i][0] : float.MaxValue;
                 m_PrevFront[i] = m_Ids[i].Count > 0 ? m_Ids[i][0] : 0;
@@ -502,9 +515,9 @@ namespace JunctionRules.Tests.ZipSim
                 int k = idx[lane]++;
                 if (k >= m_Dist[lane].Count) continue;
                 float g = m_Gaps[lane][k], cap = m_Caps[lane][k];
-                sb.Append(string.Format(CultureInfo.InvariantCulture, " | L{0} d={1:0.0} v={2:0.0}{3}{4}", lane, m_Dist[lane][k], m_Speed[lane][k],
+                sb.Append(string.Format(CultureInfo.InvariantCulture, " | #{5} L{0} d={1:0.0} v={2:0.00}{3}{4}", lane, m_Dist[lane][k], m_Speed[lane][k],
                     g == TurnLogic.None ? "" : string.Format(CultureInfo.InvariantCulture, " gap={0:0.0}", g),
-                    cap == TurnLogic.None ? "" : string.Format(CultureInfo.InvariantCulture, " cap={0:0.0}", cap)));
+                    cap == TurnLogic.None ? "" : string.Format(CultureInfo.InvariantCulture, " cap={0:0.00}", cap), m_Ids[lane][k]));
             }
             Trace.WriteLine(sb.ToString());
         }

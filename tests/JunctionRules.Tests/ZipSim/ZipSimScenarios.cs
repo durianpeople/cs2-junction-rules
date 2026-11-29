@@ -68,7 +68,7 @@ namespace JunctionRules.Tests.ZipSim
                 new ScenarioSpec
                 {
                     Name = "g_short_zone", Description = "zone 30 m (junction 30 m upstream), dense",
-                    Lanes = new[] { Lane(0.35f), Lane(0.35f) }, Zone = 30f, Duration = 300f, Seed = 17,
+                    Lanes = new[] { Lane(0.35f), Lane(0.35f) }, Zone = 30f, JunctionAt = 30f, Duration = 300f, Seed = 17,
                 },
                 // (h) stop-start downstream: a signal 60 m past the merge, 20 s red of 40 s
                 new ScenarioSpec
