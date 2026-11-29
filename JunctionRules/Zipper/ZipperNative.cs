@@ -16,6 +16,23 @@ namespace JunctionRules.Zipper
         public float Cap;
     }
 
+    /// <summary>JR-T-083: one car's navigation step as the driving copy saw it (S2-63, only while the trace is on).</summary>
+    public struct ZipNavRec
+    {
+        public Entity Car;
+        public Entity Lane;
+        /// <summary>The verdict's source lane (Entity.Null = no verdict).</summary>
+        public Entity Source;
+        public uint Frame;
+        public float CurveX, Speed, Braking;
+        /// <summary>The verdict's cap (float.MaxValue = none or no verdict).</summary>
+        public float Cap;
+        /// <summary>The verdict's kind (255 = no verdict).</summary>
+        public byte Kind;
+        /// <summary>The car's final CarNavigation.m_MaxSpeed of this step.</summary>
+        public float NavMax;
+    }
+
     /// <summary>An ordered pair of source lanes of one active zipper group (both directions are stored).</summary>
     public struct LanePair : IEquatable<LanePair>
     {
@@ -38,6 +55,26 @@ namespace JunctionRules.Zipper
         private static NativeParallelHashMap<Entity, ZipVerdict> s_Verdicts;
         private static NativeParallelHashSet<LanePair> s_Pairs;
         private static bool s_Created;
+        // JR-T-083 live trace: created once with the other containers (a job never holds an unallocated container); filled
+        // only while the trace is on
+        private static NativeParallelHashSet<Entity> s_TraceCars;
+        private static NativeQueue<ZipNavRec> s_TraceQueue;
+
+        /// <summary>JR-T-083: the live trace is on (S2-63 records the traced cars' navigation steps).</summary>
+        public static bool TraceOn;
+
+        public static NativeParallelHashSet<Entity> TraceCars { get { Ensure(); return s_TraceCars; } }
+        public static NativeQueue<ZipNavRec>.ParallelWriter TraceWriter { get { Ensure(); return s_TraceQueue.AsParallelWriter(); } }
+
+        /// <summary>JR-T-083: a car the planner listed this pass (main thread, between BeginWrite and EndWrite).</summary>
+        public static void AddTraceCar(Entity car) => s_TraceCars.Add(car);
+
+        /// <summary>JR-T-083: takes the next navigation record (main thread, after BeginWrite completed the readers).</summary>
+        public static bool TryDequeueTrace(out ZipNavRec rec)
+        {
+            if (!s_Created) { rec = default; return false; }
+            return s_TraceQueue.TryDequeue(out rec);
+        }
 
         /// <summary>Navigation jobs that read the containers (combined; completed before every write).</summary>
         public static JobHandle Readers;
@@ -53,6 +90,8 @@ namespace JunctionRules.Zipper
             if (s_Created) return;
             s_Verdicts = new NativeParallelHashMap<Entity, ZipVerdict>(64, Allocator.Persistent);
             s_Pairs = new NativeParallelHashSet<LanePair>(16, Allocator.Persistent);
+            s_TraceCars = new NativeParallelHashSet<Entity>(4, Allocator.Persistent);
+            s_TraceQueue = new NativeQueue<ZipNavRec>(Allocator.Persistent);
             s_Created = true;
         }
 
@@ -64,6 +103,7 @@ namespace JunctionRules.Zipper
             Ensure();
             s_Verdicts.Clear();
             s_Pairs.Clear();
+            if (!s_TraceCars.IsEmpty) s_TraceCars.Clear();
         }
 
         /// <summary>Ends a planner pass: what the next navigation steps see. (The containers grow by themselves when a pass
@@ -85,7 +125,7 @@ namespace JunctionRules.Zipper
         public static void Clear()
         {
             if (!s_Created) { On = false; return; }
-            if (!On && s_Verdicts.IsEmpty && s_Pairs.IsEmpty) return;
+            if (!On && s_Verdicts.IsEmpty && s_Pairs.IsEmpty && s_TraceCars.IsEmpty) return;
             BeginWrite();
             On = false;
         }
@@ -99,6 +139,8 @@ namespace JunctionRules.Zipper
             if (!s_Created) return;
             s_Verdicts.Dispose();
             s_Pairs.Dispose();
+            s_TraceCars.Dispose();
+            s_TraceQueue.Dispose();
             s_Created = false;
         }
     }

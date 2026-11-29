@@ -610,6 +610,14 @@ namespace JunctionRules.Settings
         public int ZipperSettingsVersion { get; set; }
 
         /// <summary>
+        /// Hidden developer switch (JR-T-083): the zipper planner's live trace file (empty = off, the default). Edit
+        /// "ZipperTraceFile" in JunctionRules.coc with the game closed; the environment variable JR_ZIP_TRACE wins
+        /// (Zipper/ZipperTrace.cs). Not reset in SetDefaults, so "Reset" in the options does not clear a trace setup.
+        /// </summary>
+        [SettingsUIHidden]
+        public string ZipperTraceFile { get; set; }
+
+        /// <summary>
         /// 1.10.1 (JR-T-068): one-time zipper settings migration after loading. 1.10.0's "Gap between merging cars"
         /// (ZipperSettingsMigration.RemovedKeys) is no longer a setting, so the load ignores its saved value; this saves
         /// once so the settings file is rewritten without it. "Minimum gap" and "Easing rate" keep their defaults when

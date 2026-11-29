@@ -6,7 +6,7 @@
 // tools/vanilla_rules.json (and DEVIATIONS.md) and run `python3 tools/vanilla_copy.py generate`.
 // Changes applied: R-01, R-02, R-03, D-01 (see DEVIATIONS.md). Logic is otherwise the game's, unchanged.
 // Exception: hand-written code only inside '// JR-STAGE2 BEGIN <id>' ... '// JR-STAGE2 END' blocks
-// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59, S2-60, S2-62; see DEVIATIONS.md). `check` proves everything outside them is the above.
+// (S2-20, S2-21, S2-22, S2-23, S2-24, S2-26, S2-30, S2-31, S2-32, S2-33, S2-34, S2-35, S2-36, S2-51, S2-51b, S2-52, S2-57, S2-58, S2-59, S2-60, S2-62, S2-63; see DEVIATIONS.md). `check` proves everything outside them is the above.
 // ==== end of header; the code below is the game's, changed only as listed in DEVIATIONS.md ====
 
 using System.Runtime.CompilerServices;
@@ -453,6 +453,14 @@ public class JRCarNavigationSystem : GameSystemBase
 
 		public bool m_JRZipOn;
 		// JR-STAGE2 END
+		// JR-STAGE2 BEGIN S2-63: JR-T-083 zipper live trace (off by default: JR_ZIP_TRACE): the traced cars and the record queue (Zipper/ZipperNative.cs)
+		public bool m_JRZipTraceOn;
+
+		[ReadOnly]
+		public NativeParallelHashSet<Entity> m_JRZipTraceCars;
+
+		public NativeQueue<JunctionRules.Zipper.ZipNavRec>.ParallelWriter m_JRZipTrace;
+		// JR-STAGE2 END
 
 		public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
 		{
@@ -553,6 +561,17 @@ public class JRCarNavigationSystem : GameSystemBase
 					}
 					// JR-STAGE2 END
 					ReserveNavigationLanes(ref random, priority, entity2, prefabCarData, objectGeometryData2, car, ref navigation, ref currentLane2, navigationLanes2);
+					// JR-STAGE2 BEGIN S2-63: JR-T-083 zipper live trace: a car the planner listed (or that has a verdict) records its verdict, position and final max speed of this step; off = one bool test per car
+					if (m_JRZipTraceOn)
+					{
+						bool jrZipHas = m_JRZipOn && m_JRZipVerdicts.TryGetValue(entity2, out JunctionRules.Zipper.ZipVerdict jrZipT);
+						if (jrZipHas || m_JRZipTraceCars.Contains(entity2))
+						{
+							m_JRZipVerdicts.TryGetValue(entity2, out jrZipT);
+							m_JRZipTrace.Enqueue(new JunctionRules.Zipper.ZipNavRec { Car = entity2, Frame = m_SimulationFrame, Lane = currentLane2.m_Lane, Source = jrZipHas ? jrZipT.Lane : Entity.Null, CurveX = currentLane2.m_CurvePosition.x, Speed = math.length(moving2.m_Velocity), Braking = prefabCarData.m_Braking, Cap = jrZipHas ? jrZipT.Cap : float.MaxValue, Kind = jrZipHas ? jrZipT.Kind : (byte)255, NavMax = navigation.m_MaxSpeed });
+						}
+					}
+					// JR-STAGE2 END
 					currentLaneCache2.CheckChanges(entity2, ref currentLane2, default(NativeList<BlockedLane>), m_LaneObjectBuffer, m_LaneObjects, transform2, moving2, navigation, objectGeometryData2);
 					m_TrafficAmbienceEffects.Enqueue(new TrafficAmbienceEffect
 					{
@@ -3428,6 +3447,11 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRZipVerdicts = JunctionRules.Zipper.ZipperBridge.Verdicts;
 		jobData.m_JRZipPairs = JunctionRules.Zipper.ZipperBridge.Pairs;
 		jobData.m_JRZipOn = JunctionRules.Zipper.ZipperBridge.On;
+		// JR-STAGE2 END
+		// JR-STAGE2 BEGIN S2-63: JR-T-083 zipper live trace: the trace switch, traced cars and record queue (the planner drains it after completing ZipperBridge.Readers)
+		jobData.m_JRZipTraceOn = JunctionRules.Zipper.ZipperBridge.TraceOn;
+		jobData.m_JRZipTraceCars = JunctionRules.Zipper.ZipperBridge.TraceCars;
+		jobData.m_JRZipTrace = JunctionRules.Zipper.ZipperBridge.TraceWriter;
 		// JR-STAGE2 END
 		JobHandle jobHandle = JobChunkExtensions.ScheduleParallel(jobData, m_VehicleQuery, JobUtils.CombineDependencies(base.Dependency, dependencies, dependencies2, dependencies3, dependencies4));
 		m_NetSearchSystem.AddNetSearchTreeReader(jobHandle);

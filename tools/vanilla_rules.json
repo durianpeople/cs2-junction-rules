@@ -354,6 +354,12 @@
           "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 4
         },
         "reason": "1.10.0 (JR-T-067, zipper merge): job fields for the planner's containers ([ReadOnly] NativeParallelHashMap of per-car verdicts, NativeParallelHashSet of source-lane pairs, an on flag); per car before the first lane iteration the verdict goes to the iterator (S2-61) and its planned cap lowers the iterator's starting m_MaxSpeed (min, never below speedRange.min); OnUpdate assigns the containers from ZipperBridge and, after scheduling, adds the job handle to ZipperBridge.Readers (the planner completes it before its next write). Off or no zippers = one bool test per car."
+      },
+      "S2-63": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 3
+        },
+        "reason": "JR-T-083 (zipper live trace, off by default, env JR_ZIP_TRACE or hidden setting ZipperTraceFile): job fields (trace on flag, [ReadOnly] set of the cars the planner listed, a NativeQueue<ZipNavRec>.ParallelWriter); in Execute right after ReserveNavigationLanes, only when the flag is on, a listed car or one with a verdict enqueues its verdict (cap, kind), lane, curve position, speed, braking and final CarNavigation.m_MaxSpeed; OnUpdate assigns the three from ZipperBridge after S2-62. Off = one bool test per car; the planner drains the queue after completing ZipperBridge.Readers."
       }
     }
   }

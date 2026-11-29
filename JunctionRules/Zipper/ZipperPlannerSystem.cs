@@ -110,6 +110,13 @@ namespace JunctionRules.Zipper
             public uint ResolvedTick;
             public bool Valid;
             public uint SeenTick;
+            // JR-T-083 live trace (allocated only while the trace is on and this group is traced)
+            public bool Traced;
+            public string TraceGroup;
+            public string[] TraceLaneNames;
+            public List<string>[] TraceNames;
+            public List<float>[] TraceRaw;
+            public ZipPlanTrace PlanTrace;
         }
 
         private struct CarAt
@@ -160,6 +167,7 @@ namespace JunctionRules.Zipper
         protected override void OnDestroy()
         {
             ZipperStore.Changed -= OnStoreChanged;
+            ZipperTrace.Close();
             ZipperBridge.Release();
             base.OnDestroy();
         }
@@ -189,6 +197,8 @@ namespace JunctionRules.Zipper
             }
             SavedGroups = links;   // links until the first pass counts connections
             m_LogFirstPass = true;
+            ZipperTrace.Init();   // JR-T-083: off unless JR_ZIP_TRACE / the hidden ZipperTraceFile is set
+            ZipperTrace.Flush();
             Mod.log.Info($"zipper: city loaded: {links} saved zipper link(s) on {nodes} node(s); zipper merge {(ZipperOptions.On ? "on" : "off (setting)")}");
         }
 
@@ -244,6 +254,7 @@ namespace JunctionRules.Zipper
             int active = 0, inactive = 0, saved = 0, capped = 0;
             bool storeChanged = m_StoreChanged;
             m_StoreChanged = false;
+            if (ZipperTrace.On) DrainNavTrace(em);   // JR-T-083: last steps' navigation records (readers completed in BeginWrite)
             using (NativeArray<Entity> nodes = m_Query.ToEntityArray(Allocator.Temp))
             {
                 for (int n = 0; n < nodes.Length; n++)
@@ -258,12 +269,18 @@ namespace JunctionRules.Zipper
                             saved++;
                             ZipperConnection conn = m_Conns[c];
                             var key = new GroupKey { Node = node, Target = conn.Target };
+                            bool created = false;
                             if (!m_Groups.TryGetValue(key, out GroupRuntime rt))
                             {
                                 rt = new GroupRuntime { TurnSince = frame };
                                 m_Groups.Add(key, rt);
+                                created = true;
                             }
                             rt.SeenTick = m_Tick;
+                            // JR-T-083: one bool per group pass when the trace is off
+                            rt.Traced = ZipperTrace.On && ZipperTrace.Traces(node.Index);
+                            if (rt.Traced && rt.TraceGroup == null) rt.TraceGroup = TraceGroupName(key);
+                            if (rt.Traced && created) ZipperTrace.Reset(frame, rt.TraceGroup, "new");
                             conn.ActiveLanes(m_TempSources);
                             if (storeChanged || rt.ResolvedLookAhead != lookAhead || rt.ResolvedRate != rate || NeedsResolve(em, rt) || !SameLanes(rt.Sources, m_TempSources))
                                 Resolve(em, node, key, rt, lookAhead, rate);
@@ -299,6 +316,7 @@ namespace JunctionRules.Zipper
                 m_LoggedDropped = LocksDropped;
                 m_LoggedReversed = LocksReversed;
             }
+            if (ZipperTrace.On) ZipperTrace.MaybeFlush();
             if (m_LogFirstPass)
             {
                 m_LogFirstPass = false;
@@ -379,6 +397,7 @@ namespace JunctionRules.Zipper
                 rt.Ease.Clear();
                 rt.Anchor.Clear();
                 rt.AnchorCar = Entity.Null;
+                if (rt.Traced) ZipperTrace.Reset(m_Sim.frameIndex, rt.TraceGroup ?? TraceGroupName(key), "lanes");
             }
             rt.Provisional = false;
             for (int i = 0; i < n; i++)
@@ -484,6 +503,21 @@ namespace JunctionRules.Zipper
                     speeds.Add(cars[k].Speed);
                     lengths.Add(CarLength(em, car));
                     brakings.Add(Braking(em, car));
+                }
+                if (rt.Traced)
+                {
+                    // JR-T-083: the scanned (not extrapolated) distances and the car names, for the trace's C rows
+                    List<float> raw = TraceList(ref rt.TraceRaw, n, i);
+                    List<string> names = TraceList(ref rt.TraceNames, n, i);
+                    raw.Clear();
+                    names.Clear();
+                    for (int k = 0; k < cars.Count; k++)
+                    {
+                        if (names.Count >= set.Count) break;
+                        if (set[names.Count] != cars[k].Car) continue;   // skipped duplicate (lane change)
+                        raw.Add(cars[k].Dist);
+                        names.Add(EntityName(cars[k].Car));
+                    }
                 }
                 rt.FrontSpeed[i] = cars.Count > 0 ? cars[0].Speed : 0f;
                 rt.Present[i] = set.Count > 0;
@@ -650,9 +684,16 @@ namespace JunctionRules.Zipper
             // JR-T-077: ramped gap over each source's zone, pair-locked followers only, the anchor leads the first car, the
             // gap as each follower sees it at its own move (ZipPlanner.Plan, the full overload)
             ZipAnchor anchor = Anchor(EntityManager, rt, frame);
+            ZipPlanTrace planTrace = null;
+            if (rt.Traced)
+            {
+                if (rt.PlanTrace == null) rt.PlanTrace = new ZipPlanTrace();
+                planTrace = rt.PlanTrace;
+            }
             rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, rt.Zip.Firm, anchor, rt.Moved, rt.Ids, rt.Brakings,
                 rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond,
-                minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
+                minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork, planTrace);
+            if (rt.Traced) TracePass(rt, frame, turn, passed, timedOut, stockGap, minGap, rate, anchor);
             if (next != turn && turn >= 0 && next >= 0) Flips++;
             int present = 0;
             for (int i = 0; i < n; i++) if (rt.Present[i]) present++;
@@ -701,6 +742,7 @@ namespace JunctionRules.Zipper
                 List<float> caps = rt.Caps[i];
                 for (int k = 0; k < cars.Count; k++)
                 {
+                    if (rt.Traced) ZipperBridge.AddTraceCar(cars[k]);   // JR-T-083: S2-63 records every listed car
                     byte kind = i == turn && k == 0 ? ZipPriority.KindMyTurn
                         : i != turn && present >= 2 ? ZipPriority.KindYield
                         : ZipPriority.KindNone;
@@ -713,5 +755,100 @@ namespace JunctionRules.Zipper
         }
 
         private static string Name(GroupKey k) => $"zipper node {k.Node.Index} -> {k.Target}";
+
+        // ------------------------------------------------------------------ JR-T-083 live trace (only while ZipperTrace.On)
+
+        private static string EntityName(Entity e) => e.Index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + e.Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>The trace's group name: node index and target lane end (no commas).</summary>
+        private static string TraceGroupName(GroupKey k) => (k.Node.Index + ">" + k.Target).Replace(',', ';').Replace(' ', '_');
+
+        private static List<T> TraceList<T>(ref List<T>[] lists, int n, int i)
+        {
+            if (lists == null || lists.Length != n)
+            {
+                lists = new List<T>[n];
+                for (int q = 0; q < n; q++) lists[q] = new List<T>(8);
+            }
+            return lists[i];
+        }
+
+        /// <summary>Writes this pass of a traced group (P, L, A, C rows; a G row when over the line budget).</summary>
+        private void TracePass(GroupRuntime rt, uint frame, int turn0, bool passed, bool timedOut, bool stockGap, float minGap, float rate, ZipAnchor anchor)
+        {
+            if (!ZipperTrace.On) return;
+            try
+            {
+                int n = rt.Sources.Count;
+                int lines = 1 + n + (anchor.Valid ? 1 : 0);
+                for (int i = 0; i < n; i++) lines += rt.Cars[i].Count;
+                if (!ZipperTrace.Budget(lines))
+                {
+                    ZipperTrace.W.Gap(frame, rt.TraceGroup, lines);
+                    return;
+                }
+                if (rt.TraceLaneNames == null || rt.TraceLaneNames.Length != n) rt.TraceLaneNames = new string[n];
+                for (int i = 0; i < n; i++) rt.TraceLaneNames[i] = EntityName(rt.Sources[i]);
+                TraceList(ref rt.TraceNames, n, 0);
+                TraceList(ref rt.TraceRaw, n, 0);
+                ZipperTrace.W.Pass(frame, rt.TraceGroup, rt.Zip, rt.Ease, rt.PlanTrace, turn0, passed, timedOut, stockGap, minGap, rate,
+                    kInterval / ZipPlanner.FramesPerSecond, ZipPlanner.NavEvalPeriod, rt.TraceLaneNames, rt.Reach, rt.Limit, rt.Zip.FreeSpeed,
+                    rt.TraceNames, rt.Ids, rt.TraceRaw, rt.Dist, rt.Moved, rt.Speeds, rt.Lengths, rt.Brakings, rt.Caps, rt.Gaps, anchor,
+                    anchor.Valid ? EntityName(rt.AnchorCar) : null);
+            }
+            catch (Exception e)
+            {
+                ZipperTrace.Fail(e);
+            }
+        }
+
+        /// <summary>
+        /// Writes the navigation records S2-63 queued since the last pass (N rows): per record its group (by the verdict's
+        /// source lane, else by the lane it is on), source index and distance to the merge point on the zone lanes (the
+        /// source lane before its merge start, or a scanned upstream lane), as ScanCars measures it; empty off the zone.
+        /// </summary>
+        private void DrainNavTrace(EntityManager em)
+        {
+            try
+            {
+                while (ZipperBridge.TryDequeueTrace(out ZipNavRec r))
+                {
+                    string group = "";
+                    int lane = -1;
+                    float d = float.NaN;
+                    foreach (var kv in m_Groups)
+                    {
+                        GroupRuntime rt = kv.Value;
+                        if (!rt.Valid || rt.TraceGroup == null) continue;
+                        int n = rt.Sources.Count;
+                        for (int i = 0; i < n && lane < 0; i++)
+                        {
+                            if (r.Lane == rt.Sources[i])
+                            {
+                                lane = i;
+                                d = (rt.MergeStart[i] - r.CurveX) * rt.Length[i];
+                                break;
+                            }
+                            List<MergeGroups.ScanLane> up = rt.Upstream[i];
+                            for (int f = 0; f < up.Count; f++)
+                                if (up[f].Lane == r.Lane)
+                                {
+                                    lane = i;
+                                    d = (1f - r.CurveX) * up[f].Length + up[f].EndDistance;
+                                    break;
+                                }
+                        }
+                        if (lane < 0 && r.Source != Entity.Null) lane = rt.Sources.IndexOf(r.Source);
+                        if (lane >= 0) { group = rt.TraceGroup; break; }
+                    }
+                    ZipperTrace.W.Nav(r.Frame, group, lane, EntityName(r.Car), d, r.Speed, r.Braking, r.Cap >= float.MaxValue ? TurnLogic.None : r.Cap,
+                        r.Kind == 255 ? -1 : r.Kind, r.NavMax, r.CurveX, EntityName(r.Lane));
+                }
+            }
+            catch (Exception e)
+            {
+                ZipperTrace.Fail(e);
+            }
+        }
     }
 }
