@@ -31,6 +31,29 @@ namespace JunctionRules.Zipper
         /// <summary>The stock stop margin (m) in front of the car ahead: CheckCurrentLane <c>math.select(0.9f, 0.4f, m_IsBicycle)</c>.</summary>
         public const float StockStopMargin = 0.9f;
 
+        /// <summary>JR-T-077c (owner O3): the standstill distance offset (m) the stock rule adds at a stop: JRCarNavigationSystem
+        /// <c>m_DistanceOffset = math.select(0f, math.max(-0.5f, -0.5f * math.lengthsq(1.5f - num2)), num2 &lt; 1.5f)</c> = -0.5
+        /// at standstill, so a stopped car closes up to <see cref="StockStopMargin"/> + 0.5 m behind the car ahead.</summary>
+        public const float StandstillOffset = 0.5f;
+
+        /// <summary>JR-T-077c (owner O3, 29 Nov): the stock bumper-to-bumper distance of stopped cars (m): the 0.9 m stop margin
+        /// (CheckCurrentLane) plus the 0.5 m standstill distance offset = 1.4 m. The smallest gap that is never a crash.</summary>
+        public const float StandstillGap = StockStopMargin + StandstillOffset;
+
+        /// <summary>JR-T-077c (owner F1/O3, 29 Nov): the firm braking limit (m/s²) a car may use, as a last resort, to leave a
+        /// slot: strictly below the 3 m/s² hard-brake threshold. 2.5 keeps a 0.5 m/s² margin for the game's 16-frame speed steps
+        /// (a cap drop of FirmBrake * 0.267 s per evaluation) and lies in the usual comfortable-braking range (2-3 m/s²).</summary>
+        public const float FirmBrake = 2.5f;
+
+        /// <summary>JR-T-077c (owner O3): the crash-free gap (m) at the merge point for a follower at <paramref name="vFollower"/>
+        /// behind a leader at <paramref name="vLeader"/> m/s: <see cref="StandstillGap"/> + max(0, (vF² - vL²) / (2 FirmBrake)),
+        /// the standstill distance plus what the follower needs to slow to the leader's speed at the firm limit.</summary>
+        public static float CrashFreeGap(float vFollower, float vLeader)
+        {
+            float vf = Math.Max(0f, vFollower), vl = Math.Max(0f, vLeader);
+            return StandstillGap + Math.Max(0f, (vf * vf - vl * vl) / (2f * FirmBrake));
+        }
+
         /// <summary>CarData.m_Braking (m/s²) when the caller has none (a typical car).</summary>
         public const float DefaultBraking = 15f;
 

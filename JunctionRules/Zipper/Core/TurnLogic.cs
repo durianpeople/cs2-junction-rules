@@ -556,7 +556,7 @@ namespace JunctionRules.Zipper
         private bool Feasible(int l, int f)
         {
             float gap = ZipPlanner.Gap(D(f), D(l), Len(l));
-            float g = m_StockGap ? ZipStock.StockGap(V(l), Brk(l), Brk(f)) : m_G;
+            float g = ZipPlanner.FullGap(m_StockGap, m_G, V(f), V(l));
             int lane = f >> 20;
             float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
             g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), m_A);

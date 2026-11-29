@@ -219,8 +219,7 @@ namespace JunctionRules.Zipper
                     vLead = Math.Max(0f, anchor.Speed); lenL = anchor.Length; dLead = anchor.Distance; leadId = anchor.Id;
                     movedL = anchor.Moved;
                     bL = anchor.Braking > 0f ? anchor.Braking : ZipStock.DefaultBraking;
-                    float bF0 = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
-                    if (!AnchorApplies(anchor, lane, stockGap ? ZipStock.StockGap(vLead, bL, bF0) : minGap)) continue;
+                    if (!AnchorApplies(anchor, lane, FullGap(stockGap, minGap, speed[lane][k], vLead))) continue;
                 }
                 else
                 {
@@ -246,7 +245,7 @@ namespace JunctionRules.Zipper
                 float cap;
                 if (ease == null)
                 {
-                    float g = ZoneGap(stockGap ? ZipStock.StockGap(vLead, bL, bF) : minGap, z, v, lenL, rate);
+                    float g = ZoneGap(FullGap(stockGap, minGap, v, vLead), z, v, lenL, rate);
                     cap = Cap(gap + LeadShift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
                 }
                 else
@@ -337,7 +336,7 @@ namespace JunctionRules.Zipper
         public static float Eased(ZipEase ease, long id, float vLeadSmoothed, float gap, float v, float bLeader, float bFollower, float limit,
             bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength)
         {
-            float g = ZoneGap(stockGap ? ZipStock.StockGap(vLeadSmoothed, bLeader, bFollower) : minGap, zone, v, leaderLength, rate);
+            float g = ZoneGap(FullGap(stockGap, minGap, v, vLeadSmoothed), zone, v, leaderLength, rate);
             gap += LeadShift(d, zone, g, leaderLength);
             // feed-forward: the virtual leader drifts back as the ramp grows, at v the requirement grows by v * slope per
             // second, so the target follows a leader that much slower (no steady lag behind the ramp)
@@ -370,6 +369,13 @@ namespace JunctionRules.Zipper
             ease.SetEased(id, ve);
             return ve;
         }
+
+        /// <summary>JR-T-077c (owner O3, 29 Nov; supersedes JR-T-077 rule 2): the full gap at the merge point for a follower at
+        /// <paramref name="vFollower"/> behind a leader at <paramref name="vLeader"/>. "Use the game's following distance" ON: the
+        /// crash-free gap <see cref="ZipStock.CrashFreeGap"/> (stock standstill distance + closing term at the firm limit);
+        /// OFF: the "Minimum gap" slider.</summary>
+        public static float FullGap(bool stockGap, float minGap, float vFollower, float vLeader) =>
+            stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader) : minGap;
 
         /// <summary>
         /// JR-T-077 R3 (main 29 Nov, short zones): the full gap at the merge point, limited to what a follower at
