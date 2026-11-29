@@ -95,11 +95,12 @@ namespace JunctionRules.Zipper
     /// lane(s)). Game-independent and unit-tested; the arrow system (Zipper/ZipperArrowSystem.cs) feeds it lane data
     /// and draws the stock arrow at the returned spots.
     /// Rules (owner 28 Nov, brief + addendum):
-    /// - Zone: on each source lane, from <see cref="EndOffset"/> m before the merge point back to "Plan the zip from".
+    /// - Zone: on each source lane, from <see cref="EndOffset"/> m before the merge point back to the connection's look-up distance (the former "Plan the zip from").
     ///   Only road pieces, never junction areas (a junction piece blocks the road spans it overlaps) or off-road pieces.
     /// - An arrow (<see cref="ArrowLength"/> m long) needs <see cref="ArrowMargin"/> m clear at each end inside a usable
     ///   stretch, so a stretch shorter than <see cref="MinFit"/> m gets none.
-    /// - Spacing: arrows of one lane sit on a grid every <see cref="Period"/> m (distance to the merge point), the lanes'
+    /// - Spacing: arrows of one lane sit on a grid every period m (the connection's arrow interval, JR-T-084 1.12.0;
+    ///   <see cref="Period"/> = 25 m before 1.12.0 and the default) (distance to the merge point), the lanes'
     ///   grids shifted by Period / N (N source lanes, ranked left to right), so neighbouring lanes alternate (two lanes:
     ///   half a period, the brief's stagger). A stretch of length L carries at most n = max(1, floor(L / Period)) arrows;
     ///   the stagger has priority, so a stretch may carry fewer than n when its grid points do not fit.
@@ -112,7 +113,8 @@ namespace JunctionRules.Zipper
     /// </summary>
     public static class MergeArrowLayout
     {
-        /// <summary>Distance between two arrows on one lane (m).</summary>
+        /// <summary>Default distance between two arrows on one lane (m); JR-T-084: each connection has its own (the period
+        /// parameter of <see cref="Layout(IReadOnlyList{ArrowSource}, float, float, List{ArrowSpot})"/>).</summary>
         public const float Period = 25f;
         /// <summary>Clear distance between the merge point and the zone (m): no arrow ends closer than this + the margin.</summary>
         public const float EndOffset = 10f;
@@ -126,7 +128,8 @@ namespace JunctionRules.Zipper
         public const float MinStagger = 5f;
         /// <summary>A lane closer than this (m) to the target lane's centre line is in line with it.</summary>
         public const float InLineTolerance = 0.5f;
-        /// <summary>Two lanes' grids differ by this (m): half a period (the brief's stagger for two lanes; N lanes: Period / N).</summary>
+        /// <summary>Two lanes' grids differ by this (m) at the default period: half a period (the brief's stagger for two lanes;
+        /// N lanes: period / N, of the connection's own period).</summary>
         public const float Stagger = Period / 2f;
         /// <summary>Arrow centre to its stretch end: half the arrow + the margin (4 m).</summary>
         public const float CentreInset = ArrowLength / 2f + ArrowMargin;
@@ -191,10 +194,17 @@ namespace JunctionRules.Zipper
         }
 
         /// <summary>Grid shift (m) of the lane with this rank among <paramref name="count"/> lanes: phases spread evenly over a period.</summary>
-        public static float Phase(int rank, int count) => count <= 0 ? 0f : rank * Period / count;
+        public static float Phase(int rank, int count) => Phase(rank, count, Period);
+
+        /// <summary>JR-T-084: <see cref="Phase(int, int)"/> for a connection's own period.</summary>
+        public static float Phase(int rank, int count, float period) => count <= 0 ? 0f : rank * period / count;
 
         /// <summary>Most arrows a usable stretch of this length carries: 0 below <see cref="MinFit"/>, else max(1, floor(L / Period)).</summary>
-        public static int CountFor(float length) => length < MinFit ? 0 : Math.Max(1, (int)Math.Floor(length / Period));
+        public static int CountFor(float length) => CountFor(length, Period);
+
+        /// <summary>JR-T-084: <see cref="CountFor(float)"/> for a connection's own period: max(1, floor(L / period)).</summary>
+        public static int CountFor(float length, float period) =>
+            length < MinFit ? 0 : Math.Max(1, (int)Math.Floor(length / (period > 0f ? period : Period)));
 
         /// <summary>
         /// The road stretches arrows may use: road spans clipped to the zone [<see cref="EndOffset"/>, planFrom], minus
@@ -228,10 +238,17 @@ namespace JunctionRules.Zipper
             result.AddRange(work);
         }
 
-        /// <summary>All arrows for one zipper group (every source lane into one target).</summary>
-        public static void Layout(IReadOnlyList<ArrowSource> sources, float planFrom, List<ArrowSpot> result)
+        /// <summary>All arrows for one zipper group (every source lane into one target), at the default 25 m period.</summary>
+        public static void Layout(IReadOnlyList<ArrowSource> sources, float planFrom, List<ArrowSpot> result) =>
+            Layout(sources, planFrom, Period, result);
+
+        /// <summary>JR-T-084: all arrows for one zipper group with the connection's own arrow interval
+        /// <paramref name="period"/> (m; not positive = the default) and zone length <paramref name="planFrom"/> (its
+        /// look-up distance). The lanes' grids are shifted by period / N.</summary>
+        public static void Layout(IReadOnlyList<ArrowSource> sources, float planFrom, float period, List<ArrowSpot> result)
         {
             result.Clear();
+            if (!(period > 0f) || float.IsInfinity(period)) period = Period;
             int n = sources.Count;
             if (n == 0) return;
             var laterals = new float[n];
@@ -247,16 +264,16 @@ namespace JunctionRules.Zipper
             {
                 usable[i] = new List<ArrowSpan>();
                 UsableSpans(sources[i].Spans, planFrom, usable[i]);
-                float phase = Phase(ranks[i], n);
+                float phase = Phase(ranks[i], n, period);
                 foreach (ArrowSpan s in usable[i])
                 {
-                    int max = CountFor(s.Length);
+                    int max = CountFor(s.Length, period);
                     if (max == 0) continue;
                     float lo = s.Near + CentreInset, hi = s.Far - CentreInset;
-                    int k = (int)Math.Ceiling((lo - FirstCentre - phase) / Period - 1e-4);
+                    int k = (int)Math.Ceiling((lo - FirstCentre - phase) / period - 1e-4);
                     if (k < 0) k = 0;
                     int count = 0;
-                    for (float d = FirstCentre + phase + k * Period; d <= hi + 1e-4f && count < max; d += Period, count++)
+                    for (float d = FirstCentre + phase + k * period; d <= hi + 1e-4f && count < max; d += period, count++)
                         result.Add(new ArrowSpot { Source = i, Piece = s.Piece, Distance = d, Curve = curves[i] });
                     placed[i] += count;
                 }

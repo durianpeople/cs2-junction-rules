@@ -96,6 +96,36 @@ namespace JunctionRules.Tests
             var shortZone = Lay(60f, new ArrowSource(-1.75f).Add(0, 0f, 200f), new ArrowSource(1.75f).Add(0, 0f, 200f));
             Check(shortZone.All(s => s.Distance + 4f <= 60f + 1e-3f) && shortZone.Count > 0, "plan-from bounds the zone");
 
+            // --- JR-T-084: a connection's own arrow interval (period) and zone length (look-up distance)
+            var two40 = new List<ArrowSpot>();
+            var longPair = new[] { new ArrowSource(-1.75f).Add(0, 0f, 300f), new ArrowSource(1.75f).Add(0, 0f, 300f) };
+            MergeArrowLayout.Layout(longPair, 150f, 40f, two40);
+            List<float> a40 = At(two40, 0), b40 = At(two40, 1);
+            bool every40 = a40.Count >= 2 && b40.Count >= 2;
+            for (int i = 1; i < a40.Count; i++) every40 &= ANear(a40[i] - a40[i - 1], 40f);
+            for (int i = 1; i < b40.Count; i++) every40 &= ANear(b40[i] - b40[i - 1], 40f);
+            Check(every40, $"interval 40 m: arrows every 40 m along each lane ({string.Join(", ", a40)} / {string.Join(", ", b40)})");
+            Check(ANear(Mod(b40[0] - a40[0], 40f), 20f), "interval 40 m: the lanes' stagger is half of 40 m");
+            Check(a40.Count == 3 && b40.Count == 3 && ANear(a40[0], MergeArrowLayout.FirstCentre), $"interval 40 m: 140 m zone -> floor(140 / 40) = 3 arrows per lane (got {a40.Count}, {b40.Count})");
+            var two10 = new List<ArrowSpot>();
+            MergeArrowLayout.Layout(longPair, 150f, 10f, two10);
+            List<float> a10 = At(two10, 0);
+            Check(a10.Count == 14 && ANear(a10[1] - a10[0], 10f) && MinCross(two10, 0, 1) >= 5f - 1e-3f, $"interval 10 m: 14 arrows per lane, lanes 5 m apart (got {a10.Count})");
+            var three30 = new List<ArrowSpot>();
+            MergeArrowLayout.Layout(new[] { new ArrowSource(3.5f).Add(0, 0f, 300f), new ArrowSource(-3.5f).Add(0, 0f, 300f), new ArrowSource(0f).Add(0, 0f, 300f) }, 150f, 30f, three30);
+            Check(ANear(Mod(At(three30, 2)[0] - At(three30, 1)[0], 30f), 10f) && ANear(Mod(At(three30, 0)[0] - At(three30, 2)[0], 30f), 10f), "interval 30 m, three lanes: grids 30 / 3 = 10 m apart");
+            Check(MergeArrowLayout.CountFor(80f, 40f) == 2 && MergeArrowLayout.CountFor(39f, 40f) == 1 && MergeArrowLayout.CountFor(7f, 40f) == 0 && ANear(MergeArrowLayout.Phase(1, 2, 40f), 20f), "interval 40 m: count and phase use the connection's period");
+            var zone250 = new List<ArrowSpot>();
+            MergeArrowLayout.Layout(longPair, 250f, 25f, zone250);
+            Check(zone250.Max(x => x.Distance) + 4f <= 250f + 1e-3f && zone250.Max(x => x.Distance) > 200f, "look-up 250 m: arrows reach back to (not past) 250 m");
+            var dflt = new List<ArrowSpot>();
+            MergeArrowLayout.Layout(longPair, 150f, MergeArrowLayout.Period, dflt);
+            var old = Lay(150f, longPair);
+            Check(dflt.Count == old.Count && dflt.Zip(old, (x, y) => x.Source == y.Source && ANear(x.Distance, y.Distance)).All(t => t), "interval 25 m = the 1.11.x layout exactly");
+            var bad = new List<ArrowSpot>();
+            MergeArrowLayout.Layout(longPair, 150f, 0f, bad);
+            Check(bad.Count == old.Count, "a non-positive interval falls back to 25 m");
+
             // --- three lanes: phases spread evenly, stagger kept
             var three = Lay(150f, new ArrowSource(3.5f).Add(0, 0f, 200f), new ArrowSource(-3.5f).Add(0, 0f, 200f), new ArrowSource(0f).Add(0, 0f, 200f));
             float s0 = At(three, 1)[0], s1 = At(three, 2)[0], s2 = At(three, 0)[0];   // left to right
