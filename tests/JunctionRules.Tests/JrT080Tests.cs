@@ -86,6 +86,32 @@ namespace JunctionRules.Tests
                 Check(w.HasCut(1) && !w.HasCut(2) && !l.Stripped && w.Rerenders.Contains(2), "zipper cleared during a save: box restored, zipper lane drawn whole and re-rendered");
             }
 
+            // review fix: another owner's sync never writes a cut onto a lane the first owner still lists but that is gone
+            {
+                var w = new FakeMarkWorld(1, 2, 3);
+                var l = new MarkingLedger<int>();
+                l.Sync(w, MarkingOwner.Box, Lanes((1, Rs(0.0, 0.4))), new List<int>());
+                l.Sync(w, MarkingOwner.Zipper, Lanes((2, Rs(0.0, 1.0))), new List<int>());
+                w.Live.Remove(2); w.Cuts.Remove(2);   // road edit: the zipper's marking lane is destroyed before the zipper re-syncs
+                l.Sync(w, MarkingOwner.Box, Lanes((1, Rs(0.0, 0.5)), (3, Rs(0.0, 0.2))), new List<int>());
+                Check(!w.Cuts.ContainsKey(2) && MarkingMask.SameRanges(w.Cuts[1], Rs(0.0, 0.5)) && w.HasCut(3), "box sync after the zipper's lane died: nothing written to the dead lane");
+                l.Sync(w, MarkingOwner.Zipper, Lanes((3, Rs(0.0, 1.0))), new List<int>());
+                Check(MarkingMask.SameRanges(w.Cuts[3], Rs(0.0, 1.0)), "zipper re-syncs afterwards: union on the new lane");
+            }
+
+            // review fix: a lane that became someone else's while stripped is not overwritten by the other owner's sync
+            {
+                var w = new FakeMarkWorld(1, 2);
+                var l = new MarkingLedger<int>();
+                l.Sync(w, MarkingOwner.Box, Lanes((1, Rs(0.0, 0.4))), new List<int>());
+                l.Sync(w, MarkingOwner.Zipper, Lanes((2, Rs(0.0, 1.0))), new List<int>());
+                l.StripForSave(w);
+                var foreign = Rs(0.7, 0.9);
+                w.Cuts[2] = foreign;   // the game / a tool put its own cut on the lane meanwhile
+                l.Sync(w, MarkingOwner.Box, Lanes((1, Rs(0.0, 0.4))), new List<int>());
+                Check(MarkingMask.SameRanges(w.Cuts[2], foreign) && MarkingMask.SameRanges(w.Cuts[1], Rs(0.0, 0.4)), "foreign cut on a stripped zipper lane stays untouched by the box's sync");
+            }
+
             // Forget drops every owner
             {
                 var w = new FakeMarkWorld(1);

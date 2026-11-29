@@ -132,6 +132,15 @@ namespace JunctionRules.Core
         /// <summary>The union of every owner's wanted state, applied (tracked before written).</summary>
         private void SyncUnion(IMarkingWorld<T> w)
         {
+            RestoreIfStripped(w);
+            // review fix (JR-T-080): an owner's recorded wants outlive its lanes (a road edit re-creates the marking lanes
+            // before the owner re-syncs); another owner's sync must not write a cut onto a dead entity (throws) -> forget them
+            foreach (var ol in m_OwnerLanes.Values)
+            {
+                List<T> dead = null;
+                foreach (T k in ol.Keys) if (!w.Alive(k)) (dead ??= new List<T>()).Add(k);
+                if (dead != null) foreach (T k in dead) ol.Remove(k);
+            }
             var wantLanes = new Dictionary<T, List<MarkingMask.Range>>();
             var wantObjects = new HashSet<T>();
             if (m_OwnerLanes.Count == 1)
@@ -150,7 +159,6 @@ namespace JunctionRules.Core
                 foreach (var kv in perLane) wantLanes[kv.Key] = kv.Value.Count == 1 ? new List<MarkingMask.Range>(kv.Value[0]) : MarkingMask.Union(kv.Value);
             }
             foreach (var o in m_OwnerObjects.Values) wantObjects.UnionWith(o);
-            RestoreIfStripped(w);
             foreach (T lane in new List<T>(m_Lanes.Keys))
             {
                 if (!wantLanes.ContainsKey(lane)) { UncutLane(w, lane); m_Lanes.Remove(lane); }
@@ -275,8 +283,8 @@ namespace JunctionRules.Core
             m_Stripped = false;
             foreach (var kv in new List<KeyValuePair<T, List<MarkingMask.Range>>>(m_Lanes))
             {
-                if (!w.Alive(kv.Key)) { m_Lanes.Remove(kv.Key); continue; }
-                if (w.HasCut(kv.Key) && !m_Emptied.Contains(kv.Key)) { m_Lanes.Remove(kv.Key); continue; }   // someone else's now
+                if (!w.Alive(kv.Key)) { DropLane(kv.Key); continue; }
+                if (w.HasCut(kv.Key) && !m_Emptied.Contains(kv.Key)) { DropLane(kv.Key); continue; }   // someone else's now
                 w.WriteCut(kv.Key, kv.Value);   // with a re-render: re-instanced meanwhile (LOD / camera)? rebuild to be sure
             }
             m_Emptied.Clear();
@@ -285,6 +293,13 @@ namespace JunctionRules.Core
                 if (!w.Alive(o)) { m_Objects.Remove(o); continue; }
                 if (!w.HasHidden(o)) w.AddHidden(o);
             }
+        }
+
+        /// <summary>Forgets a lane that is gone or is someone else's now: no owner may write to it again.</summary>
+        private void DropLane(T lane)
+        {
+            m_Lanes.Remove(lane);
+            foreach (var ol in m_OwnerLanes.Values) ol.Remove(lane);
         }
 
         private static void UncutLane(IMarkingWorld<T> w, T lane)

@@ -41,6 +41,7 @@ namespace JunctionRules.Zipper
         /// <summary>What was last handed to the hider (null / empty = nothing hidden).</summary>
         private Dictionary<Entity, List<MarkingMask.Range>> m_Posted;
         private bool m_NoHiderLogged;
+        private long m_Signature;
 
         // scratch (main thread)
         private readonly List<ZipperConnection> m_Conns = new List<ZipperConnection>();
@@ -99,8 +100,14 @@ namespace JunctionRules.Zipper
                 }
                 if (!m_UpdatedQuery.IsEmptyIgnoreFilter) m_Dirty = true;
                 if (!m_Dirty && --m_Countdown > 0) return;
+                bool recheck = !m_Dirty;
                 m_Dirty = false;
                 m_Countdown = kRecheckFrames;
+                // review fix: the slow recheck costs ~12 ms per zipper node (sampling every marking against every lane), so
+                // it only runs the full pick when the node's lanes (entities / curve ends) changed since the last one
+                long sig = Signature();
+                if (recheck && sig == m_Signature) return;
+                m_Signature = sig;
                 Dictionary<Entity, List<MarkingMask.Range>> want2 = Build();
                 if (!Same(want2, m_Posted)) Post(want2);
             }
@@ -134,6 +141,35 @@ namespace JunctionRules.Zipper
                 if (!b.TryGetValue(kv.Key, out var r) || !MarkingMask.SameRanges(kv.Value, r)) return false;
             }
             return true;
+        }
+
+        /// <summary>Cheap hash of every zipper node's sub lanes (entity ids and the plan ends of their curves); read only.</summary>
+        private long Signature()
+        {
+            EntityManager em = EntityManager;
+            unchecked
+            {
+                long h = 17;
+                using (NativeArray<Entity> nodes = m_Query.ToEntityArray(Allocator.Temp))
+                {
+                    foreach (Entity node in nodes)
+                    {
+                        h = h * 31 + node.Index; h = h * 31 + node.Version;
+                        if (!em.HasBuffer<SubLane>(node)) continue;
+                        DynamicBuffer<SubLane> sl = em.GetBuffer<SubLane>(node, true);
+                        for (int i = 0; i < sl.Length; i++)
+                        {
+                            Entity lane = sl[i].m_SubLane;
+                            h = h * 31 + lane.Index; h = h * 31 + lane.Version;
+                            if (!em.Exists(lane) || !em.HasComponent<Curve>(lane)) continue;
+                            Bezier4x3 b = em.GetComponentData<Curve>(lane).m_Bezier;
+                            h = h * 31 + (long)Math.Round(b.a.x * 100.0); h = h * 31 + (long)Math.Round(b.a.z * 100.0);
+                            h = h * 31 + (long)Math.Round(b.d.x * 100.0); h = h * 31 + (long)Math.Round(b.d.z * 100.0);
+                        }
+                    }
+                }
+                return h;
+            }
         }
 
         // ------------------------------------------------------------------ build (read only)
