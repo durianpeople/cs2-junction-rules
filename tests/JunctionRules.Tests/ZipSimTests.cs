@@ -42,12 +42,21 @@ namespace JunctionRules.Tests
                 Metrics cur = curGap[0];
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | starvation (report only; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane; seeds pooled) | {ZipSimCriteria.MergeGapTable(curGap, offGap)}");
                 Check(off.Through > 0 && cur.Through > 0, $"zipsim {s.Name}: cars pass the merge in both modes");
                 List<string> fails = ZipSimCriteria.Evaluate(s, cur, off, curGap, offGap);
                 foreach (string f in fails) Console.WriteLine($"zipsim: {s.Name}: criterion not met: {f}");
                 if (gate) Check(fails.Count == 0, $"zipsim gate {s.Name}: " + string.Join("; ", fails));
             }
+        }
+
+        private static string StarvePooled(List<Metrics> runs)
+        {
+            var m = new Metrics { StarveSec = (float[])runs[0].StarveSec.Clone(), StarvePass = (int[])runs[0].StarvePass.Clone() };
+            foreach (Metrics r in runs)
+                for (int i = 0; i < m.StarveSec.Length; i++) { m.StarveSec[i] = Math.Max(m.StarveSec[i], r.StarveSec[i]); m.StarvePass[i] = Math.Max(m.StarvePass[i], r.StarvePass[i]); }
+            return m.StarveRow();
         }
 
         private static string ZipSimCsvDir()

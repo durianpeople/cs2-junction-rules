@@ -180,6 +180,19 @@ namespace JunctionRules.Tests.ZipSim
         public int OrderPairs, NegPairs;
         public int Spawned, Backlog;
         public double MeanTravel;      // s from spawn to merge point
+        /// <summary>Starvation (report only, main 29 Nov, Belmont->Hickory live finding): per lane, the longest time (s) one
+        /// front car of that lane waits slow (below ZipSimulator.StarveSpeed) within ZipSimulator.StarveWithin of the merge,
+        /// and the most cars of other lanes that crossed the merge during one such wait. Not a gate criterion.</summary>
+        public float[] StarveSec = new float[0];
+        public int[] StarvePass = new int[0];
+
+        public string StarveRow()
+        {
+            var parts = new List<string>();
+            for (int i = 0; i < StarveSec.Length; i++)
+                parts.Add(string.Format(CultureInfo.InvariantCulture, "L{0} {1:0.0}s/{2}", i, StarveSec[i], StarvePass[i]));
+            return string.Join("  ", parts);
+        }
         public double Throughput => Minutes > 0 ? Through / Minutes : 0;
         public double NegShare => OrderPairs > 0 ? (double)NegPairs / OrderPairs : 0;
 
@@ -252,6 +265,11 @@ namespace JunctionRules.Tests.ZipSim
         private SimCar m_LastCrosser;
         private double m_TravelSum;
         private int m_TravelN;
+        /// <summary>Starvation metric bounds (report only): a lane's front car within this distance of the merge, below this speed.</summary>
+        public const float StarveWithin = 30f, StarveSpeed = 2f;
+        private long[] m_WaitCar;
+        private float[] m_WaitStart;
+        private int[] m_WaitPass;
 
         public ZipSimulator(ScenarioSpec s, bool zipper, TextWriter csv = null)
         {
@@ -260,6 +278,9 @@ namespace JunctionRules.Tests.ZipSim
             m_Rng = new Random(s.Seed);
             m_Csv = csv;
             int n = s.Lanes.Length;
+            m_WaitCar = new long[n]; m_WaitStart = new float[n]; m_WaitPass = new int[n];
+            for (int i = 0; i < n; i++) m_WaitCar[i] = -1;
+            M.StarveSec = new float[n]; M.StarvePass = new int[n];
             m_Pending = new Queue<float>[n];
             m_PendingAt = new Queue<(float, float)>[n];
             m_Dist = New<float>(n); m_Speed = New<float>(n); m_Len = New<float>(n); m_Brk = New<float>(n);
@@ -671,6 +692,26 @@ namespace JunctionRules.Tests.ZipSim
             return max;
         }
 
+        /// <summary>Starvation bookkeeping: a wait runs while one front car of the lane is within StarveWithin of the merge
+        /// and below StarveSpeed; it ends when that car speeds up, crosses or stops being the front car.</summary>
+        private void TrackStarve(SimCar c, float vNew)
+        {
+            int l = c.Lane;
+            bool waiting = c.D > 0f && c.D <= StarveWithin && vNew < StarveSpeed && IsFront(c);
+            if (waiting)
+            {
+                if (m_WaitCar[l] != c.Id) { m_WaitCar[l] = c.Id; m_WaitStart[l] = Time; m_WaitPass[l] = 0; }
+                StarveMax(l);
+            }
+            else if (m_WaitCar[l] == c.Id) { StarveMax(l); m_WaitCar[l] = -1; }
+        }
+
+        private void StarveMax(int l)
+        {
+            M.StarveSec[l] = Math.Max(M.StarveSec[l], Time - m_WaitStart[l]);
+            M.StarvePass[l] = Math.Max(M.StarvePass[l], m_WaitPass[l]);
+        }
+
         private bool IsFront(SimCar c)
         {
             foreach (SimCar o in m_Cars) if (o != c && o.Lane == c.Lane && o.D > 0f && o.D < c.D) return false;
@@ -709,6 +750,7 @@ namespace JunctionRules.Tests.ZipSim
                 if (hard && !c.InHardBrake) { M.HardBrakes++; }
                 c.InHardBrake = hard;
                 if (c.V < StallSpeed && c.D > StallBeyond && MergeFree()) M.StallVehSec += ts;
+                TrackStarve(c, vNew);
             }
             float before = c.D;
             c.V = vNew;
@@ -719,6 +761,8 @@ namespace JunctionRules.Tests.ZipSim
                 if (measuring)
                 {
                     M.Through++;
+                    for (int l = 0; l < m_WaitCar.Length; l++)
+                        if (l != c.Lane && m_WaitCar[l] >= 0) { m_WaitPass[l]++; StarveMax(l); }
                     m_TravelSum += Time - c.SpawnT; m_TravelN++;
                     if (m_LastCrosser != null && m_Cars.Contains(m_LastCrosser))
                     {
