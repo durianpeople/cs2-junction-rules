@@ -150,7 +150,12 @@ namespace JunctionRules.Tests.ZipSim
     {
         public float Minutes;
         public int Through;            // cars past the merge point after warmup
-        public int Overtakes;          // swaps beyond one car length
+        public int Overtakes;          // swaps beyond one car length (all: order violations + position passes)
+        /// <summary>Main decision 29 Nov (7): swaps where the passed car was ahead of the passer in the merge order (or its
+        /// locked leader) at that moment: the owner's no-overtaking rule. Zipper off: always 0 (no order).</summary>
+        public int OrderViolations;
+        /// <summary>Swaps where the passer was the ordered leader (a feasibility reversal): Overtakes - OrderViolations.</summary>
+        public int PositionPasses => Overtakes - OrderViolations;
         public int OvertakesStrict;    // swaps beyond 1 m (info)
         public int TooClose;           // merge events below the stock-tightest gap - tolerance (info since 29 Nov, not gated)
         /// <summary>Every merge event: follower speed at the merge, bumper gap to the car that crossed before it, and whether
@@ -176,12 +181,12 @@ namespace JunctionRules.Tests.ZipSim
         public double NegShare => OrderPairs > 0 ? (double)NegPairs / OrderPairs : 0;
 
         public static string Header =>
-            "throughput/min | overtakes >len/>1m | stall veh-s | hard brakes | flips mean/max/>1 | gap min/p10 too-close | locks drop/rev | neg-gap pairs | travel s | backlog";
+            "throughput/min | overtakes >len(order viol)/>1m | stall veh-s | hard brakes | flips mean/max/>1 | gap min/p10 too-close | locks drop/rev | neg-gap pairs | travel s | backlog";
 
         public string Row() => string.Format(CultureInfo.InvariantCulture,
-            "{0,6:0.0} | {1,4}/{15,4} | {2,7:0.0} | {3,4} | {4:0.00}/{5}/{6:0%} | {7:0.0}/{8:0.0} tc{16} | {9}/{10} | {11:0.0%} of {12} | {13:0.0} | {14}",
+            "{0,6:0.0} | {1,4}({17}v)/{15,4} | {2,7:0.0} | {3,4} | {4:0.00}/{5}/{6:0%} | {7:0.0}/{8:0.0} tc{16} | {9}/{10} | {11:0.0%} of {12} | {13:0.0} | {14}",
             Throughput, Overtakes, StallVehSec, HardBrakes, FlipsMean, FlipsMax, FlipsOver1Share,
-            GapMin == float.MaxValue ? 0f : GapMin, GapP10, LocksDropped, LocksReversed, NegShare, OrderPairs, MeanTravel, Backlog, OvertakesStrict, TooClose);
+            GapMin == float.MaxValue ? 0f : GapMin, GapP10, LocksDropped, LocksReversed, NegShare, OrderPairs, MeanTravel, Backlog, OvertakesStrict, TooClose, OrderViolations);
     }
 
     /// <summary>
@@ -743,6 +748,27 @@ namespace JunctionRules.Tests.ZipSim
             return true;
         }
 
+        /// <summary>Main decision 29 Nov (7): car <paramref name="a"/> is ahead of car <paramref name="b"/> in the current merge
+        /// order (the planner's last order over its lane lists), or is b's locked leader. Zipper off: false.</summary>
+        private bool OrderedBefore(long a, long b)
+        {
+            if (!m_Zipper) return false;
+            if (m_Zip.LockedLeader(a, b) == a) return true;
+            int n = m_Ids.Length, ra = -1, rb = -1;
+            int[] idx = new int[n];
+            for (int s = 0; s < m_Zip.Order.Count; s++)
+            {
+                int lane = m_Zip.Order[s];
+                if (lane < 0 || lane >= n) continue;
+                int k = idx[lane]++;
+                if (k >= m_Ids[lane].Count) continue;
+                long id = m_Ids[lane][k];
+                if (id == a) ra = s;
+                if (id == b) rb = s;
+            }
+            return ra >= 0 && rb >= 0 && ra < rb;
+        }
+
         /// <summary>Overtakes inside the zone: two cars of different lanes swap order by more than the tie.</summary>
         private void Observe()
         {
@@ -760,7 +786,13 @@ namespace JunctionRules.Tests.ZipSim
                     int sign = diff > OvertakeTie ? 1 : diff < -OvertakeTie ? -1 : 0;
                     if (sign != 0)
                     {
-                        if (m_PairSign.TryGetValue(key, out int old) && old != sign) { M.Overtakes++; if (Environment.GetEnvironmentVariable("JR_DBG") == "4" && m_Zipper) Console.WriteLine($"OT t={Time:0.0} {x.Id}L{x.Lane}@{x.D:0.0}v{x.V:0.0}c{(x.Cap==float.MaxValue?-1:x.Cap):0.0} {y.Id}L{y.Lane}@{y.D:0.0}v{y.V:0.0}c{(y.Cap==float.MaxValue?-1:y.Cap):0.0} lockleader={m_Zip.LockedLeader(x.Id, y.Id)}"); }
+                        if (m_PairSign.TryGetValue(key, out int old) && old != sign)
+                        {
+                            // sign 1: x is now behind y by more than the tie, so y passed x
+                            SimCar passer = sign == 1 ? y : x, passed = sign == 1 ? x : y;
+                            if (OrderedBefore(passed.Id, passer.Id)) M.OrderViolations++;
+                        }
+                        if (m_PairSign.TryGetValue(key, out old) && old != sign) { M.Overtakes++; if (Environment.GetEnvironmentVariable("JR_DBG") == "4" && m_Zipper) Console.WriteLine($"OT t={Time:0.0} {x.Id}L{x.Lane}@{x.D:0.0}v{x.V:0.0}c{(x.Cap==float.MaxValue?-1:x.Cap):0.0} {y.Id}L{y.Lane}@{y.D:0.0}v{y.V:0.0}c{(y.Cap==float.MaxValue?-1:y.Cap):0.0} lockleader={m_Zip.LockedLeader(x.Id, y.Id)}"); }
                         m_PairSign[key] = sign;
                     }
                     int strict = diff > OvertakeTieStrict ? 1 : diff < -OvertakeTieStrict ? -1 : 0;

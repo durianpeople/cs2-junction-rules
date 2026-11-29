@@ -142,7 +142,6 @@ namespace JunctionRules.Tests.ZipSim
             var f = new List<string>();
             CultureInfo ci = CultureInfo.InvariantCulture;
             bool dense = s.Name.StartsWith("a_");
-            bool fastBesideSlow = s.Name.StartsWith("b_");
             bool stopStart = s.SignalAt >= 0f;
             double stallMax = stopStart ? off.StallVehSec + StallTolerance : StallTolerance;
             if (cur.StallVehSec > stallMax)
@@ -150,10 +149,14 @@ namespace JunctionRules.Tests.ZipSim
             double share = dense ? ThroughputShareDense : ThroughputShare;
             if (cur.Throughput < off.Throughput * share)
                 f.Add(string.Format(ci, "throughput {0:0.0}/min < {1:0%} of baseline {2:0.0}", cur.Throughput, share, off.Throughput));
-            // (b): the fast lane legitimately passes crawling cars far behind in order; there only "no more than stock"
-            double maxOvertakes = fastBesideSlow ? off.Overtakes : Math.Max(1.0, OvertakesPerCar * cur.Through);
-            if (cur.Overtakes > maxOvertakes)
-                f.Add(string.Format(ci, "overtakes in zone {0} > {1:0}", cur.Overtakes, maxOvertakes));
+            // main decision 29 Nov (7): overtakes split. Order violations (a car passes one ahead of it in the merge order or
+            // its locked leader: the owner's no-overtaking rule) <= max(1, 2% of cars) everywhere; position passes (the passer
+            // was the ordered leader: a feasibility reversal) <= the zipper-off baseline's overtakes everywhere.
+            double maxViolations = Math.Max(1.0, OvertakesPerCar * cur.Through);
+            if (cur.OrderViolations > maxViolations)
+                f.Add(string.Format(ci, "overtakes in zone (order violations) {0} > {1:0}", cur.OrderViolations, maxViolations));
+            if (cur.PositionPasses > off.Overtakes)
+                f.Add(string.Format(ci, "position passes in zone {0} > baseline overtakes {1}", cur.PositionPasses, off.Overtakes));
             if (cur.HardBrakes > off.HardBrakes)
                 f.Add(string.Format(ci, "hard brakes {0} > baseline {1}", cur.HardBrakes, off.HardBrakes));
             double flipMean = Math.Max(1.0, off.FlipsMean);
