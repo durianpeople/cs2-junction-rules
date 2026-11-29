@@ -154,8 +154,11 @@ namespace JunctionRules.Tests.ZipSim
         public int OvertakesStrict;    // swaps beyond 1 m (info)
         public int TooClose;           // merge events below the stock-tightest gap - tolerance (info since 29 Nov, not gated)
         /// <summary>Every merge event: follower speed at the merge, bumper gap to the car that crossed before it, and whether
-        /// both came from the same lane (stock following) or different lanes (a merge). Feeds the per-speed p10 criterion.</summary>
-        public readonly List<(float V, float Gap, bool Same)> MergeSamples = new List<(float, float, bool)>();
+        /// both came from the same lane (stock following) or different lanes (a merge). Feeds the per-speed p10 criterion.
+        /// Following: the stock following rule for that gap and leader speed, at the follower's own safety time, holds the
+        /// follower below its free speed (lane limit / max speed), i.e. it is actually following, not arriving free (main
+        /// decision 29 Nov, 4: only following pairs are the stock reference).</summary>
+        public readonly List<(float V, float Gap, bool Same, bool Following)> MergeSamples = new List<(float, float, bool, bool)>();
         public double StallVehSec;
         public int HardBrakes;
         public double FlipsMean;
@@ -559,6 +562,28 @@ namespace JunctionRules.Tests.ZipSim
             return max;
         }
 
+        /// <summary>
+        /// Main decision 29 Nov (4): a merge sample is a following pair when the stock following rule (the same call as
+        /// <see cref="Navigate"/>: FollowSpeed on gap - margin + distance offset, the follower's own safety time this frame)
+        /// for the sampled gap and the leader's speed is below the follower's free speed (its lane limit at <paramref name="d"/>,
+        /// capped by its max speed). Free-arriving pairs are arrival spacing, not following distance.
+        /// </summary>
+        private bool IsFollowing(SimCar c, SimCar lead, float gap, float v, float d)
+        {
+            float safeTs = ZipSimGame.TimeStep + ZipSimGame.SafetyTime(m_Frame, c.Phase);
+            float vf = ZipSimGame.FollowSpeed(gap - ZipSimGame.FollowMargin + ZipSimGame.DistanceOffset(v), lead.V, lead.Type.Braking, c.Type.Braking, safeTs);
+            return vf < FreeSpeed(c, d);
+        }
+
+        /// <summary>The car's free speed at distance-to-merge d: the lane limit Navigate applies there, capped by its max speed.</summary>
+        private float FreeSpeed(SimCar c, float d)
+        {
+            bool node = m_S.NodeFrom >= 0f;
+            float limit = d > 0f && (!node || d > m_S.NodeFrom) ? LaneLimit(c)
+                : node && d > -m_S.Overlap ? NodeLimitOf(c.Lane) : m_S.TargetLimit;
+            return Math.Min(limit, c.Type.MaxSpeed);
+        }
+
         private float NodeLimitOf(int lane) =>
             m_S.NodeLimit >= 0f ? m_S.NodeLimit : 0.5f * (m_S.Lanes[lane].Limit + m_S.TargetLimit);
 
@@ -678,7 +703,7 @@ namespace JunctionRules.Tests.ZipSim
                         SimCar l = m_LastCrosser;
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
-                        M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane));
+                        M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before)));
                         if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind} sg={ZipStock.StockGap(l.V, l.Type.Braking, c.Type.Braking):0.00} lock={(m_Zipper ? m_Zip.LockedLeader(l.Id, c.Id) : 0)} lid={l.Id} cid={c.Id}");
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
                     }

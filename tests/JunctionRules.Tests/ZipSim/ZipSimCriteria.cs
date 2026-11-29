@@ -45,6 +45,9 @@ namespace JunctionRules.Tests.ZipSim
         /// following-gap p10 - 0.5 m, samples pooled over <see cref="GapSeedOffsets"/>. Bins with fewer than 20 samples on
         /// either side are skipped; there is no all-speeds fallback (different speed mixes on the two sides). In the dense
         /// scenarios no evaluated bin is a failure ("insufficient data").
+        /// Main decision 29 Nov (4): a stock same-lane sample counts only when the follower is actually following (the stock
+        /// following rule holds it below its free speed, Metrics.MergeSamples.Following); free-arriving pairs are arrival
+        /// spacing, not following distance. The zipper cross-lane side is unchanged.
         /// </summary>
         public static List<string> MergeGapVsStock(ScenarioSpec s, IList<Metrics> cur, IList<Metrics> off)
         {
@@ -90,7 +93,7 @@ namespace JunctionRules.Tests.ZipSim
         {
             var r = new List<float>();
             foreach (Metrics m in ms)
-                foreach (var e in m.MergeSamples) if (e.Same == same && e.V >= lo && e.V < hi) r.Add(e.Gap);
+                foreach (var e in m.MergeSamples) if (e.Same == same && (!same || e.Following) && e.V >= lo && e.V < hi) r.Add(e.Gap);
             r.Sort();
             return r;
         }
