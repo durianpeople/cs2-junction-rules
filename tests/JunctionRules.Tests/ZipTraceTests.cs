@@ -79,6 +79,19 @@ namespace JunctionRules.Tests
                 bad[cAt] = string.Join(",", cf);
                 ZipTraceReplay rep4 = ZipTraceReplay.Run(new StringReader(string.Join("\n", bad)));
                 Check(rep4.MismatchTotal >= 1, "zip trace: a cap that differs from the replay is reported (" + rep4.MismatchTotal + ")");
+                // a file cut in the middle of a C row (copied while the game writes it): that last pass is dropped, not
+                // replayed with fewer cars (1.11.4 release: zt_live1's 11 mismatches were all in its cut last pass)
+                var lines = new List<string>(text.Split('\n'));
+                int last = lines.FindLastIndex(l => l.StartsWith("C,"));
+                int pBefore = 0;
+                for (int q = 0; q < last; q++) if (lines[q].StartsWith("P,")) pBefore++;
+                string cutText = string.Join("\n", lines.GetRange(0, last)) + "\n" + lines[last].Substring(0, lines[last].Length / 2);
+                ZipTraceReplay rep5 = ZipTraceReplay.Run(new StringReader(cutText));
+                Check(rep5.CutTail == 1 && rep5.BadLines == 1 && rep5.Passes == pBefore - 1 && rep5.MismatchTotal == 0,
+                    $"zip trace: a pass cut off at the end of the file is dropped (cut {rep5.CutTail}, passes {rep5.Passes} of {pBefore}, mismatches {rep5.MismatchTotal})");
+                // ... and a complete file without a final newline loses nothing
+                ZipTraceReplay rep6 = ZipTraceReplay.Run(new StringReader(text.TrimEnd('\n')));
+                Check(rep6.CutTail == 0 && rep6.Passes == rep.Passes && rep6.BadLines == 0, "zip trace: a whole last line without a newline is not a cut tail");
             }
 
             // --- three lanes + anchor + F1 (scenario e) replays exactly too

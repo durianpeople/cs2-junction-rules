@@ -13,7 +13,11 @@ namespace JunctionRules.Tests.ZipSim
     /// limits, free speeds, anchor, passed / timed out, settings) through ZipState.Step and ZipPlanner.Plan, and compares
     /// the outputs line by line with the trace: merge order (slot), turn, lock (H), required gap, necessary speed, gap and
     /// published cap. An R row (state reset in the game) or G row (pass not written) starts that group afresh; passes after
-    /// a G row are counted apart (state warm-up). Also summarises the N rows (navigation side, S2-63) by distance band:
+    /// a G row are counted apart (state warm-up). A file cut in the middle of a pass (its last line is incomplete: the
+    /// game's trace file was copied while the game was writing it, or the game stopped before its writer flushed; the
+    /// writer, JunctionRules/Zipper/ZipperTrace.cs, buffers 64 KiB and flushes about once a second, so a flush can end
+    /// mid-pass) has that last pass dropped and counted as a cut tail, not replayed: replaying it would order fewer cars
+    /// than the game did. Also summarises the N rows (navigation side, S2-63) by distance band:
     /// whether the cap the planner published reached the car's navigation step and whether it bound.
     /// </summary>
     public sealed class ZipTraceReplay
@@ -25,6 +29,8 @@ namespace JunctionRules.Tests.ZipSim
 
         public readonly Dictionary<string, FieldStat> Fields = new Dictionary<string, FieldStat>();
         public long Passes, PassesAfterGap, Cars, Resets, Gaps, BadLines;
+        /// <summary>Passes not replayed because the file ends inside them (the last line is cut off; see the class summary).</summary>
+        public long CutTail;
         public readonly List<string> FirstMismatches = new List<string>();
         public int MaxReport = 20;
         public long MismatchTotal;
@@ -62,16 +68,23 @@ namespace JunctionRules.Tests.ZipSim
         {
             var rep = new ZipTraceReplay();
             var block = new List<string[]>();
-            string line;
+            string line, next = r.ReadLine();
             bool header = true;
-            while ((line = r.ReadLine()) != null)
+            while ((line = next) != null)
             {
+                next = r.ReadLine();
                 if (line.Length == 0) continue;
                 if (header && line.StartsWith("kind,", StringComparison.Ordinal)) { header = false; continue; }
                 header = false;
                 if (line.StartsWith("kind,", StringComparison.Ordinal)) continue;   // appended file: a second header
                 string[] f = ZipTraceWriter.Split(line);
-                if (f == null) { rep.BadLines++; continue; }
+                if (f == null)
+                {
+                    rep.BadLines++;
+                    // the file's last line cut off inside the pass being read: that pass is incomplete, drop it
+                    if (next == null && block.Count > 0 && CutInBlock(line, block[0])) { rep.CutTail++; block.Clear(); }
+                    continue;
+                }
                 string kind = f[cKind];
                 bool inBlock = block.Count > 0 && (kind == "L" || kind == "A" || kind == "C") && f[cGroup] == block[0][cGroup] && f[cFrame] == block[0][cFrame];
                 if (!inBlock && block.Count > 0) { rep.Pass(block); block.Clear(); }
@@ -91,6 +104,15 @@ namespace JunctionRules.Tests.ZipSim
             }
             if (block.Count > 0) rep.Pass(block);
             return rep;
+        }
+
+        /// <summary>True when the cut line <paramref name="line"/> is an L, A or C row of the pass that starts with
+        /// <paramref name="p"/> (same frame and group, as far as the cut line goes).</summary>
+        private static bool CutInBlock(string line, string[] p)
+        {
+            if (line.Length < 2 || line[1] != ',' || (line[0] != 'L' && line[0] != 'A' && line[0] != 'C')) return false;
+            string prefix = line[0] + "," + p[cFrame] + "," + p[cGroup] + ",";
+            return line.Length >= prefix.Length ? line.StartsWith(prefix, StringComparison.Ordinal) : prefix.StartsWith(line, StringComparison.Ordinal);
         }
 
         private GroupState State(string group)
@@ -258,7 +280,7 @@ namespace JunctionRules.Tests.ZipSim
         public string Summary()
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"zip replay: passes {Passes} (after a gap {PassesAfterGap}), cars {Cars}, resets {Resets}, gaps {Gaps}, bad lines {BadLines}, mismatches {MismatchTotal}");
+            sb.AppendLine($"zip replay: passes {Passes} (after a gap {PassesAfterGap}), cars {Cars}, resets {Resets}, gaps {Gaps}, bad lines {BadLines}, cut tail passes dropped {CutTail}, mismatches {MismatchTotal}");
             var keys = new List<string>(Fields.Keys);
             keys.Sort(StringComparer.Ordinal);
             foreach (string k in keys)

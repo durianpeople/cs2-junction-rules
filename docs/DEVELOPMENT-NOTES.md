@@ -409,6 +409,11 @@ pass, N rows per navigation step of a listed car from copy block S2-63, R/G rows
 format with `JR_ZIPSIM_TRACECSV=<dir>` (gate runs and calibration replays). Replay (game == sim on the trace's own inputs,
 plus the nav applied-cap table by distance):
 `JR_ZIP_REPLAY=/path/zt.csv dotnet run --no-build -c Release --project tests/JunctionRules.Tests -- ZipTraceTests`.
+A file copied while the game is still writing it (or left by a game that stopped before the writer flushed) can end
+in the middle of a pass: the replay drops that last pass ("cut tail passes dropped 1") instead of replaying it with
+fewer cars than the game ordered. The flush is a 64 KiB buffer, so the cut can also fall exactly on a line end; then
+mismatches confined to the file's last pass are that artefact, not a game/sim difference. Copy the file after the
+game has quit, or trust only passes before the last.
 
 ## After a game patch
 
