@@ -54,6 +54,8 @@ namespace JunctionRules.Zipper
             public float Ve;       // eased speed (valid when VeStep == the step it was set)
             public int Seen;       // step the car was last in the zone
             public int VeStep;     // step v_e was last set (0: none)
+            public float Rise;     // JR-T-077e: seconds the necessary speed has stayed >= v_e + rise band (< 0: not pending)
+            public bool Rising;    // JR-T-077e: a rise is pending (Rise valid)
         }
 
         private readonly Dictionary<long, Entry> m_Cars = new Dictionary<long, Entry>();
@@ -133,6 +135,30 @@ namespace JunctionRules.Zipper
         {
             if (!m_Cars.TryGetValue(id, out Entry e)) return;
             e.VeStep = 0;
+            e.Rising = false;
+            m_Cars[id] = e;
+        }
+
+        /// <summary>JR-T-077e (main D2, re-acceleration dead band): car <paramref name="id"/>'s necessary speed is above its
+        /// eased speed by at least the rise band in this update. Returns for how long (s) that has held without a break: 0 at
+        /// the first such update, + <paramref name="dt"/> at each further one.</summary>
+        public float RisePending(long id, float dt)
+        {
+            m_Cars.TryGetValue(id, out Entry e);
+            e.Rise = e.Rising ? e.Rise + Math.Max(0f, dt) : 0f;
+            e.Rising = true;
+            if (e.Seen == 0) e.Seen = m_Step;
+            m_Cars[id] = e;
+            return e.Rise;
+        }
+
+        /// <summary>JR-T-077e: ends a pending rise of car <paramref name="id"/> (the necessary speed fell back inside the band,
+        /// fell below v_e, or the rise was taken).</summary>
+        public void RiseReset(long id)
+        {
+            if (!m_Cars.TryGetValue(id, out Entry e) || !e.Rising) return;
+            e.Rising = false;
+            e.Rise = 0f;
             m_Cars[id] = e;
         }
 

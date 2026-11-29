@@ -314,7 +314,10 @@ namespace JunctionRules.Tests
             // under G behind a moving leader: opens gently
             vs = new List<float>();
             FollowEase(2f, t => 10f, 10f, 10f, 1.5f, 60f, ZG, false, vs, null, null, out minG, out gapEnd, out vEnd);
-            Check(PeakDecel(vs) <= ZA + 0.01f && Math.Abs(gapEnd - ZG) < 0.5f && minG > 0f, "ease (068f): a short gap opens to G gently (end " + gapEnd.ToString("0.00") + ")");
+            // JR-T-077e (main D2; was |end - G| < 0.5): with the re-acceleration dead band the car may stay up to 0.5 m/s below
+            // its necessary speed, so the gap may end above G (the safe side, 200 m before the merge where the need hardly
+            // grows with the gap), never under it
+            Check(PeakDecel(vs) <= ZA + 0.01f && gapEnd > ZG - 0.5f && gapEnd < ZG + 2.5f && minG > 0f, "ease (068f): a short gap opens to G gently (end " + gapEnd.ToString("0.00") + ")");
 
             // 5. ruling 3: slower or far-behind cars are never eased
             caps = new List<float>();
@@ -408,7 +411,13 @@ namespace JunctionRules.Tests
             float late = vs.GetRange(vs.Count / 2, vs.Count / 2).Max() - vs.GetRange(vs.Count / 2, vs.Count / 2).Min();
             // JR-T-077c (was: zero sign changes): the cap may ripple by a few cm/s (well inside the gate's
             // 0.3 m/s^2 flip deadband); the easing itself never brakes harder than a
-            Check(PeakDecel(vs) <= ZA + 0.01f && late < 0.1f, "stock: easing to the full gap brakes at most a, settled ripple < 0.1 m/s (peak " + PeakDecel(vs).ToString("0.00") + ", ripple " + late.ToString("0.000") + ")");
+            // JR-T-077e (main D2, re-acceleration dead band; was: ripple < 0.1 m/s): settled, the car holds just under the leader
+            // and the gap grows until the necessary speed is 0.5 m/s above it, then one rise; so the ripple is at most the band,
+            // and such rises are rare (counted in the settled half)
+            int rises = 0;
+            for (int i = vs.Count / 2 + 1; i < vs.Count; i++) if (vs[i] - vs[i - 1] > 0.05f) rises++;
+            Check(PeakDecel(vs) <= ZA + 0.01f && late <= ZipPlanner.RiseBand + 0.05f && rises <= 8,
+                "stock: easing to the full gap brakes at most a, settled ripple <= the rise band (peak " + PeakDecel(vs).ToString("0.00") + ", ripple " + late.ToString("0.000") + ", " + rises + " rise steps in 60 s)");
 
             // toggle OFF: the long overload without state = the 1.11.0 fixed-G planner, incl. G = 0.5
             bool same = true;

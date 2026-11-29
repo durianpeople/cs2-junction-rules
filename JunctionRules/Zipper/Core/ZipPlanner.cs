@@ -446,27 +446,85 @@ namespace JunctionRules.Zipper
             return stockGap ? g : g + Math.Max(0f, vt * vt - vl * vl) / (2f * ZipStock.FirmBrake);
         }
 
+        /// <summary>JR-T-077e (main D2, 29 Nov): the necessary speed must exceed the eased speed by at least this much (m/s)
+        /// before an eased car re-accelerates (a dead band against throttle/brake flapping on small rises).</summary>
+        public const float RiseBand = 0.5f;
+
+        /// <summary>JR-T-077e (main D2): ... and it must stay that far above for this long (s): one nav period (16 frames), the
+        /// time a car keeps one m_MaxSpeed anyway.</summary>
+        public const float RiseHold = NavEvalPeriod;
+
         /// <summary>
         /// JR-T-077d (N1, design points 2-4): one plan step of a car's eased speed v_e toward its necessary speed
         /// <paramref name="need"/>: falling, at (v_e - need) / <see cref="Horizon"/>, at most <paramref name="ceiling"/> (the
         /// "Strongest braking for merging" setting, below hard braking): a small correction is soft, a big one firm, and no
-        /// fixed rate; rising, at once (never held lower than necessary). v_e never sits more than the release margin above
-        /// the car's own speed (so a car held lower by the game reacts at once). Released (<see cref="TurnLogic.None"/>) when
-        /// the necessary speed reaches the lane limit or v + <see cref="ReleaseMargin"/>; a car not yet eased starts only
-        /// where it would be capped (the JR-T-068f entry rule).
+        /// fixed rate. Rising (JR-T-077e, main D2: dead band against throttle/brake flapping): only when the necessary speed
+        /// is at least <see cref="RiseBand"/> above v_e and has stayed so for <see cref="RiseHold"/> (one nav period); then at
+        /// once to the necessary speed (or released). A smaller rise keeps v_e. v_e never sits more than the release margin
+        /// above the car's own speed (so a car held lower by the game reacts at once), and while a rise waits it is not held
+        /// below the car's own speed where the necessary speed allows that speed. An eased car is released
+        /// (<see cref="TurnLogic.None"/>) only when the necessary speed reaches the lane limit (after the rise is taken, or
+        /// inside the band); a car not yet eased is released at the lane limit or v + <see cref="ReleaseMargin"/> and starts
+        /// only where it would be capped (the JR-T-068f entry rule), with no rise to wait for.
         /// </summary>
         public static float Reach(ZipEase ease, long id, float need, float v, float limit, float dt, float ceiling, float period)
         {
             float margin = ReleaseMargin(period);
             v = Math.Max(0f, v);
             need = Math.Max(0f, need);
-            if (need >= limit || need >= v + margin)
+            bool free = need >= limit || need >= v + margin;
+            if (!ease.TryGetEased(id, out float ve))
             {
-                ease.Release(id);
-                return TurnLogic.None;
+                ease.RiseReset(id);
+                if (free)
+                {
+                    ease.Release(id);
+                    return TurnLogic.None;
+                }
+                ve = Approach(v, need, ceiling, dt);
+                ease.SetEased(id, ve);
+                return ve;
             }
-            if (!ease.TryGetEased(id, out float ve)) ve = v;
             ve = Math.Min(ve, v + margin);
+            if (need > ve)
+            {
+                // while a rise waits (or is inside the band) v_e is kept, but never below the car's own speed where the
+                // necessary speed allows that speed (N1: no reduction more than necessary; holding v_e under v would brake
+                // a car whose speed is already fine, then let it accelerate again: the very flapping the band is for)
+                float hold = Math.Max(ve, Math.Min(need, v));
+                if (need - ve >= RiseBand)
+                {
+                    // a real rise: taken once it has held for one nav period
+                    if (ease.RisePending(id, dt) < RiseHold - 1e-4f)
+                    {
+                        ease.SetEased(id, hold);
+                        return hold;
+                    }
+                    ease.RiseReset(id);
+                }
+                else
+                {
+                    // inside the band: v_e stays (released only at the lane limit)
+                    ease.RiseReset(id);
+                    if (need < limit)
+                    {
+                        ease.SetEased(id, hold);
+                        return hold;
+                    }
+                }
+                // the rise is taken: to the necessary speed, kept eased (released only when free at the lane limit). Releasing
+                // at v + margin here let the car accelerate at its full rate past the necessary speed and be recapped below
+                // it (a step up then a dip: more flips in e/g/i in the sim)
+                if (need >= limit)
+                {
+                    ease.Release(id);
+                    return TurnLogic.None;
+                }
+                ease.SetEased(id, need);
+                return need;
+            }
+            // falls stay immediate (up to the ceiling)
+            ease.RiseReset(id);
             ve = Approach(ve, need, ceiling, dt);
             ease.SetEased(id, ve);
             return ve;

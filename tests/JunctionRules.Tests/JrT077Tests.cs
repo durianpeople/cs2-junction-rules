@@ -290,6 +290,59 @@ namespace JunctionRules.Tests
                 Check(ZipPlanner.Approach(10f, 12f, c, dt) == 12f, "JR-T-077d: the eased speed rises at once with the necessary speed");
                 Check(Math.Abs(ZipPlanner.Approach(10f, 9.5f, c, dt) - (10f - 0.5f * dt)) < 1e-4f, "JR-T-077d: a small reduction is soft ((v_e - need) / 1 s)");
                 Check(Math.Abs(ZipPlanner.Approach(10f, 0f, c, dt) - (10f - c * dt)) < 1e-4f, "JR-T-077d: a big reduction is capped at the ceiling");
+                // JR-T-077e (main D2): re-acceleration dead band: rise only when need >= v_e + 0.5 m/s for one nav period (16
+                // frames); falls immediate; no hold below the car's own speed; released only at the lane limit once eased
+                {
+                    float pdt = 4f / ZipPlanner.FramesPerSecond, per = ZipPlanner.NavEvalPeriod, lim = 20f;
+                    Check(ZipPlanner.RiseBand == 0.5f && ZipPlanner.RiseHold == ZipPlanner.NavEvalPeriod && ZipPlanner.NavEvalFrames == 16,
+                        "JR-T-077e: rise band 0.5 m/s held one nav period (16 frames)");
+                    var ze = new ZipEase();
+                    float Pass(float nd, float vv)
+                    {
+                        ze.Begin();
+                        ze.Observe(7, vv, pdt);
+                        float r = ZipPlanner.Reach(ze, 7, nd, vv, lim, pdt, c, per);
+                        ze.End();
+                        return r;
+                    }
+                    // a fresh car is capped at its need at once (no rise to wait for), eased at v from then on
+                    Check(Pass(9f, 10f) < 10f, "JR-T-077e: a fresh car above its need is capped");
+                    ze.Clear();
+                    Check(Pass(10.2f, 10f) == 10.2f, "JR-T-077e: a fresh car below its need gets the need at once");
+                    ze.Clear();
+                    Pass(9.9f, 10f); ze.SetEased(7, 10f);
+                    // inside the band: kept, however long
+                    bool kept = true;
+                    for (int i = 0; i < 20; i++) kept &= Pass(10.4f, 10f) == 10f;
+                    Check(kept, "JR-T-077e: a rise below 0.5 m/s keeps the eased speed");
+                    // a real rise: kept for 16 frames (4 passes of 4 frames after the first), taken at the 5th
+                    float a1 = Pass(11f, 10f), a2 = Pass(11f, 10f), a3 = Pass(11f, 10f), a4 = Pass(11f, 10f), a5 = Pass(11f, 10f);
+                    Check(a1 == 10f && a2 == 10f && a3 == 10f && a4 == 10f && a5 == 11f, $"JR-T-077e: a rise >= 0.5 m/s is taken after one nav period ({a1} {a2} {a3} {a4} {a5})");
+                    // a break in the rise restarts the period
+                    ze.SetEased(7, 11f);
+                    float b1 = Pass(12f, 11f), b2 = Pass(12f, 11f), b3 = Pass(11.2f, 11f), b4 = Pass(12f, 11f), b5 = Pass(12f, 11f), b6 = Pass(12f, 11f), b7 = Pass(12f, 11f), b8 = Pass(12f, 11f);
+                    Check(b1 == 11f && b2 == 11f && b3 == 11f && b4 == 11f && b7 == 11f && b8 == 12f, $"JR-T-077e: a broken rise restarts its nav period ({b1} {b2} {b3} {b4} {b5} {b6} {b7} {b8})");
+                    // falls stay immediate (soft (v_e - need) / 1 s, at most the ceiling)
+                    float f1 = Pass(11.5f, 12f);
+                    Check(Math.Abs(f1 - (12f - 0.5f * pdt)) < 1e-4f, $"JR-T-077e: a fall is immediate ({f1:0.000})");
+                    // while a rise waits, never held below the car's own speed where the need allows it
+                    ze.SetEased(7, 10f);
+                    Check(Pass(10.4f, 10.3f) == 10.3f && Pass(11.5f, 10.6f) == 10.6f, "JR-T-077e: a waiting rise holds no lower than the car's own speed");
+                    // a taken rise above v + margin but below the limit stays eased (no release, no full-rate overshoot)
+                    ze.SetEased(7, 10f); ze.RiseReset(7);
+                    float t = 0f;
+                    for (int i = 0; i < 5; i++) t = Pass(15f, 10f);
+                    float tn = Pass(15f, 10f), mg = ZipPlanner.ReleaseMargin(per);
+                    Check(t == 15f && Math.Abs(tn - (10f + mg)) < 1e-4f,
+                        $"JR-T-077e: a taken rise below the limit stays eased ({t}), then sits the release margin above the car ({tn:0.000})");
+                    // the lane limit releases: inside the band, or once the rise is taken
+                    ze.SetEased(7, 19.8f);
+                    Check(Pass(20f, 19.8f) == TurnLogic.None, "JR-T-077e: inside the band at the lane limit -> released");
+                    Pass(15f, 15f); ze.SetEased(7, 15f);
+                    float r1 = 0f;
+                    for (int i = 0; i < 5; i++) r1 = Pass(20f, 15f);
+                    Check(r1 == TurnLogic.None, "JR-T-077e: a taken rise to the lane limit -> released");
+                }
                 // leader prediction: an uncapped first car is credited only the acceleration it is seen making, for one horizon
                 var fr = ZipPlanner.Lead.Free(50f, 5f, 6f, 20f);
                 Check(Math.Abs(fr.A - 1f) < 1e-4f && Math.Abs(fr.VMax - 7f) < 1e-4f && Math.Abs(fr.Travel(1f) - 5.5f) < 1e-4f && Math.Abs(fr.Travel(10f) - 68f) < 1e-3f,
