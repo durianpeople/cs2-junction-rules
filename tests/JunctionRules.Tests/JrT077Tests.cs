@@ -200,13 +200,9 @@ namespace JunctionRules.Tests
                     && Math.Abs(ZipStock.CrashFreeGap(5f, 10f) - 1.4f) < 1e-5f, "JR-T-077c O3: crash-free gap = 1.4 + max(0, (vF^2 - vL^2) / (2 * 2.5))");
                 Check(ZipPlanner.FullGap(true, 3f, 12f, 12f) == ZipStock.CrashFreeGap(12f, 12f) && ZipPlanner.FullGap(false, 3f, 12f, 12f) == 3f,
                     "JR-T-077c O3: full gap = crash-free with the game's following distance, else the slider");
-                float before = ZipPlanner.EaseWeight;
-                ZipPlanner.EaseWeight = 0f;
-                Check(ZipPlanner.EaseGap(true, 3f, 12f, 12f, 15f, 15f) == ZipStock.CrashFreeGap(12f, 12f), "JR-T-077c: EaseWeight 0 = O3 as written");
-                ZipPlanner.EaseWeight = 1f;
-                Check(Math.Abs(ZipPlanner.EaseGap(true, 3f, 12f, 12f, 15f, 15f) - Math.Max(ZipStock.StockGap(12f, 15f, 15f), 1.4f)) < 1e-4f,
-                    "JR-T-077c: EaseWeight 1 = the stock following gap");
-                ZipPlanner.EaseWeight = before;
+                Check(Math.Abs(ZipPlanner.EaseGap(true, 3f, 12f, 12f, 15f, 15f) - Math.Max(ZipStock.StockGap(12f, 15f, 15f), ZipStock.CrashFreeGap(12f, 12f))) < 1e-4f
+                    && ZipPlanner.EaseGap(true, 3f, 14f, 6f, 15f, 15f) >= ZipStock.CrashFreeGap(14f, 6f) && ZipPlanner.EaseGap(false, 3f, 12f, 12f, 15f, 15f) == 3f,
+                    "JR-T-077c owner ruling 1: an easing car aims for the game's following gap, never below crash-free (OFF: the slider)");
                 Check(ZipPlanner.FloorGap(true, 14f, 12f) == ZipStock.CrashFreeGap(14f, 12f) && ZipPlanner.FloorGap(false, 14f, 12f) == 0f
                     && Math.Max(ZipPlanner.ZoneGap(ZipStock.CrashFreeGap(14f, 12f), 30f, 14f, L, 1.2f), ZipPlanner.FloorGap(true, 14f, 12f)) >= ZipStock.CrashFreeGap(14f, 12f),
                     "JR-T-077c O3: the short-zone limit never takes the target below the crash-free gap");

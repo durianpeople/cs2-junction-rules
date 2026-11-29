@@ -424,18 +424,14 @@ namespace JunctionRules.Zipper
         public static float FloorGap(bool stockGap, float vFollower, float vLeader) =>
             stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader) : 0f;
 
-        /// <summary>JR-T-077c: the gap an easing follower aims for at the merge point (before the zone limit
-        /// <see cref="ZoneGap"/>): "Use the game's following distance" ON: the crash-free gap plus a share of the stock equilibrium gap
-        /// (<see cref="ZipStock.StockGap"/>, which the game restores right after the merge) weighted by <see cref="EaseWeight"/>
-        /// over the crash-free gap; OFF: minGap.</summary>
+        /// <summary>JR-T-077c (owner ruling 29 Nov, "open the gap early, gently"): the gap an easing follower aims for at the
+        /// merge point: "Use the game's following distance" ON: the game's normal following gap (<see cref="ZipStock.StockGap"/>,
+        /// which the game restores right after the merge anyway), never below the crash-free gap. It is approached only at the
+        /// easing rate (from the lead-in on); where the zone cannot open it at that rate the planner limits it to what easing can
+        /// reach (<see cref="ZoneGap"/>, R3), floored at the crash-free gap (<see cref="FloorGap"/>). A firm follower (F1) aims
+        /// for the crash-free gap only (<see cref="FullGap"/>). OFF: minGap.</summary>
         public static float EaseGap(bool stockGap, float minGap, float vFollower, float vLeader, float bLeader, float bFollower) =>
-            stockGap ? ZipStock.CrashFreeGap(vFollower, vLeader)
-                + EaseWeight * Math.Max(0f, ZipStock.StockGap(vLeader, bLeader, bFollower) - ZipStock.CrashFreeGap(vFollower, vLeader)) : minGap;
-
-        /// <summary>JR-T-077c: the share (0..1) of the stock following gap's excess over the crash-free gap that an easing car
-        /// aims for (<see cref="EaseGap"/>). 0 = owner O3 as written (pending main's ruling on the flips trade-off; the sim
-        /// harness may set it for experiments, the game never does).</summary>
-        public static float EaseWeight = 0f;
+            stockGap ? Math.Max(ZipStock.CrashFreeGap(vFollower, vLeader), ZipStock.StockGap(vLeader, bLeader, bFollower)) : minGap;
 
         /// <summary>
         /// JR-T-077 R3 (main 29 Nov, short zones): the full gap at the merge point, limited to what a follower at

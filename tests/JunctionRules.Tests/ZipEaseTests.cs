@@ -393,16 +393,14 @@ namespace JunctionRules.Tests
                 "stock: standstill converges to ~0.9 m (end " + gapEnd.ToString("0.00") + ", min " + minG.ToString("0.00") + ")");
             Check(SignChanges(vs) == 0 && PeakDecel(vs) <= ZA + 0.01f, "stock: standstill approach is monotonic, decel <= a");
 
-            // 50 km/h steady: settles at the eased full gap (JR-T-077c owner O3: the crash-free gap, ZipPlanner.EaseGap at
-            // EaseWeight 0; was the stock equilibrium gap g50 under rule 2)
+            // 50 km/h steady: settles at the eased gap (JR-T-077c owner ruling 1: ZipPlanner.EaseGap = the game's following gap,
+            // floored at crash-free)
             vs = new List<float>();
             FollowEase(30f, t => v50, 16f, 16f, 1.5f, 120f, ZG, true, vs, null, null, out minG, out gapEnd, out vEnd);
             float e50 = ZipPlanner.EaseGap(true, ZG, v50, v50, 15f, 15f);
-            // JR-T-077c: the eased equilibrium sits where the crash-free gap with its closing term (judged at ZipPlanner.ClosingSpeed)
-            // meets the target curve: between the standstill gap and a few metres above it (was: exactly the stock gap g50)
-            Check(gapEnd >= e50 - 0.3f && gapEnd <= e50 + 2f && Math.Abs(vEnd - v50) < 0.2f, "stock: 50 km/h settles just above the crash-free gap " + e50.ToString("0.00") + " (end " + gapEnd.ToString("0.00") + ")");
+            Check(gapEnd >= e50 - 0.3f && gapEnd <= e50 + 2f && Math.Abs(vEnd - v50) < 0.2f, "stock: 50 km/h settles at the eased gap " + e50.ToString("0.00") + " (end " + gapEnd.ToString("0.00") + ")");
             float late = vs.GetRange(vs.Count / 2, vs.Count / 2).Max() - vs.GetRange(vs.Count / 2, vs.Count / 2).Min();
-            // JR-T-077c (was: zero sign changes): near the small O3 gap the cap may ripple by a few cm/s (well inside the gate's
+            // JR-T-077c (was: zero sign changes): the cap may ripple by a few cm/s (well inside the gate's
             // 0.3 m/s^2 flip deadband); the easing itself never brakes harder than a
             Check(PeakDecel(vs) <= ZA + 0.01f && late < 0.1f, "stock: easing to the full gap brakes at most a, settled ripple < 0.1 m/s (peak " + PeakDecel(vs).ToString("0.00") + ", ripple " + late.ToString("0.000") + ")");
 
