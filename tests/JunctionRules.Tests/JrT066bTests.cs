@@ -267,8 +267,6 @@ namespace JunctionRules.Tests
             var cases = new (string Why, string Want)[]
             {
                 ("roundabout", "a roundabout (the box would cover the island)"),
-                ("highway node", BoxReasonText.HighwayText),
-                ("exit on a highway", BoxReasonText.HighwayText),
                 ("level crossing", "a level crossing"),
                 (P + "no box: the box would have an inward notch the kerb does not force at (1.0, 2.0)", "the kerbs leave no clean box shape"),
                 (P + "a zebra lies inside the box", "too tight against a crossing or stop line"),
@@ -290,7 +288,7 @@ namespace JunctionRules.Tests
 
             // hover: shape failures and real-junction reasons show; non-targets (mid-road node, dead end, path) do not
             Check(BoxReasonText.ShowOnHover(P + "anything"), "JR-T-066b hover: every shape failure highlights");
-            Check(BoxReasonText.ShowOnHover("roundabout") && BoxReasonText.ShowOnHover("highway node") && BoxReasonText.ShowOnHover("level crossing"), "JR-T-066b hover: real junctions refused by kind still highlight");
+            Check(BoxReasonText.ShowOnHover("roundabout") && BoxReasonText.ShowOnHover("level crossing"), "JR-T-066b hover: real junctions refused by kind still highlight");
             Check(!BoxReasonText.ShowOnHover("mid-road node") && !BoxReasonText.ShowOnHover("dead end") && !BoxReasonText.ShowOnHover("a path joining a road") && !BoxReasonText.ShowOnHover(null) && !BoxReasonText.ShowOnHover("not a road node"),
                 "JR-T-066b hover: things that are not junctions do not highlight");
 

@@ -9,7 +9,9 @@ namespace JunctionRules.Core
     // Game data behind each fact (decompile ~/Code/decomp/yb-2026-11-13/full):
     // - Road arm: a ConnectedEdge of the node whose edge has Game.Net.Road and starts or ends at the node (Edge.m_Start /
     //   m_End). An edge connected in its middle (a building's sub-net joint) is not an arm. Paths (no Road) do not count.
-    // - Highway: the arm edge's prefab RoadData.m_Flags has RoadFlags.UseHighwayRules (Game.Prefabs/RoadFlags.cs).
+    // - Highway: 1.12.1 (JR-T-086, owner 29 Nov 2026: "yellow boxes can be added to highways"): no rule. Highway junctions
+    //   (ramp splits / merges with 3+ arms, also elevated) and building exits onto a highway road take boxes like any other
+    //   (0.4.0-1.12.0 refused them from the arm edge's prefab RoadData.m_Flags RoadFlags.UseHighwayRules).
     // - Elevated / tunnel: 1.11.0 (JR-T-070, owner 28 Nov 2026): no rule. Junctions and exits on bridges, elevated roads
     //   and in tunnels take boxes like ground-level ones (0.4.0-1.10.0 refused them from the edge / node composition
     //   flags Elevated / Tunnel and Game.Net.Elevation). The paint follows the road's 3D geometry and the hold is per lane.
@@ -41,7 +43,6 @@ namespace JunctionRules.Core
         public bool IsRoadNode;      // has Game.Net.Node and Game.Net.Road
         public int RoadArms;         // road edges that start or end here
         public int PathArms;         // non-road edges (paths) that start or end here
-        public bool AnyHighwayArm;
         public bool Roundabout;
         public bool LevelCrossing;
         public bool Owned;
@@ -66,7 +67,6 @@ namespace JunctionRules.Core
         public bool HasRoadEdge;     // Building.m_RoadEdge != Entity.Null and that edge exists
         public bool RoadIsRoad;      // the road edge has Game.Net.Road (not a path / track)
         public bool RoadOwned;       // the road edge has Game.Common.Owner: a building's own sub-net road (RoadConnectionSystem.cs 463-486), inside its site
-        public bool RoadHighway;
         public bool OnRoad;          // prefab CanBeOnRoad / CanBeOnRoadArea without CanBeRoadSide: stands on the road itself
         public bool AccessInsideEdge; // the exit point lies on the edge's own part, between its two node slices
     }
@@ -100,7 +100,6 @@ namespace JunctionRules.Core
             }
             if (f.RoadArms <= 1) { why = f.RoadArms == 1 ? "dead end" : "no road arms"; return false; }
             if (f.RoadArms == 2) { why = f.PathArms > 0 ? "a path joining a road, not a junction" : "a mid-road node, not a junction"; return false; }
-            if (f.AnyHighwayArm) { why = "highway"; return false; }
             if (f.Roundabout) { why = "roundabout (the box would cover the island)"; return false; }
             if (f.LevelCrossing) { why = "level crossing (rail through the junction)"; return false; }
             why = null;
@@ -154,7 +153,6 @@ namespace JunctionRules.Core
             if (!f.RoadIsRoad) { why = "exit is not on a road"; return false; }
             if (f.RoadOwned) { why = "exit is on a road inside a building's own site (box the junction where that road meets the public road)"; return false; }
             if (f.OnRoad) { why = "stands on the road itself"; return false; }
-            if (f.RoadHighway) { why = "exit on a highway"; return false; }
             if (!f.AccessInsideEdge) { why = "exit is inside a junction (box that junction instead)"; return false; }
             why = null;
             return true;

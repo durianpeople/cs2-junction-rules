@@ -13,7 +13,7 @@ namespace JunctionRules.Tests
     /// F1: node 226015 (data/jrt066c_node226015.json) flipped from a ~206 m2 box to 127-163 m2 when the seam between two
     /// arms' outer curves opened by 2 cm or more. Fix: SeamSnap = FootwayStepMin (seams up to 10 cm meet at the midpoint)
     /// and StraightBox.KerbPieces keeps one quiet seam point between two bends of the same sign inside one curve.
-    /// F2: a building with no real car access shows nothing on hover. F3: the highway reason in plain words.
+    /// F2: a building with no real car access shows nothing on hover. F3: the highway reason in plain words (retired by JR-T-086).
     /// F4: a failed shape with no position draws no marker (never one at the world origin).
     /// </summary>
     internal static partial class Program
@@ -85,15 +85,15 @@ namespace JunctionRules.Tests
             {
                 (BoxCommand.NoShapePrefix + narrow.Failure, true),
                 (BoxCommand.NoShapePrefix + "no road at the exit", true),
-                ("highway", true), ("exit on a highway", true), ("roundabout", true), ("level crossing", true),
+                ("roundabout", true), ("level crossing", true),
                 (noAccess, false), ("mid-road node", false), ("dead end", false), ("not a road node", false), (null, false),
             };
             foreach (var (why, show) in table)
                 Check(BoxReasonText.ShowOnHover(why) == show, $"JR-T-066c hover: '{why}' {(show ? "shows" : "shows nothing")}");
 
-            // ---- F3: highway in plain words
-            Check(BoxReasonText.For("highway") == "No box here: yellow boxes aren't used on highways" && BoxReasonText.For("exit on a highway") == BoxReasonText.For("highway"),
-                $"JR-T-066c tooltip: highway reads '{BoxReasonText.For("highway")}'");
+            // ---- F3 retired by 1.12.1 (JR-T-086): highways take boxes, so no highway refusal text is left
+            Check(typeof(BoxReasonText).GetField("HighwayText") == null && BoxReasonText.For("highway") == BoxReasonText.Fallback,
+                "JR-T-086 tooltip: no highway refusal text left (" + BoxReasonText.For("highway") + ")");
 
             // ---- F4: no position = no marker (an exit whose road is gone fails before its position is set)
             Check(BoxHover.NoBoxHint(null, null) == null, "JR-T-066c hover: a failed shape with no position and no hint draws nothing (no marker at the origin)");

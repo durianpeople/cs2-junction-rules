@@ -171,7 +171,7 @@ namespace JunctionRules.Boxes
                 }
                 else if (m_Hover.Kind != Kind.None && !m_Hover.HasBox && BoxReasonText.ShowOnHover(m_Hover.Why))
                 {
-                    // 1.10.0 (JR-T-066b): a real junction / exit the selection rules refuse (roundabout, highway, ...):
+                    // 1.10.0 (JR-T-066b): a real junction / exit the selection rules refuse (roundabout, level crossing, ...):
                     // marker + tooltip; not for things that are no junction at all (BoxReasonText.ShowOnHover)
                     DrawNoBox(BoxHover.Circle(new V3(m_Hover.Position.x, m_Hover.Position.y, m_Hover.Position.z), BoxHover.NoBoxMarkerRadius));
                     TooltipText = BoxReasonText.For(m_Hover.Why);

@@ -59,12 +59,12 @@ namespace JunctionRules.Tests
 
         private static void ApiDecisionTests()
         {
-            const string highway = "highway";
+            const string refused = "roundabout (the box would cover the island)";   // any selection refusal (JR-T-086: highways take boxes)
             // tool click on an invalid target and API add: the SAME reason text (the target's 'why')
-            BoxDecision toolNo = BoxCommand.Decide(BoxRequest.Toggle, BoxTargetKind.Junction, false, false, highway, false);
-            BoxDecision apiNo = BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Junction, false, false, highway, false);
+            BoxDecision toolNo = BoxCommand.Decide(BoxRequest.Toggle, BoxTargetKind.Junction, false, false, refused, false);
+            BoxDecision apiNo = BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Junction, false, false, refused, false);
             Check(toolNo.Step == BoxStep.None && apiNo.Step == BoxStep.None, "invalid junction: tool click and API add both refuse");
-            Check(apiNo.Error == BoxApiErrors.NotBoxable && apiNo.Reason == highway && toolNo.Reason == apiNo.Reason, "invalid junction: not_boxable with the tool's text: " + apiNo.Reason);
+            Check(apiNo.Error == BoxApiErrors.NotBoxable && apiNo.Reason == refused && toolNo.Reason == apiNo.Reason, "invalid junction: not_boxable with the tool's text: " + apiNo.Reason);
             string noShape = BoxCommand.NoShapePrefix + "corner arm 3 - arm 1 do not meet";
             BoxDecision shapeNo = BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Junction, false, false, noShape, false);
             Check(shapeNo.Reason == noShape && noShape.StartsWith("no box shape can be built here: "), "shape failure: the tool's F3 text word for word");
@@ -72,9 +72,9 @@ namespace JunctionRules.Tests
             var facts = new JunctionFacts { Exists = true, IsRoadNode = true, RoadArms = 2 };
             BoxSelection.JunctionOk(facts, out string why2);
             Check(BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Junction, false, false, why2, false).Reason == why2 && why2 == "a mid-road node, not a junction", "selection why passes through: " + why2);
-            var ef = new EntranceFacts { Exists = true, IsBuilding = true, HasRoadEdge = true, RoadIsRoad = true, RoadHighway = true, AccessInsideEdge = true };
+            var ef = new EntranceFacts { Exists = true, IsBuilding = true, HasRoadEdge = true, RoadIsRoad = true, OnRoad = true, AccessInsideEdge = true };
             BoxSelection.ExitOk(ef, out string why3);
-            Check(BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Exit, false, false, why3, false).Reason == "exit on a highway", "exit why passes through: " + why3);
+            Check(BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Exit, false, false, why3, false).Reason == "stands on the road itself", "exit why passes through: " + why3);
 
             // adds / removes
             Check(BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Junction, false, true, null, false).Step == BoxStep.AddJunction, "add: valid junction");
@@ -83,7 +83,7 @@ namespace JunctionRules.Tests
             Check(already.Step == BoxStep.None && already.Error == BoxApiErrors.AlreadyBoxed, "add: already_boxed");
             BoxDecision notBoxed = BoxCommand.Decide(BoxRequest.Remove, BoxTargetKind.Exit, false, true, null, false);
             Check(notBoxed.Step == BoxStep.None && notBoxed.Error == BoxApiErrors.NotBoxed, "remove: not_boxed");
-            Check(BoxCommand.Decide(BoxRequest.Remove, BoxTargetKind.Junction, true, false, highway, false).Step == BoxStep.RemoveJunction, "remove: a box on a target no longer valid is removable (tool rule)");
+            Check(BoxCommand.Decide(BoxRequest.Remove, BoxTargetKind.Junction, true, false, refused, false).Step == BoxStep.RemoveJunction, "remove: a box on a target no longer valid is removable (tool rule)");
             Check(BoxCommand.Decide(BoxRequest.Remove, BoxTargetKind.Exit, true, true, null, false).Step == BoxStep.RemoveExit, "remove: exit");
             // JR-T-021: an entrance is an access like an exit for the tool and the API (its own key; no entrance_derived)
             Check(BoxCommand.Decide(BoxRequest.Add, BoxTargetKind.Exit, false, true, null, false).Step == BoxStep.AddExit

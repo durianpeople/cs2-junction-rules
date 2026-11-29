@@ -60,7 +60,6 @@ namespace JunctionRules.Boxes
                         else if (siteBuilding != ob) f.MixedOwners = true;
                     }
                 }
-                if (IsHighway(em, e)) f.AnyHighwayArm = true;
                 if (em.HasComponent<Composition>(e))
                 {
                     Composition c = em.GetComponentData<Composition>(e);
@@ -94,13 +93,6 @@ namespace JunctionRules.Boxes
 
         /// <summary>0.4.3: true when an arm edge at this node is a building's own road (for the arm-yield rule).</summary>
         internal static bool IsBuildingRoad(EntityManager em, Entity edge) => em.HasComponent<Owner>(edge) && OwnerBuilding(em, edge) != Entity.Null;
-
-        internal static bool IsHighway(EntityManager em, Entity edge)
-        {
-            if (!em.HasComponent<PrefabRef>(edge)) return false;
-            Entity prefab = em.GetComponentData<PrefabRef>(edge).m_Prefab;
-            return em.HasComponent<RoadData>(prefab) && (em.GetComponentData<RoadData>(prefab).m_Flags & Game.Prefabs.RoadFlags.UseHighwayRules) != 0;
-        }
 
         /// <summary>The building a raycast hit stands for: an extension / sub-building's main building (via Owner).</summary>
         internal static Entity MainBuilding(EntityManager em, Entity hit)
@@ -485,7 +477,6 @@ namespace JunctionRules.Boxes
             f.RoadIsRoad = em.HasComponent<Road>(road) && em.HasComponent<Edge>(road);
             if (!f.RoadIsRoad) return f;
             f.RoadOwned = em.HasComponent<Owner>(road);
-            f.RoadHighway = IsHighway(em, road);
             access = AccessOf(em, road, exit.T);
             f.AccessInsideEdge = access.Valid && access.AlongM >= access.MinM - 0.01 && access.AlongM <= access.MaxM + 0.01;
             return f;

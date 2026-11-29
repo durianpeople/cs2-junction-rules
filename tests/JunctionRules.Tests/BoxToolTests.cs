@@ -115,8 +115,19 @@ namespace JunctionRules.Tests
             Check(!BoxSelection.JunctionOk(f, out why) && why == "dead end", "junction: dead end excluded");
             f = GoodJunction(); f.IsRoadNode = false;
             Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("not a road node"), "junction: pure path node excluded");
-            f = GoodJunction(); f.AnyHighwayArm = true;
-            Check(!BoxSelection.JunctionOk(f, out why) && why == "highway", "junction: highway excluded");
+            // 1.12.1 (JR-T-086, owner 29 Nov 2026): highway junctions take boxes; no highway fact is left to refuse on
+            Check(typeof(JunctionFacts).GetMember("AnyHighwayArm").Length == 0 && typeof(EntranceFacts).GetMember("RoadHighway").Length == 0,
+                "JR-T-086: no highway facts left in the selection rules");
+            f = GoodJunction();                   // highway ramp split / merge: 3 road arms, same facts as any junction
+            Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-086: highway 3-arm junction (ramp split / merge) is valid");
+            f = GoodJunction(); f.RoadArms = 2;   // highway mid-road node (ramp end on one road) still not a junction
+            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("mid-road"), "JR-T-086: highway 2-arm node still excluded");
+            f = GoodJunction(); f.Roundabout = true;
+            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("roundabout"), "JR-T-086: highway roundabout still excluded");
+            f = GoodJunction(); f.LevelCrossing = true;
+            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("level crossing"), "JR-T-086: highway level crossing still excluded");
+            f = GoodJunction(); f.Owned = true;
+            Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("own network"), "JR-T-086: highway node of an asset's own network still excluded");
             // 1.11.0 (JR-T-070): bridges, elevated roads and tunnels take boxes; there is no height fact left to refuse on
             Check(typeof(JunctionFacts).GetMember("AnyElevatedOrTunnelArm").Length == 0 && typeof(JunctionFacts).GetMember("NodeOffGround").Length == 0
                 && typeof(EntranceFacts).GetMember("RoadElevatedOrTunnel").Length == 0, "JR-T-070: no elevated / tunnel facts left in the selection rules");
@@ -124,8 +135,8 @@ namespace JunctionRules.Tests
             Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-070: elevated (bridge deck) 4-arm junction is valid");
             f = GoodJunction();                   // tunnel junction
             Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-070: tunnel 3-arm junction is valid");
-            f = GoodJunction(); f.AnyHighwayArm = true;
-            Check(!BoxSelection.JunctionOk(f, out why) && why == "highway", "JR-T-070: elevated highway junction still excluded");
+            f = GoodJunction(); f.RoadArms = 4;   // elevated highway interchange node: same facts
+            Check(BoxSelection.JunctionOk(f, out why) && why == null, "JR-T-086: elevated highway junction is valid");
             f = GoodJunction(); f.Roundabout = true;
             Check(!BoxSelection.JunctionOk(f, out why) && why.Contains("roundabout"), "JR-T-070: elevated roundabout still excluded");
             Check(BoxSelection.TopMost(12f, 3f, 0f, 0.5f) && !BoxSelection.TopMost(0f, 0.5f, 12f, 3f),
@@ -150,12 +161,12 @@ namespace JunctionRules.Tests
             Check(!BoxSelection.EntranceOk(e, out why) && why == "no car exit and no road access", "exit: no car exit and no road access excluded");
             e = Good(); e.RoadIsRoad = false;
             Check(!BoxSelection.EntranceOk(e, out _), "entrance: access on a path excluded");
-            e = Good(); e.RoadHighway = true;
-            Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("highway"), "entrance: highway access excluded");
+            e = Good();   // 1.12.1 (JR-T-086): an exit onto a highway road has the same facts as any exit
+            Check(BoxSelection.EntranceOk(e, out why) && why == null, "JR-T-086: exit onto a highway road is valid");
             e = Good();   // 1.11.0 (JR-T-070): an exit onto an elevated road or in a tunnel has the same facts as at grade
             Check(BoxSelection.EntranceOk(e, out why) && why == null, "JR-T-070: off-ground (elevated / tunnel) exit is valid");
-            e = Good(); e.RoadHighway = true;
-            Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("highway"), "JR-T-070: off-ground exit onto a highway still excluded");
+            e = Good(); e.AccessInsideEdge = false;   // a highway exit inside a junction is still refused like any other
+            Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("junction"), "JR-T-086: exit onto a highway inside a junction still excluded");
             e = Good(); e.RoadOwned = true;
             Check(!BoxSelection.EntranceOk(e, out why) && why.Contains("own site"), "entrance: access on a building's own sub-net road excluded (JR-T-007-r)");
             e = Good(); e.OnRoad = true;

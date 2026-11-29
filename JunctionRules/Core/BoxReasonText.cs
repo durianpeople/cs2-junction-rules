@@ -17,9 +17,6 @@ namespace JunctionRules.Core
         public const string Fallback = Prefix + "the box does not fit this spot";
 
         /// <summary>The head of StraightBox's "no box at any corner" failure (Core/StraightBox.cs Solve).</summary>
-        /// <summary>1.9.1 (JR-T-066c F3): the highway refusal, after Prefix.</summary>
-        public const string HighwayText = "yellow boxes aren't used on highways";
-
         public const string CornerHead = "no box (would cover pavement / a marking or leave a conflict point outside): ";
 
         // (needle, plain text). Case-insensitive substring of the reason; first hit wins.
@@ -35,9 +32,7 @@ namespace JunctionRules.Core
             ("no road arms", "not a road junction"),
             ("path joining a road", "a path meets the road here, not a junction"),
             ("mid-road node", "a bend in one road, not a junction"),
-            // 1.9.1 (JR-T-066c F3): plain words, not the bare word "highway"
-            ("exit on a highway", HighwayText),
-            ("highway", HighwayText),
+            // 1.12.1 (JR-T-086): highways take boxes; the 1.9.1 highway refusal text is gone
             ("roundabout", "a roundabout (the box would cover the island)"),
             ("level crossing", "a level crossing"),
             ("not a building", "not a junction or a building exit"),
@@ -84,7 +79,7 @@ namespace JunctionRules.Core
         /// <summary>
         /// Whether the tool highlights the hovered refused target and shows For(why) (owner 28 Nov 2026: a junction that
         /// cannot get a box still shows). True for every shape failure (BoxCommand.NoShapePrefix) and for selection
-        /// reasons of real junctions / exits (roundabout, highway, level crossing, ...); false when the hovered thing is
+        /// reasons of real junctions / exits (roundabout, level crossing, ...); false when the hovered thing is
         /// not a junction or exit at all (dead end, mid-road node, path, not a road node, not a building, gone, a building
         /// with no real car access: JR-T-066c F2).
         /// </summary>
