@@ -540,11 +540,24 @@ namespace JunctionRules.Zipper
                 for (int j = 0; j < n; j++) if (j != i && m_Dist[j].Count > 0) other = true;
                 if (!other) continue;
                 waiting++;
-                if (i == Prev) continue;
-                // the longest-waiting front car first (three or more lanes: round robin in waiting order), ties by distance
-                if (best < 0 || m_WaitSince[i] < m_WaitSince[best] || (m_WaitSince[i] == m_WaitSince[best] && m_Dist[i][0] < m_Dist[best][0])) best = i;
             }
-            if (WaitLane >= 0 || best < 0 || (Prev < 0 && waiting > 1)) return;
+            if (WaitLane >= 0) return;
+            // three or more lanes (round robin, change 8b): the CLOSEST waiting front car (other than the lane that went last)
+            // goes, unless its lane already passed once during another front car's current wait (a second car of that lane
+            // would starve it); when every candidate is barred, the longest-waiting one (FIFO)
+            int fifo = -1;
+            for (int i = 0; i < n; i++)
+            {
+                if (m_WaitId[i] == 0 || i == Prev || m_Dist[i].Count == 0 || m_Ids[i][0] != m_WaitId[i] || !OtherHasCars(i)) continue;
+                if (fifo < 0 || m_WaitSince[i] < m_WaitSince[fifo] || (m_WaitSince[i] == m_WaitSince[fifo] && m_Dist[i][0] < m_Dist[fifo][0])) fifo = i;
+                bool barred = false;
+                for (int w = 0; w < n && !barred; w++)
+                    if (w != i && m_WaitId[w] != 0 && m_PassBy[w, i] > 0) barred = true;
+                if (barred) continue;
+                if (best < 0 || m_Dist[i][0] < m_Dist[best][0]) best = i;
+            }
+            if (best < 0) best = fifo;
+            if (best < 0 || (Prev < 0 && waiting > 1)) return;
             WaitLane = best;
             WaitLeader = m_Ids[best][0];
             WaitPassed = 0;
@@ -555,6 +568,12 @@ namespace JunctionRules.Zipper
         /// another lane's car that can no longer leave it the slot (<see cref="Committed"/>) and no other-lane car passed during
         /// this wait yet (that car is the one allowed). Lane order is kept (only the waiting lane's first slot moves forward).
         /// </summary>
+        private bool OtherHasCars(int i)
+        {
+            for (int j = 0; j < m_Dist.Length; j++) if (j != i && m_Dist[j].Count > 0) return true;
+            return false;
+        }
+
         private int PassedDuring(int w, int lane) =>
             w < m_WaitId.Length && lane < m_WaitId.Length && m_WaitId[w] == WaitLeader ? m_PassBy[w, lane] : 0;
 
