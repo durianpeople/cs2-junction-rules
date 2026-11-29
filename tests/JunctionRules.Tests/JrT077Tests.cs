@@ -65,7 +65,9 @@ namespace JunctionRules.Tests
             // R3: short zones limit the full gap to what the follower can open from level at the easing rate
             {
                 float g30 = ZipPlanner.ZoneGap(9.11f, 30f, 10f, L, 1.2f);
-                Check(Math.Abs(g30 - (1.2f * 9f / 4f - L)) < 1e-4f, "JR-T-077 R3: 30 m at 10 m/s, 1.2 m/s^2 -> rate (zone/v)^2 / 4 - length");
+                Check(Math.Abs(ZipPlanner.ZoneReach(30f, 10f, L, 1.2f) - (1.2f * 9f / 4f - L)) < 1e-4f, "JR-T-077 R3: 30 m at 10 m/s, 1.2 m/s^2 -> rate (zone/v)^2 / 4 - length");
+                Check(g30 == 0f, "JR-T-077b (review A5): the gap asked for at the merge is never below bumper-to-bumper (never side by side)");
+                Check(Math.Abs(ZipPlanner.ZoneGap(9.11f, 60f, 10f, L, 1.2f) - (1.2f * 36f / 4f - L)) < 1e-4f, "JR-T-077 R3: 60 m at 10 m/s opens rate (zone/v)^2 / 4 - length");
                 Check(ZipPlanner.ZoneGap(9.11f, 200f, 13.89f, L, 1.2f) == 9.11f && ZipPlanner.ZoneGap(9.11f, 0f, 13.89f, L, 1.2f) == 9.11f,
                     "JR-T-077 R3: long zones (and no zone) keep the full gap");
             }

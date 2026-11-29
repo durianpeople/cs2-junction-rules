@@ -517,6 +517,10 @@ namespace JunctionRules.Zipper
                 return true;
             }
             if (!em.HasComponent<Curve>(cl.m_Lane) || HeadsInto(em, car, source)) return false;
+            // JR-T-077b (review A2): only on the lane that continues from the source's end (the target lane past the merge
+            // point), not a car that changed lanes on the edge before it
+            if (!em.HasComponent<Game.Net.Lane>(cl.m_Lane) || !em.HasComponent<Game.Net.Lane>(source)
+                || !em.GetComponentData<Game.Net.Lane>(cl.m_Lane).m_StartNode.Equals(em.GetComponentData<Game.Net.Lane>(source).m_EndNode)) return false;
             dist = -((1f - s) * len + cl.m_CurvePosition.x * em.GetComponentData<Curve>(cl.m_Lane).m_Length);
             return true;
         }

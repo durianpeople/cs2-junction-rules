@@ -168,7 +168,7 @@ namespace JunctionRules.Tests.ZipSim
         /// decision 29 Nov, 4: only following pairs are the stock reference). RuleGap: the game's own following gap for the
         /// pair's speeds (ZipStock.StockGapFor: the planner's full-gap function at the follower's speed), the fallback reference
         /// (main decision 29 Nov, 5). Reach: the gap the follower can open from level over its zone at the easing rate
-        /// (ZipPlanner.ZoneGap, the R3 function, unlimited full gap), the short-zone cap on the reference (decision 6).</summary>
+        /// (ZipPlanner.ZoneReach, the R3 opening, = ZoneGap with an unlimited full gap before the JR-T-077b floor), the short-zone cap on the reference (decision 6).</summary>
         public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap, float Reach)> MergeSamples = new List<(float, float, bool, bool, float, float)>();
         public double StallVehSec;
         public int HardBrakes;
@@ -726,7 +726,7 @@ namespace JunctionRules.Tests.ZipSim
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
                         M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking),
-                            ZipPlanner.ZoneGap(float.MaxValue, m_S.Zone, vNew, l.Type.Length, m_S.Rate)));
+                            ZipPlanner.ZoneReach(m_S.Zone, vNew, l.Type.Length, m_S.Rate)));
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; }
                     }
                 }

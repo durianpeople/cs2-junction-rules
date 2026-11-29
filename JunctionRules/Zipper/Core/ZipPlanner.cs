@@ -377,11 +377,17 @@ namespace JunctionRules.Zipper
         /// at its speed at the merge (slow down at rate for half the zone time, speed up for the other half: opening =
         /// rate * (zone / v)² / 4), less the leader's length (level = -leaderLength). zone &lt;= 0: <paramref name="full"/>.
         /// </summary>
-        public static float ZoneGap(float full, float zone, float v, float leaderLength, float rate)
+        /// <remarks>JR-T-077b (review A5, owner: never side by side): never below 0, so the planner never asks for less than
+        /// bumper-to-bumper at the merge point even where the zone is too short to open a gap (<see cref="ZoneReach"/> &lt; 0).</remarks>
+        public static float ZoneGap(float full, float zone, float v, float leaderLength, float rate) =>
+            zone <= 0f ? full : Math.Min(full, Math.Max(0f, ZoneReach(zone, v, leaderLength, rate)));
+
+        /// <summary>The R3 opening alone (m, may be negative): rate * (zone / v)² / 4 - leaderLength, the gap a follower at
+        /// <paramref name="v"/> can open from level over the zone (the gate's short-zone reference, JR-T-079 decision 6).</summary>
+        public static float ZoneReach(float zone, float v, float leaderLength, float rate)
         {
-            if (zone <= 0f) return full;
             float t = zone / Math.Max(1f, v);
-            return Math.Min(full, Math.Max(0f, rate) * t * t * 0.25f - Math.Max(0f, leaderLength));
+            return Math.Max(0f, rate) * t * t * 0.25f - Math.Max(0f, leaderLength);
         }
 
         /// <summary>
