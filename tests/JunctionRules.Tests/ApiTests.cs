@@ -238,7 +238,7 @@ namespace JunctionRules.Tests
             }
             Check(shared.Contains("BoxStore.Add(") && shared.Contains("BoxStore.AddExit(") && shared.Contains("BoxStore.RemoveExit(") && shared.Contains("BoxShapes.Junction("), "the writes and the shape solve live in BoxTargeting");
             // the contract members the bridge reflects on, unchanged
-            Check(api.Contains("namespace JunctionRules.Api") && api.Contains("public static class JunctionRulesApi"), "API type JunctionRules.Api.JunctionRulesApi, public static");
+            Check(api.Contains("namespace JunctionRules.Api") && Regex.IsMatch(api, @"public static (partial )?class JunctionRulesApi\b"), "API type JunctionRules.Api.JunctionRulesApi, public static (partial since JR-T-081)");
             Check(Regex.IsMatch(api, @"public const int ApiVersion\s*="), "API: ApiVersion is a public const int field");
             Check(Regex.IsMatch(api, @"public static string ModVersion\s*\r?\n?\s*\{") && Regex.IsMatch(api, @"public static bool IsReady\s*\r?\n?\s*\{"), "API: ModVersion / IsReady static properties");
             foreach (string m in new[] { "List(string filterJson)", "Preview(string targetJson)", "Add(string targetJson)", "Remove(string targetJson)", "WhyWalker(string argsJson)" })
