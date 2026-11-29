@@ -36,6 +36,37 @@ namespace JunctionRules.Tests.ZipSim
         /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
         public static readonly int[] GapSeedOffsets = { 0, 100, 200, 300 };
 
+        /// <summary>Criterion change 8 (owner F1): other-lane cars allowed to cross the merge during one wait of a lane's front
+        /// car (slow below ZipSimulator.StarveSpeed within ZipSimulator.StarveWithin): strict one for one.</summary>
+        public const int StarvePassMax = 1;
+        /// <summary>Criterion change 8 (owner O2): merge speed median and p10 may sit this far (m/s) below the zipper-off run's.</summary>
+        public const float MergeSpeedTolerance = 0.5f;
+        /// <summary>Criterion change 8 (owner O2): in the light scenario (c) the merge speed median is at least this share of the
+        /// source lane limit.</summary>
+        public const float LightMergeSpeedShare = 0.9f;
+
+        /// <summary>Quantile q of a list (sorted copy; NaN when empty).</summary>
+        public static float Quantile(IList<float> xs, double q)
+        {
+            if (xs.Count == 0) return float.NaN;
+            var r = new List<float>(xs);
+            r.Sort();
+            return r[(int)(q * (r.Count - 1))];
+        }
+
+        public static float Mean(IList<float> xs)
+        {
+            if (xs.Count == 0) return float.NaN;
+            double t = 0; foreach (float x in xs) t += x;
+            return (float)(t / xs.Count);
+        }
+
+        /// <summary>Report line (criterion change 8): speed loss mean/p90 and merge speed median/p10, zipper vs zipper-off.</summary>
+        public static string SpeedTable(Metrics cur, Metrics off) => string.Format(CultureInfo.InvariantCulture,
+            "speed loss mean/p90 cur {0:0.00}/{1:0.00} off {2:0.00}/{3:0.00} | merge speed median/p10 cur {4:0.00}/{5:0.00} off {6:0.00}/{7:0.00}",
+            Mean(cur.SpeedLoss), Quantile(cur.SpeedLoss, 0.9), Mean(off.SpeedLoss), Quantile(off.SpeedLoss, 0.9),
+            Quantile(cur.MergeSpeeds, 0.5), Quantile(cur.MergeSpeeds, 0.1), Quantile(off.MergeSpeeds, 0.5), Quantile(off.MergeSpeeds, 0.1));
+
         /// <summary>Dense scenarios, where at least one speed bin must be evaluated (no vacuous pass).</summary>
         public static bool NeedsGapBin(ScenarioSpec s) =>
             s.Name.StartsWith("a_") || s.Name.StartsWith("d_") || s.Name.StartsWith("e_") || s.Name.StartsWith("f_");
@@ -179,6 +210,31 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "lock churn {0:0.0}/min (dropped {1}, reversed {2}) > {3}", churn, cur.LocksDropped, cur.LocksReversed, ChurnPerMinute));
             if (cur.MeanTravel > off.MeanTravel * TravelFactor + TravelSlack)
                 f.Add(string.Format(ci, "mean time to merge {0:0.0} s > baseline {1:0.0} s * 1.1 + 1", cur.MeanTravel, off.MeanTravel));
+            // criterion change 8 (main decision 29 Nov, owner F1 + O1 + O2):
+            // (1) starvation: during one wait of a lane's front car (slow < 3 m/s within 30 m), at most 1 other-lane car crosses
+            //     the merge, every lane, every pooled seed (the report's pooled maximum). Working-vehicle blocks: none modelled yet.
+            for (int l = 0; l < cur.StarvePass.Length; l++)
+            {
+                int worst = 0, seeds = 0;
+                foreach (Metrics m in all)
+                    if (l < m.StarvePass.Length && m.StarvePass[l] > StarvePassMax) { worst = Math.Max(worst, m.StarvePass[l]); seeds++; }
+                if (seeds > 0)
+                    f.Add(string.Format(ci, "starvation: lane {0} front car waited while {1} other-lane cars crossed > {2} ({3} of {4} pooled seeds)", l, worst, StarvePassMax, seeds, all.Count));
+            }
+            // (O1 a) the stall check above counts cars anywhere before the merge point (ZipSimulator.StallBeyond = 0)
+            // (O1 b) per-car speed loss in the zone (entry speed - lowest speed): zipper p90 <= zipper-off p90
+            float lossCur = Quantile(cur.SpeedLoss, 0.9), lossOff = Quantile(off.SpeedLoss, 0.9);
+            if (lossCur > lossOff)
+                f.Add(string.Format(ci, "speed loss p90 {0:0.00} m/s > baseline {1:0.00}", lossCur, lossOff));
+            // (O2) merge speed median and p10 >= zipper-off - 0.5 m/s; light (c): median >= 90% of the source lane limit
+            float medCur = Quantile(cur.MergeSpeeds, 0.5), medOff = Quantile(off.MergeSpeeds, 0.5);
+            float p10Cur = Quantile(cur.MergeSpeeds, 0.1), p10Off = Quantile(off.MergeSpeeds, 0.1);
+            if (medCur < medOff - MergeSpeedTolerance)
+                f.Add(string.Format(ci, "merge speed median {0:0.00} m/s < baseline {1:0.00} - 0.5", medCur, medOff));
+            if (p10Cur < p10Off - MergeSpeedTolerance)
+                f.Add(string.Format(ci, "merge speed p10 {0:0.00} m/s < baseline {1:0.00} - 0.5", p10Cur, p10Off));
+            if (s.Name.StartsWith("c_") && medCur < LightMergeSpeedShare * s.Lanes[0].Limit)
+                f.Add(string.Format(ci, "light traffic merge speed median {0:0.00} m/s < 90% of the lane limit {1:0.00}", medCur, s.Lanes[0].Limit));
             if (cur.Backlog > off.Backlog + 2)
                 f.Add(string.Format(ci, "spawn backlog {0} > baseline {1} + 2 (queue reached the lane start)", cur.Backlog, off.Backlog));
             return f;

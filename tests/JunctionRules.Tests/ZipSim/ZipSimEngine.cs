@@ -141,6 +141,8 @@ namespace JunctionRules.Tests.ZipSim
         public int Slice;
         public float Phase;
         public float SpawnT;
+        public float EntryV = -1f;   // speed when first inside the zone (criterion change 8, speed loss)
+        public float MinV = float.MaxValue;   // lowest speed inside the zone
         public bool Crossed;     // passed d = 0
         public int LastSign;     // accel sign (deadband) for flip counting
         public int Flips;
@@ -171,6 +173,11 @@ namespace JunctionRules.Tests.ZipSim
         /// (ZipPlanner.ZoneReach, the R3 opening, = ZoneGap with an unlimited full gap before the JR-T-077b floor), the short-zone cap on the reference (decision 6).</summary>
         public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap, float Reach)> MergeSamples = new List<(float, float, bool, bool, float, float)>();
         public double StallVehSec;
+        /// <summary>Criterion change 8 (owner O1): per car through the merge, entry speed into the zone minus its lowest speed in
+        /// the zone (m/s).</summary>
+        public readonly List<float> SpeedLoss = new List<float>();
+        /// <summary>Criterion change 8 (owner O2): per car, its speed when crossing the merge point (m/s).</summary>
+        public readonly List<float> MergeSpeeds = new List<float>();
         public int HardBrakes;
         public double FlipsMean;
         public int FlipsMax;
@@ -231,7 +238,9 @@ namespace JunctionRules.Tests.ZipSim
         public const float TightestSafety = 0.1f;
         /// <summary>m: a merge gap counts as too close only this far below the stock-tightest gap.</summary>
         public const float TightTolerance = 0.5f;
-        public const float StallSpeed = 1f, StallBeyond = 20f;
+        /// <summary>Criterion change 8 (owner O1, main 29 Nov): stall = a car below StallSpeed ANYWHERE before the merge point (was:
+        /// more than 20 m before it) while the merge area is free.</summary>
+        public const float StallSpeed = 1f, StallBeyond = 0f;
         public const float HardDecel = 3f;
         public const float FlipDeadband = 0.3f;        // m/s^2
 
@@ -760,6 +769,11 @@ namespace JunctionRules.Tests.ZipSim
                 if (hard && !c.InHardBrake) { M.HardBrakes++; }
                 c.InHardBrake = hard;
                 if (c.V < StallSpeed && c.D > StallBeyond && MergeFree()) M.StallVehSec += ts;
+                if (c.D > 0f && c.D <= m_S.Zone)
+                {
+                    if (c.EntryV < 0f) c.EntryV = c.V;
+                    c.MinV = Math.Min(c.MinV, Math.Min(c.V, vNew));
+                }
                 TrackStarve(c, vNew);
             }
             float before = c.D;
@@ -771,6 +785,8 @@ namespace JunctionRules.Tests.ZipSim
                 if (measuring)
                 {
                     M.Through++;
+                    M.MergeSpeeds.Add(vNew);
+                    if (c.EntryV >= 0f) M.SpeedLoss.Add(Math.Max(0f, c.EntryV - c.MinV));
                     for (int l = 0; l < m_WaitCar.Length; l++)
                     {
                         if (l == c.Lane) { m_Run[l] = 0; continue; }

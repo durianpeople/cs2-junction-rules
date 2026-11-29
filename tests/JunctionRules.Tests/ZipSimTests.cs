@@ -42,7 +42,8 @@ namespace JunctionRules.Tests
                 Metrics cur = curGap[0];
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
-                Console.WriteLine($"zipsim: {s.Name,-20} | starvation (report only; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | starvation (gated: <= 1 pass per wait; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.SpeedTable(cur, off)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane; seeds pooled) | {ZipSimCriteria.MergeGapTable(curGap, offGap)}");
                 Check(off.Through > 0 && cur.Through > 0, $"zipsim {s.Name}: cars pass the merge in both modes");
                 List<string> fails = ZipSimCriteria.Evaluate(s, cur, off, curGap, offGap);
