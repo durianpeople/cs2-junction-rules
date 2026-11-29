@@ -393,7 +393,8 @@ namespace JunctionRules.Tests.ZipSim
                 if (best == null || c.D > best.D) { best = c; m_AnchorId = c.Id; m_AnchorLane = i; }
             }
             if (best == null) { m_AnchorId = 0; return default; }
-            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = best.D, Speed = best.V,
+            float ad = Environment.GetEnvironmentVariable("JR_EX") == "1" ? ZipPlanner.Advance(best.D, best.V, ZipPlanner.FramesSinceMove(m_Frame, (uint)best.Slice)) : best.D;
+            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = ad, Speed = best.V,
                 Length = best.Type.Length, Braking = best.Type.Braking };
         }
 
@@ -408,9 +409,10 @@ namespace JunctionRules.Tests.ZipSim
                 m_PrevFrontDist[i] = m_Dist[i].Count > 0 ? m_Dist[i][0] : float.MaxValue;
                 m_PrevFront[i] = m_Ids[i].Count > 0 ? m_Ids[i][0] : 0;
                 m_Dist[i].Clear(); m_Speed[i].Clear(); m_Len[i].Clear(); m_Brk[i].Clear(); m_Ids[i].Clear();
+                bool ex = Environment.GetEnvironmentVariable("JR_EX") == "1";
                 foreach (SimCar c in m_LaneCars[i])
                 {
-                    m_Dist[i].Add(c.D); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
+                    m_Dist[i].Add(ex ? ZipPlanner.DistanceNow(c.D, c.V, ZipPlanner.FramesSinceMove(m_Frame, (uint)c.Slice)) : c.D); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
                 }
             }
             int turn = m_Zip.Turn;
@@ -429,6 +431,11 @@ namespace JunctionRules.Tests.ZipSim
             m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, ZoneArr(), m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
             bool measuring = Time >= m_S.Warmup;
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
+            if (measuring && m_Zip.ReversedThisStep > 0 && Environment.GetEnvironmentVariable("JR_DBG") == "6")
+            {
+                SimCar rl = m_Cars.Find(x => x.Id == m_Zip.LastReverseLeader), rf = m_Cars.Find(x => x.Id == m_Zip.LastReverseFollower);
+                Console.WriteLine($"REV t={Time:0.0} leader {rl?.Id}L{rl?.Lane} d={rl?.D:0.00} v={rl?.V:0.00} slice={rl?.Slice} | follower {rf?.Id}L{rf?.Lane} d={rf?.D:0.00} v={rf?.V:0.00} slice={rf?.Slice}");
+            }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
             ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Ids, m_Brk, m_Ease, m_S.StockGap,

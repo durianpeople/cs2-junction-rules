@@ -259,6 +259,7 @@ namespace JunctionRules.Zipper
         /// two count as level.</summary>
         public static readonly float BreakMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_BR") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
         public static readonly float HoldMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_HM") ?? "2", System.Globalization.CultureInfo.InvariantCulture);
+        public static readonly float ReverseHold = float.Parse(System.Environment.GetEnvironmentVariable("JR_HR") ?? System.Environment.GetEnvironmentVariable("JR_HM") ?? "2", System.Globalization.CultureInfo.InvariantCulture);
         public static float LevelBand = float.Parse(System.Environment.GetEnvironmentVariable("JR_LB") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>Slack (m/s) in the feasibility test, so a level pair (v_f == target) is feasible despite rounding.</summary>
         public const float FeasibleEps = 0.05f;
@@ -515,7 +516,7 @@ namespace JunctionRules.Zipper
                     m_Locks[key] = a;
                     m_Unlocked.Remove(key);
                 }
-                else if ((!hyst || allowed == b) && Holds(pos, pp) && Feasible(pos, pp) && !Reaches(a, b))
+                else if ((!hyst || allowed == b) && D(pos) - D(pp) <= ReverseHold && Feasible(pos, pp) && !Reaches(a, b))
                 {
                     m_Locks[key] = b;
                     m_Unlocked.Remove(key);

@@ -203,6 +203,28 @@ namespace JunctionRules.Zipper
             return capped;
         }
 
+        /// <summary>Navigation slices: a car is evaluated and moved once per this many frames, in the frame whose index mod
+        /// this equals its UpdateFrame index (JRCarNavigationSystem.OnUpdate / CarMoveSystem: <c>frameIndex % 16</c>).</summary>
+        public const int Slices = 16;
+
+        /// <summary>
+        /// JR-T-077: frames since a car in update slice <paramref name="slice"/> last moved, seen by a planner that runs in
+        /// frame <paramref name="frame"/> BEFORE that frame's navigation (ZipperPlannerSystem updates before CarNavigationSystem):
+        /// the last move was in the latest frame f &lt; frame with f % 16 == slice, so 1..16.
+        /// </summary>
+        public static int FramesSinceMove(uint frame, uint slice) => (int)((frame - slice - 1u) & (Slices - 1)) + 1;
+
+        /// <summary>
+        /// JR-T-077: a car's distance to the merge point brought to the planner's frame. Cars move in steps once per 16 frames
+        /// in their own slice, so two cars read in the same plan were measured up to 15 frames apart (a leader that just moved
+        /// looks up to 3.7 m further ahead at 50 km/h, and the follower's target jumps). Each distance is advanced by the
+        /// car's speed over the frames since its last move: d - v * frames / 60 (never below 0).
+        /// </summary>
+        public static float DistanceNow(float d, float v, int framesSinceMove) => Math.Max(0f, Advance(d, v, framesSinceMove));
+
+        /// <summary>As <see cref="DistanceNow"/> without the floor (a car past the merge point, the anchor): d - v * frames / 60.</summary>
+        public static float Advance(float d, float v, int framesSinceMove) => d - Math.Max(0f, v) * framesSinceMove / FramesPerSecond;
+
         /// <summary>Metres beyond the full gap past which the anchor no longer leads: its rear is already that far past the
         /// merge point, so the follower reaches the merge with at least the full gap.</summary>
         public const float AnchorMargin = 5f;
@@ -252,6 +274,11 @@ namespace JunctionRules.Zipper
             {
                 int need = dt > 0f ? Math.Max(1, (int)Math.Round(period / dt)) : 1;
                 if (ease.RoomyStreak(id, target >= v + margin && (Environment.GetEnvironmentVariable("JR_RT") == "4" || v - vRef <= ZipEase.ClosingEps), target, out float tmin) >= need) ve = Math.Max(ve, tmin);
+            }
+            if (Environment.GetEnvironmentVariable("JR_RT") == "5")
+            {
+                int need = dt > 0f ? Math.Max(1, (int)Math.Round(period / dt)) : 1;
+                if (ease.RoomyStreak(id, target >= limit || target >= v + margin, target, out _) >= need) risen = true;
             }
             bool roomy = gap >= g + ZipEase.ReleaseBuffer;
             bool closing = v - vRef > ZipEase.ClosingEps;
