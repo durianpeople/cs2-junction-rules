@@ -88,6 +88,8 @@ namespace JunctionRules.Tests
             //                            the node lanes, and the node limit is lerp(source, target, 0.5), so the target must be
             //                            >= 32.6 m/s; 120 km/h is the vanilla value that fits. Confirm via the bridge.
             //  JR_ZIPSIM_CALIB_NODE      node lane limit; default the game's lerp (<0)
+            //  JR_ZIPSIM_CALIB_DELTA1    lane 1's stock overlap priority delta vs lane 0 (default 0 = equal merge; 1 = lane 1
+            //                            yields in stock, as the live Belmont->Hickory stock blocks suggest)
             //  JR_ZIPSIM_CALIB_NODE_FROM where the node lanes start before the merge point; default 30 m (the recording's
             //                            first distance band whose speeds exceed the source limit). Confirm via the bridge.
             float source = Env("JR_ZIPSIM_CALIB_SOURCE", 80f / 3.6f), target = Env("JR_ZIPSIM_CALIB_TARGET", 120f / 3.6f);
@@ -98,7 +100,7 @@ namespace JunctionRules.Tests
             var spec = new ScenarioSpec
             {
                 Name = "calib_replay", Description = "replay of the recorded arrivals",
-                Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = source }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = source } },
+                Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = source }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = source, StockDelta = (int)Env("JR_ZIPSIM_CALIB_DELTA1", 0f) } },
                 TargetLimit = target, NodeLimit = nodeLimit, NodeFrom = nodeFrom, Zone = 150f, Duration = (float)(t1 - t0) + offset + 1f, Warmup = 0f, Seed = 22,
             };
             var sw = new StringWriter();
@@ -115,6 +117,7 @@ namespace JunctionRules.Tests
             Console.WriteLine("zipsim calib matched: simulator " + sg.Row());
             Console.WriteLine($"zipsim calib matched: worst {ZipSimCalibration.Compare(rg, sg, out string d2):0%}: {d2}");
             Console.WriteLine($"zipsim calib matched: sim metrics {sim.M.Row()}");
+            Console.WriteLine($"zipsim calib matched: starvation (longest wait s / most other-lane passes per wait, run = most other-lane cars in a row while waiting, crawl = mean front speed while waiting) {sim.M.StarveRow()}");
         }
 
         private static ScenarioSpec ZipSimCalibScenario()

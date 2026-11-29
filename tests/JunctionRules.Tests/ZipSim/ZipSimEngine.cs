@@ -185,12 +185,20 @@ namespace JunctionRules.Tests.ZipSim
         /// and the most cars of other lanes that crossed the merge during one such wait. Not a gate criterion.</summary>
         public float[] StarveSec = new float[0];
         public int[] StarvePass = new int[0];
+        /// <summary>JR-T-077c (main 29 Nov, crawl correction): per lane, the most other-lane cars that crossed the merge in a row
+        /// (no car of this lane crossing in between) while this lane's front car waited (slow within StarveWithin); a crawling
+        /// queue whose front car changes still counts as one slot. Report.</summary>
+        public int[] StarveRun = new int[0];
+        /// <summary>Per lane: sum and count of the waiting front car's speed samples (crawl speed while waiting).</summary>
+        public double[] WaitSpeedSum = new double[0];
+        public int[] WaitSpeedN = new int[0];
 
         public string StarveRow()
         {
             var parts = new List<string>();
             for (int i = 0; i < StarveSec.Length; i++)
-                parts.Add(string.Format(CultureInfo.InvariantCulture, "L{0} {1:0.0}s/{2}", i, StarveSec[i], StarvePass[i]));
+                parts.Add(string.Format(CultureInfo.InvariantCulture, "L{0} {1:0.0}s/{2} run{3} crawl{4:0.0}", i, StarveSec[i], StarvePass[i],
+                    i < StarveRun.Length ? StarveRun[i] : 0, i < WaitSpeedN.Length && WaitSpeedN[i] > 0 ? WaitSpeedSum[i] / WaitSpeedN[i] : 0.0));
             return string.Join("  ", parts);
         }
         public double Throughput => Minutes > 0 ? Through / Minutes : 0;
@@ -266,7 +274,8 @@ namespace JunctionRules.Tests.ZipSim
         private double m_TravelSum;
         private int m_TravelN;
         /// <summary>Starvation metric bounds (report only): a lane's front car within this distance of the merge, below this speed.</summary>
-        public const float StarveWithin = 30f, StarveSpeed = 2f;
+        public const float StarveWithin = 30f, StarveSpeed = 3f;
+        private int[] m_Run;
         private long[] m_WaitCar;
         private float[] m_WaitStart;
         private int[] m_WaitPass;
@@ -280,7 +289,7 @@ namespace JunctionRules.Tests.ZipSim
             int n = s.Lanes.Length;
             m_WaitCar = new long[n]; m_WaitStart = new float[n]; m_WaitPass = new int[n];
             for (int i = 0; i < n; i++) m_WaitCar[i] = -1;
-            M.StarveSec = new float[n]; M.StarvePass = new int[n];
+            M.StarveSec = new float[n]; M.StarvePass = new int[n]; M.StarveRun = new int[n]; M.WaitSpeedSum = new double[n]; M.WaitSpeedN = new int[n]; m_Run = new int[n];
             m_Pending = new Queue<float>[n];
             m_PendingAt = new Queue<(float, float)>[n];
             m_Dist = New<float>(n); m_Speed = New<float>(n); m_Len = New<float>(n); m_Brk = New<float>(n);
@@ -701,6 +710,7 @@ namespace JunctionRules.Tests.ZipSim
             if (waiting)
             {
                 if (m_WaitCar[l] != c.Id) { m_WaitCar[l] = c.Id; m_WaitStart[l] = Time; m_WaitPass[l] = 0; }
+                M.WaitSpeedSum[l] += vNew; M.WaitSpeedN[l]++;
                 StarveMax(l);
             }
             else if (m_WaitCar[l] == c.Id) { StarveMax(l); m_WaitCar[l] = -1; }
@@ -762,7 +772,10 @@ namespace JunctionRules.Tests.ZipSim
                 {
                     M.Through++;
                     for (int l = 0; l < m_WaitCar.Length; l++)
-                        if (l != c.Lane && m_WaitCar[l] >= 0) { m_WaitPass[l]++; StarveMax(l); }
+                    {
+                        if (l == c.Lane) { m_Run[l] = 0; continue; }
+                        if (m_WaitCar[l] >= 0) { m_WaitPass[l]++; m_Run[l]++; M.StarveRun[l] = Math.Max(M.StarveRun[l], m_Run[l]); StarveMax(l); }
+                    }
                     m_TravelSum += Time - c.SpawnT; m_TravelN++;
                     if (m_LastCrosser != null && m_Cars.Contains(m_LastCrosser))
                     {

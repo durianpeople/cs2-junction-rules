@@ -53,9 +53,9 @@ namespace JunctionRules.Tests
 
         private static string StarvePooled(List<Metrics> runs)
         {
-            var m = new Metrics { StarveSec = (float[])runs[0].StarveSec.Clone(), StarvePass = (int[])runs[0].StarvePass.Clone() };
+            var m = new Metrics { StarveSec = (float[])runs[0].StarveSec.Clone(), StarvePass = (int[])runs[0].StarvePass.Clone(), StarveRun = (int[])runs[0].StarveRun.Clone(), WaitSpeedSum = new double[runs[0].StarveSec.Length], WaitSpeedN = new int[runs[0].StarveSec.Length] };
             foreach (Metrics r in runs)
-                for (int i = 0; i < m.StarveSec.Length; i++) { m.StarveSec[i] = Math.Max(m.StarveSec[i], r.StarveSec[i]); m.StarvePass[i] = Math.Max(m.StarvePass[i], r.StarvePass[i]); }
+                for (int i = 0; i < m.StarveSec.Length; i++) { m.StarveSec[i] = Math.Max(m.StarveSec[i], r.StarveSec[i]); m.StarvePass[i] = Math.Max(m.StarvePass[i], r.StarvePass[i]); m.StarveRun[i] = Math.Max(m.StarveRun[i], r.StarveRun[i]); m.WaitSpeedSum[i] += r.WaitSpeedSum[i]; m.WaitSpeedN[i] += r.WaitSpeedN[i]; }
             return m.StarveRow();
         }
 
