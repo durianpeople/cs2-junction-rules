@@ -194,7 +194,12 @@ namespace JunctionRules.Zipper
                 }
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
                 float noPass = !first && Environment.GetEnvironmentVariable("JR_NP") != "0" && held != null && s < held.Count && held[s] ? NoPass(gap, vLead, lenL, bL, bF) : TurnLogic.None;
-                if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap)) cap = noPass;
+                if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap))
+                {
+                    cap = noPass;
+                    // single source of truth (R4): the eased speed follows the no-pass cap down, so it rises again only by the easing rules
+                    if (ease != null && ids != null && Environment.GetEnvironmentVariable("JR_SS") == "1") ease.SetEased(ids[lane][k], noPass);
+                }
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
                 capped++;
@@ -255,7 +260,10 @@ namespace JunctionRules.Zipper
             float vRef = Math.Max(0f, vLeadSmoothed - drift);
             float ahead = GapAhead(gap, vRef, v, period);
             float target = SoftTarget(ahead, vRef, g, rate, ZipEase.SettleTime);
-            if (stockGap) target = Math.Min(target, ZipStock.StockSpeed(ahead, vLeadSmoothed, bLeader, bFollower) - drift);
+            string sm = Environment.GetEnvironmentVariable("JR_SM");
+            if (stockGap && sm == "1" && gap - Shift(d, zone, g, leaderLength) > 0f)
+                target = Math.Min(target, ZipStock.StockSpeed(GapAhead(gap - Shift(d, zone, g, leaderLength), vLeadSmoothed, v, period), vLeadSmoothed, bLeader, bFollower));
+            else if (stockGap && sm != "0" && sm != "1") target = Math.Min(target, ZipStock.StockSpeed(ahead, vLeadSmoothed, bLeader, bFollower) - drift);
             target = Math.Max(0f, target);
             float margin = ReleaseMargin(period);
             float ve;
@@ -269,6 +277,7 @@ namespace JunctionRules.Zipper
             ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
             bool risen = ve >= limit || ve >= v + margin;
             if (Environment.GetEnvironmentVariable("JR_RT") == "1") risen = risen || target >= limit || target >= v + margin;
+            if (Environment.GetEnvironmentVariable("JR_RT") == "6") risen = risen || target >= v + margin;
             if (Environment.GetEnvironmentVariable("JR_RT") == "2" && target >= v + margin) ve = Math.Max(ve, target);
             if (Environment.GetEnvironmentVariable("JR_RT") == "3" || Environment.GetEnvironmentVariable("JR_RT") == "4")
             {
