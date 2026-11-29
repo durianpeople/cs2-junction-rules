@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using JunctionRules.Core;
+using JunctionRules.Zipper;
 
 namespace JunctionRules.Tests
 {
@@ -90,6 +91,106 @@ namespace JunctionRules.Tests
                 l.Sync(w, MarkingOwner.Zipper, Lanes((1, Rs(0.0, 1.0))), new List<int>());
                 l.Forget();
                 Check(!l.HasOwner(MarkingOwner.Zipper) && l.IsEmpty, "Forget drops the owners");
+            }
+        }
+
+        /// <summary>A straight plan line as a Bezier (y = 0).</summary>
+        private static MarkingMask.Curve DLine(double x0, double z0, double x1, double z1)
+        {
+            var a = new V3(x0, 0, z0); var d = new V3(x1, 0, z1);
+            var b = new V3(x0 + (x1 - x0) / 3, 0, z0 + (z1 - z0) / 3); var c = new V3(x0 + 2 * (x1 - x0) / 3, 0, z0 + 2 * (z1 - z0) / 3);
+            return new MarkingMask.Curve(a, b, c, d);
+        }
+
+        private static ZipDivider.Lane Src(MarkingMask.Curve c, long g) => new ZipDivider.Lane(c, true, g);
+        private static ZipDivider.Lane Other(MarkingMask.Curve c) => new ZipDivider.Lane(c, false, -1);
+
+        private static double Covered(List<MarkingMask.Range> r)
+        {
+            double s = 0;
+            foreach (var x in r) s += x.Max - x.Min;
+            return s;
+        }
+
+        private static void JrT080DividerTests()
+        {
+            // 2-lane taper (owner shot): the left lane tapers into the right one over 40 m; the divider runs between them
+            {
+                var lanes = new List<ZipDivider.Lane> { Src(DLine(0, 1.75, 40, -1.75), 1), Src(DLine(0, -1.75, 40, -1.75), 2) };
+                var divider = DLine(0, 0, 40, -1.75);
+                var r = ZipDivider.Ranges(divider, lanes);
+                Check(r.Count == 1 && r[0].Min == 0 && r[0].Max == 1.0, "2-lane taper: the whole divider between the merging lanes is hidden: " + string.Join(" ", r));
+                Check(ZipDivider.Ranges(DLine(0, 3.5, 40, 0), lanes).Count == 0, "2-lane taper: the tapering outer edge line is kept");
+                Check(ZipDivider.Ranges(DLine(0, -3.5, 40, -3.5), lanes).Count == 0, "2-lane taper: the straight kerb-side edge line is kept");
+            }
+
+            // 3-lane merge into one: both dividers are hidden
+            {
+                var lanes = new List<ZipDivider.Lane> { Src(DLine(0, 3.5, 60, 0), 1), Src(DLine(0, 0, 60, 0), 2), Src(DLine(0, -3.5, 60, 0), 3) };
+                var d1 = ZipDivider.Ranges(DLine(0, 1.75, 60, 0), lanes);
+                var d2 = ZipDivider.Ranges(DLine(0, -1.75, 60, 0), lanes);
+                Check(Covered(d1) > 0.95 && Covered(d2) > 0.95, $"3-lane merge: both dividers hidden ({Covered(d1):0.00}, {Covered(d2):0.00})");
+                Check(ZipDivider.Ranges(DLine(0, 5.25, 60, 1.75), lanes).Count == 0 && ZipDivider.Ranges(DLine(0, -5.25, 60, -1.75), lanes).Count == 0, "3-lane merge: both edge lines kept");
+            }
+
+            // a lane that does not take part: the line between it and a zipper source is kept
+            {
+                var lanes = new List<ZipDivider.Lane>
+                {
+                    Src(DLine(0, 1.75, 40, 0), 1), Src(DLine(0, -1.75, 40, 0), 2), Other(DLine(0, -5.25, 40, -5.25)),
+                };
+                Check(Covered(ZipDivider.Ranges(DLine(0, 0, 40, 0), lanes)) > 0.95, "neighbour: the divider between the two sources hidden");
+                Check(ZipDivider.Ranges(DLine(0, -3.5, 40, -3.5), lanes).Count == 0, "neighbour: the line between a source and the non-zipper lane kept");
+                // a non-zipper lane BETWEEN two sources keeps both lines
+                var mid = new List<ZipDivider.Lane> { Src(DLine(0, 3.5, 40, 3.5), 1), Other(DLine(0, 0, 40, 0)), Src(DLine(0, -3.5, 40, -3.5), 2) };
+                Check(ZipDivider.Ranges(DLine(0, 1.75, 40, 1.75), mid).Count == 0 && ZipDivider.Ranges(DLine(0, -1.75, 40, -1.75), mid).Count == 0, "a non-zipper lane between two sources: both its lines kept");
+            }
+
+            // centre line: an oncoming lane on the other side keeps it
+            {
+                var lanes = new List<ZipDivider.Lane>
+                {
+                    Src(DLine(0, -1.75, 40, -1.75), 1), Src(DLine(0, -5.25, 40, -1.75), 2), Other(DLine(40, 1.75, 0, 1.75)),
+                };
+                Check(ZipDivider.Ranges(DLine(0, 0, 40, 0), lanes).Count == 0, "centre line next to oncoming traffic kept");
+                Check(Covered(ZipDivider.Ranges(DLine(0, -3.5, 40, -1.75), lanes)) > 0.95, "...while the divider of the merge is hidden");
+            }
+
+            // two node lanes from the SAME source lane end (fan-out) are not a merge between them
+            {
+                var lanes = new List<ZipDivider.Lane> { Src(DLine(0, 1.75, 40, 1.75), 7), Src(DLine(0, -1.75, 40, -1.75), 7) };
+                Check(ZipDivider.Ranges(DLine(0, 0, 40, 0), lanes).Count == 0, "same source lane end on both sides: kept");
+            }
+
+            // a crossing lane (a turn across the node) does not break the hide
+            {
+                var lanes = new List<ZipDivider.Lane>
+                {
+                    Src(DLine(0, 1.75, 40, 0), 1), Src(DLine(0, -1.75, 40, 0), 2), Other(DLine(20, -10, 20, 10)),
+                };
+                Check(Covered(ZipDivider.Ranges(DLine(0, 0, 40, 0), lanes)) > 0.95, "a crossing turn lane is not alongside: divider still hidden");
+            }
+
+            // only where the merging lanes run alongside: a marking running on past their end keeps that part
+            {
+                var lanes = new List<ZipDivider.Lane> { Src(DLine(0, 1.75, 40, 1.75), 1), Src(DLine(0, -1.75, 40, -1.75), 2) };
+                var r = ZipDivider.Ranges(DLine(0, 0, 80, 0), lanes);
+                Check(r.Count == 1 && r[0].Min == 0 && Math.Abs(r[0].Max - 0.5) < 0.02, "marking longer than the lanes: only the part alongside hidden: " + string.Join(" ", r));
+            }
+
+            // lanes too far apart (a wide median between): nothing hidden
+            {
+                var lanes = new List<ZipDivider.Lane> { Src(DLine(0, 5, 40, 5), 1), Src(DLine(0, -5, 40, -5), 2) };
+                Check(ZipDivider.Ranges(DLine(0, 0, 40, 0), lanes).Count == 0, "sources more than MaxOffset away: nothing hidden");
+            }
+
+            // curved taper (S-bend in plan, as in the owner's shot): still hidden all along
+            {
+                var a = new MarkingMask.Curve(new V3(0, 0, 1.75), new V3(15, 0, 1.75), new V3(25, 0, -1.75), new V3(40, 0, -1.75));
+                var b = DLine(0, -1.75, 40, -1.75);
+                var d = new MarkingMask.Curve(new V3(0, 0, 0), new V3(15, 0, 0), new V3(25, 0, -1.75), new V3(40, 0, -1.75));
+                var r = ZipDivider.Ranges(d, new List<ZipDivider.Lane> { Src(a, 1), Src(b, 2) });
+                Check(Covered(r) > 0.95, "S-curve taper: divider hidden: " + string.Join(" ", r));
             }
         }
     }
