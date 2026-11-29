@@ -79,6 +79,7 @@ namespace JunctionRules.Tests
             ("StraightBoxLiveTests", StraightBoxLiveTests),
             ("ExitTests", ExitTests),
             ("StraightBoxRuleTests", StraightBoxRuleTests),
+            ("JrT086ShapeTests", JrT086ShapeTests),
             ("G5Tests", G5Tests),
             ("G5MergeTests", G5MergeTests),
             ("G5bTests", G5bTests),
