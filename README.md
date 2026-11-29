@@ -3,7 +3,7 @@
 A Cities: Skylines II mod that makes traffic behave more like real (UK-style) traffic at junctions, crossings and
 building driveways, and adds painted **yellow box junctions** that drivers actually obey.
 
-Status: 1.11.4, pending install and pending publish (the version on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows) is 1.6.6), tested on a left-hand-traffic city. Expect rough edges.
+Status: 1.12.0, pending install and pending publish (the version on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows) is 1.6.6), tested on a left-hand-traffic city. Expect rough edges.
 
 **Getting started:** Options → Junction Rules → set **Car driving** to **Junction Rules** (it starts on the game's own
 driving, so nothing changes until you switch); for the whole-junction gap rule also set **Junction gap rule** to
@@ -131,8 +131,9 @@ in the settings to suit your city.
 Junction Rules exposes a small public API, `JunctionRules.Api.JunctionRulesApi` (v1: List / Preview / Add / Remove,
 JSON in and out), so other mods can list, preview, add and remove yellow boxes through exactly the same rules as the
 Ctrl+Y tool. Find it by reflection (no compile-time reference needed) and check `ApiVersion` before calling.
-Zippers go through the same class: `ZipperList`, `ZipperPreview`, `ZipperAdd` and `ZipperRemove` (JSON in and out,
-the same rules as the Ctrl+M zipper tool); check `ZipperApiVersion` and that the methods exist before calling.
+Zippers go through the same class: `ZipperList`, `ZipperPreview`, `ZipperAdd`, `ZipperRemove` and (since 1.12.0,
+`ZipperApiVersion` 2) `ZipperSet`, which sets a zipper's own look-up distance and arrow interval (JSON in and out,
+the same rules as the Ctrl+M zipper tool and its panel); check `ZipperApiVersion` and that the methods exist before calling.
 
 **Why is this car slowing?** Select a car to see why it slows. While a car is selected (and Junction Rules drives the
 cars), every change of reason goes to `Logs/JunctionRules.Mod.log` as a `why slowed:` line (at most 2 a second): the
