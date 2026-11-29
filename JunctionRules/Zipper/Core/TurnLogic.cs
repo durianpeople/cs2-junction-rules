@@ -587,7 +587,9 @@ namespace JunctionRules.Zipper
             int first = Order[0];
             // round robin (n lanes): the allowed car must come from a lane none of whose cars passed during this car's whole
             // wait (the car may have waited through an earlier lane's turn)
-            if (WaitPassed == 0 && first != WaitLane && PassedDuring(WaitLane, first) == 0 && Committed(first << 20, WaitLane << 20)) p = 1;
+            // owner ruling 2 (29 Nov, always closest-first): that car may also be one nearer the merge point than the waiting car
+            if (WaitPassed == 0 && first != WaitLane && PassedDuring(WaitLane, first) == 0
+                && (D(first << 20) < D(WaitLane << 20) || Committed(first << 20, WaitLane << 20))) p = 1;
             if (at <= p) return;
             Order.RemoveAt(at);
             Order.Insert(p, WaitLane);

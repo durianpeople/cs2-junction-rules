@@ -222,13 +222,17 @@ namespace JunctionRules.Tests
                     z.Step(dist, ids, sp, ln, br, zone, true, 4f, 1.2f, false, false);
                     return z;
                 };
-                ZipState far = Run(new[] { 20f, 40f }, new[] { 5f, 5f }, new[] { 25f }, new[] { 0.5f });
+                // (JR-T-077c owner ruling 2: lane 0 now starts at 30 m, behind the waiting car; it was at 20 m, nearer the merge)
+                ZipState far = Run(new[] { 30f, 40f }, new[] { 5f, 5f }, new[] { 25f }, new[] { 0.5f });
                 Check(far.WaitLane == 1 && far.WaitLeader == 2 && far.Order.Count > 0 && far.Order[0] == 1,
                     "JR-T-077c F1: the waiting front car goes first; the approaching car (can still slow at the firm limit) leaves it the slot");
                 Check(far.Firm.Count > 1 && far.Firm[1], "JR-T-077c F1: the car leaving the slot may brake firmly (Firm)");
                 ZipState close = Run(new[] { 8f }, new[] { 12f }, new[] { 10f }, new[] { 0.5f });
                 Check(close.WaitLane == 1 && close.Order.Count > 1 && close.Order[0] == 0 && close.Order[1] == 1,
                     "JR-T-077c F1: an approaching car that cannot stop or drop behind at the firm limit goes first (committed), the waiting car next");
+                ZipState nearer = Run(new[] { 20f, 40f }, new[] { 5f, 5f }, new[] { 25f }, new[] { 0.5f });
+                Check(nearer.WaitLane == 1 && nearer.Order.Count > 2 && nearer.Order[0] == 0 && nearer.Order[1] == 1 && nearer.Order[2] == 0,
+                    "JR-T-077c owner ruling 2 (closest-first): an other-lane car nearer the merge than the waiting car goes first (the one allowed car), the waiting car next");
                 ZipState moving = Run(new[] { 40f }, new[] { 10f }, new[] { 5f }, new[] { 3.5f });
                 Check(moving.WaitLane < 0, "JR-T-077c F1: a front car at 3 m/s or more is not waiting");
                 ZipState farCar = Run(new[] { 40f }, new[] { 10f }, new[] { 31f }, new[] { 0.5f });
