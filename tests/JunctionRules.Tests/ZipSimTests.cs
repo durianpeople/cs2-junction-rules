@@ -13,6 +13,9 @@ namespace JunctionRules.Tests
     //     JR_ZIPSIM_SCENARIO=a,f   only these scenarios (name prefixes)
     //     JR_ZIPSIM_TRACE=1        print the current zipper's merge order every 5 s
     //     JR_ZIPSIM_CSV=1|<dir>    write time-space CSVs per run (1 = <test output dir>/zipsim)
+    //     JR_ZIPSIM_SEED_OFFSET=n  add n to every scenario's seed (per-seed verification; criteria unchanged)
+    //   The merge-gap criterion pools merge events over ZipSimCriteria.GapSeedOffsets (base seed + 3 extra, relative to
+    //   the seed in use); the other criteria use the base-seed run.
     internal static partial class Program
     {
         private static void ZipSimReport()
@@ -21,16 +24,27 @@ namespace JunctionRules.Tests
             string only = Environment.GetEnvironmentVariable("JR_ZIPSIM_SCENARIO");
             string csvDir = ZipSimCsvDir();
             Console.WriteLine("zipsim: scenario | mode | " + Metrics.Header);
+            int.TryParse(Environment.GetEnvironmentVariable("JR_ZIPSIM_SEED_OFFSET"), out int seedOffset);
             foreach (ScenarioSpec s in ZipSimScenarios.All())
             {
                 if (!string.IsNullOrEmpty(only) && !Array.Exists(only.Split(','), p => s.Name.StartsWith(p.Trim()))) continue;
-                Metrics off = ZipSimRun(s, false, csvDir);
-                Metrics cur = ZipSimRun(s, true, csvDir);
+                int baseSeed = s.Seed + seedOffset;
+                var offGap = new List<Metrics>();
+                var curGap = new List<Metrics>();
+                foreach (int o in ZipSimCriteria.GapSeedOffsets)
+                {
+                    s.Seed = baseSeed + o;
+                    offGap.Add(ZipSimRun(s, false, o == 0 ? csvDir : null));
+                    curGap.Add(ZipSimRun(s, true, o == 0 ? csvDir : null));
+                }
+                s.Seed = baseSeed;
+                Metrics off = offGap[0];
+                Metrics cur = curGap[0];
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
-                Console.WriteLine($"zipsim: {s.Name,-20} | merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane) | {ZipSimCriteria.MergeGapTable(cur, off)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane; seeds pooled) | {ZipSimCriteria.MergeGapTable(curGap, offGap)}");
                 Check(off.Through > 0 && cur.Through > 0, $"zipsim {s.Name}: cars pass the merge in both modes");
-                List<string> fails = ZipSimCriteria.Evaluate(s, cur, off);
+                List<string> fails = ZipSimCriteria.Evaluate(s, cur, off, curGap, offGap);
                 foreach (string f in fails) Console.WriteLine($"zipsim: {s.Name}: criterion not met: {f}");
                 if (gate) Check(fails.Count == 0, $"zipsim gate {s.Name}: " + string.Join("; ", fails));
             }

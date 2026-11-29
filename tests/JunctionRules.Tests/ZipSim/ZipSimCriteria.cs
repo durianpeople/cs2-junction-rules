@@ -28,68 +28,78 @@ namespace JunctionRules.Tests.ZipSim
 
         /// <summary>Follower-speed bins (m/s, lower bounds; the last is open) for the merge-gap criterion.</summary>
         public static readonly float[] SpeedBins = { 6f, 9f, 12f, 13.5f, 15f };
-        /// <summary>Samples needed on BOTH sides for a bin to be compared.</summary>
+        /// <summary>Samples needed on BOTH sides (after pooling the seeds) for a bin to be compared.</summary>
         public const int MinBinSamples = 20;
         /// <summary>The zipper's cross-lane p10 may sit this far below stock same-lane p10.</summary>
         public const float MergeGapTolerance = 0.5f;
+        /// <summary>Seed offsets whose merge events are pooled for the merge-gap criterion (base seed + 3 extra; the same
+        /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
+        public static readonly int[] GapSeedOffsets = { 0, 100, 200, 300 };
+
+        /// <summary>Dense scenarios, where at least one speed bin must be evaluated (no vacuous pass).</summary>
+        public static bool NeedsGapBin(ScenarioSpec s) =>
+            s.Name.StartsWith("a_") || s.Name.StartsWith("d_") || s.Name.StartsWith("e_") || s.Name.StartsWith("f_");
 
         /// <summary>
-        /// Main decision 29 Nov: per follower-speed bin, zipper CROSS-lane merge-gap p10 >= zipper-off SAME-lane following-gap
-        /// p10 - 0.5 m (same seed). Bins with fewer than 20 samples on either side are skipped; when a bin has enough zipper
-        /// samples but too little stock data, the pooled all-speed p10s are compared once instead.
+        /// Main decision 29 Nov (2): per follower-speed bin, zipper CROSS-lane merge-gap p10 >= zipper-off SAME-lane
+        /// following-gap p10 - 0.5 m, samples pooled over <see cref="GapSeedOffsets"/>. Bins with fewer than 20 samples on
+        /// either side are skipped; there is no all-speeds fallback (different speed mixes on the two sides). In the dense
+        /// scenarios no evaluated bin is a failure ("insufficient data").
         /// </summary>
-        public static List<string> MergeGapVsStock(Metrics cur, Metrics off)
+        public static List<string> MergeGapVsStock(ScenarioSpec s, IList<Metrics> cur, IList<Metrics> off)
         {
             var f = new List<string>();
             CultureInfo ci = CultureInfo.InvariantCulture;
-            bool pooled = false;
+            int evaluated = 0;
             for (int b = 0; b < SpeedBins.Length; b++)
             {
                 float lo = SpeedBins[b], hi = b + 1 < SpeedBins.Length ? SpeedBins[b + 1] : float.MaxValue;
                 List<float> z = Gaps(cur, false, lo, hi), st = Gaps(off, true, lo, hi);
-                if (z.Count < MinBinSamples) continue;
-                if (st.Count < MinBinSamples) { pooled = true; continue; }
+                if (z.Count < MinBinSamples || st.Count < MinBinSamples) continue;
+                evaluated++;
                 float zp = P10(z), sp = P10(st);
                 if (zp < sp - MergeGapTolerance)
                     f.Add(string.Format(ci, "merge gap p10 at {0}-{1} m/s: zipper cross-lane {2:0.00} m < stock same-lane {3:0.00} m - 0.5 (n {4}/{5})",
                         lo, hi == float.MaxValue ? "" : hi.ToString(ci), zp, sp, z.Count, st.Count));
             }
-            if (pooled)
-            {
-                List<float> z = Gaps(cur, false, 0f, float.MaxValue), st = Gaps(off, true, 0f, float.MaxValue);
-                if (z.Count >= MinBinSamples && st.Count >= MinBinSamples && P10(z) < P10(st) - MergeGapTolerance)
-                    f.Add(string.Format(ci, "merge gap p10 pooled: zipper cross-lane {0:0.00} m < stock same-lane {1:0.00} m - 0.5 (n {2}/{3})",
-                        P10(z), P10(st), z.Count, st.Count));
-            }
+            if (evaluated == 0 && NeedsGapBin(s))
+                f.Add("merge gap vs stock following: insufficient data (no speed bin with 20+ samples on both sides)");
             return f;
         }
 
-        /// <summary>One line per speed bin for the report: zipper cross p10 (n) vs stock same p10 (n).</summary>
-        public static string MergeGapTable(Metrics cur, Metrics off)
+        /// <summary>One line per speed bin for the report: zipper cross p10 (n) vs stock same p10 (n), pooled seeds.</summary>
+        public static string MergeGapTable(IList<Metrics> cur, IList<Metrics> off)
         {
             var sb = new System.Text.StringBuilder();
             CultureInfo ci = CultureInfo.InvariantCulture;
+            int evaluated = 0;
             for (int b = 0; b < SpeedBins.Length; b++)
             {
                 float lo = SpeedBins[b], hi = b + 1 < SpeedBins.Length ? SpeedBins[b + 1] : float.MaxValue;
                 List<float> z = Gaps(cur, false, lo, hi), st = Gaps(off, true, lo, hi);
-                sb.AppendFormat(ci, "{0}{1}+: x {2} (n{3}) / s {4} (n{5})", b == 0 ? "" : " | ", lo,
-                    z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count);
+                bool ok = z.Count >= MinBinSamples && st.Count >= MinBinSamples;
+                if (ok) evaluated++;
+                sb.AppendFormat(ci, "{0}{1}+: x {2} (n{3}) / s {4} (n{5}){6}", b == 0 ? "" : " | ", lo,
+                    z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count, ok ? "" : " skip");
             }
+            if (evaluated == 0) sb.Append(" | no bin evaluated");
             return sb.ToString();
         }
 
-        private static List<float> Gaps(Metrics m, bool same, float lo, float hi)
+        private static List<float> Gaps(IList<Metrics> ms, bool same, float lo, float hi)
         {
             var r = new List<float>();
-            foreach (var e in m.MergeSamples) if (e.Same == same && e.V >= lo && e.V < hi) r.Add(e.Gap);
+            foreach (Metrics m in ms)
+                foreach (var e in m.MergeSamples) if (e.Same == same && e.V >= lo && e.V < hi) r.Add(e.Gap);
             r.Sort();
             return r;
         }
 
         private static float P10(List<float> sorted) => sorted[(int)(0.1 * (sorted.Count - 1))];
 
-        public static List<string> Evaluate(ScenarioSpec s, Metrics cur, Metrics off)
+        /// <param name="curGap">zipper runs over <see cref="GapSeedOffsets"/> for the merge-gap criterion (null = just cur)</param>
+        /// <param name="offGap">zipper-off runs over the same offsets (null = just off)</param>
+        public static List<string> Evaluate(ScenarioSpec s, Metrics cur, Metrics off, IList<Metrics> curGap = null, IList<Metrics> offGap = null)
         {
             var f = new List<string>();
             CultureInfo ci = CultureInfo.InvariantCulture;
@@ -115,8 +125,8 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "cars with >1 flip {0:0%} > baseline {1:0%} + 5%", cur.FlipsOver1Share, off.FlipsOver1Share));
             // as close as the game allows, never closer (main decision 29 Nov, replaces "too-close events <= baseline"): per
             // follower-speed bin the zipper's cross-lane merge-gap p10 is at least the zipper-off run's same-lane following-gap
-            // p10 - 0.5 m. The stock-tightest formula (tc) stays a reported column only: stock following itself scores below it.
-            f.AddRange(MergeGapVsStock(cur, off));
+            // p10 - 0.5 m, seeds pooled (decision 2). The stock-tightest formula (tc) stays a reported column only: stock following itself scores below it.
+            f.AddRange(MergeGapVsStock(s, curGap ?? new[] { cur }, offGap ?? new[] { off }));
             // never side by side at the merge
             if (cur.GapMin != float.MaxValue && cur.GapMin < 0f)
                 f.Add(string.Format(ci, "min merge gap {0:0.00} m < 0 (side by side at the merge)", cur.GapMin));
