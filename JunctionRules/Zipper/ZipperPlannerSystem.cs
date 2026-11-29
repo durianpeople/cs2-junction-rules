@@ -20,7 +20,8 @@ namespace JunctionRules.Zipper
     /// JR-T-067 (1.10.0), JR-T-068 (1.10.1): the zipper planner. The zipper never writes Game.Net.LaneOverlap: the
     /// turn-taking and the smooth approach act inside its own driving copy only. Every 4 simulation steps, on the main
     /// thread, ahead of car navigation (the copy runs after CarNavigationSystem.Actions), for every active zipper group it
-    /// - finds the cars of all source lanes within "Plan from" metres (on the source lane and the lanes upstream of it,
+    /// - finds the cars of all source lanes within the connection's look-up distance (JR-T-084; before 1.12.0 the global
+    ///   "Plan from") (on the source lane and the lanes upstream of it,
     ///   MergeGroups.WalkBack), their distances to the merge point, speeds, ids and lengths with trailers (ScanCars);
     /// - builds the merge order and moves the turn on (Core/TurnLogic.cs ZipState.Step: closest to the merge point first,
     ///   no overtaking between cars both in the zone, ties alternate / round-robin, timeout, 15 m pass rule; Advance);
@@ -254,7 +255,6 @@ namespace JunctionRules.Zipper
         {
             EntityManager em = EntityManager;
             uint frame = m_Sim.frameIndex;
-            float lookAhead = ZipperOptions.PlanFrom;
             float minGap = ZipperOptions.MinGap;
             float rate = ZipperOptions.EasingRate;
             bool stockGap = ZipperOptions.UseGameGap;
@@ -276,6 +276,9 @@ namespace JunctionRules.Zipper
                         {
                             saved++;
                             ZipperConnection conn = m_Conns[c];
+                            // JR-T-084: each connection's own look-up distance (its links' value; links saved before 1.12.0:
+                            // the hidden former global "Plan the zip from"); a change re-resolves the group at once
+                            float lookAhead = conn.LookAhead;
                             var key = new GroupKey { Node = node, Target = conn.Target };
                             bool created = false;
                             if (!m_Groups.TryGetValue(key, out GroupRuntime rt))
@@ -428,7 +431,7 @@ namespace JunctionRules.Zipper
                     if (i > 0) sb.Append(", ");
                     sb.Append(rt.Sources[i].Index).Append(": ").Append(rt.Upstream[i].Count).Append(" lanes, ").Append(rt.Reach[i].ToString("0")).Append(" m");
                 }
-                Mod.log.Info($"{Name(key)}: {n} source lanes, scanned back [{sb}] (plan from {lookAhead:0} m)");
+                Mod.log.Info($"{Name(key)}: {n} source lanes, scanned back [{sb}] (look-up distance {lookAhead:0} m)");
             }
             rt.ResolvedLookAhead = lookAhead;
             rt.ResolvedRate = rate;
