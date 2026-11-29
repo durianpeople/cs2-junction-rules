@@ -26,7 +26,7 @@ namespace JunctionRules.Api
     /// tool's. The writes are immediate EntityManager changes (BoxStore, as the tool's click): List shows them at once; the
     /// paint and the driving rule pick them up on their next update (one frame), when the merged outlines are republished.
     /// </summary>
-    public static class JunctionRulesApi
+    public static partial class JunctionRulesApi
     {
         public const int ApiVersion = BoxApi.ApiVersion;
 
