@@ -484,7 +484,7 @@ namespace JunctionRules.Tests.ZipSim
         /// source lane's limit, stopped at the first upstream junction); the zone itself stays m_S.Zone.</summary>
         private float ScanReach(int i)
         {
-            float r = m_S.Zone + ZipPlanner.PreZone(m_Limit[i], m_S.Rate);
+            float r = m_S.Zone + ZipPlanner.PreZone(m_Limit[i], ZipPlanner.GentleRate);
             if (m_S.JunctionAt >= 0f) r = Math.Min(r, m_S.JunctionAt);
             return Math.Max(r, m_S.Zone);
         }

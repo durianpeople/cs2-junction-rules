@@ -54,8 +54,13 @@ namespace JunctionRules.Zipper
         /// <summary>JR-T-068 (1.10.1): bumper-to-bumper gap (m) a follower is eased to behind the car ahead in merge order.
         /// JR-T-073 (owner 29 Nov): floor lowered from 2 m to 0.5 m (range 0.5-15 m, step 0.5).</summary>
         public const float MinGapDefault = 5f, MinGapMin = 0.5f, MinGapMax = 15f, MinGapStep = 0.5f;
-        /// <summary>JR-T-068 (1.10.1): largest planned slow-down (m/s²) while easing a follower to its gap.</summary>
-        public const float EasingRateDefault = 1.2f, EasingRateMin = 0.5f, EasingRateMax = 3.0f, EasingRateStep = 0.1f;
+        /// <summary>JR-T-068 (1.10.1): largest planned slow-down (m/s²) while easing a follower to its gap. JR-T-077d (owner
+        /// approved 29 Nov, N1): "Strongest braking for merging", the ceiling of the necessary-speed planner's deceleration,
+        /// below the 3 m/s² hard-brake line: default 2.5 (= ZipStock.FirmBrake), range 1-3. The key stays ZipperEasingRate.</summary>
+        public const float EasingRateDefault = 2.5f, EasingRateMin = 1.0f, EasingRateMax = 3.0f, EasingRateStep = 0.1f;
+        /// <summary>JR-T-077d: the 1.10.1-1.11.4 default "Easing rate"; a value saved before schema 3 equal to it was never chosen
+        /// by the player and is migrated to the new default (ZipperSettingsMigration).</summary>
+        public const float EasingRateOldDefault = 1.2f;
         public const float TimeoutDefault = 8f, TimeoutMin = 2f, TimeoutMax = 30f, TimeoutStep = 1f;
 
         public static float Clamp(float v, float min, float max, float fallback)

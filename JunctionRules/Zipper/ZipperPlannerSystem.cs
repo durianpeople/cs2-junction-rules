@@ -389,7 +389,7 @@ namespace JunctionRules.Zipper
                 rt.Limit[i] = em.HasComponent<Game.Net.CarLane>(rt.Sources[i]) ? em.GetComponentData<Game.Net.CarLane>(rt.Sources[i]).m_SpeedLimit : TurnLogic.None;
                 // JR-T-077b lead-in: walk back to plan from + PreZone (still stopping at the first upstream junction); the zone
                 // is that walk cut at plan from (the sim: scan min(zone + PreZone, junction), zone min(plan from, junction))
-                rt.ScanTo[i] = lookAhead + ZipPlanner.PreZone(rt.Limit[i], rate);
+                rt.ScanTo[i] = lookAhead + ZipPlanner.PreZone(rt.Limit[i], ZipPlanner.GentleRate);
                 float walked = MergeGroups.WalkBack(em, node, rt.Sources[i], rt.MergeStart[i] * rt.Length[i], rt.ScanTo[i], kMaxScanLanes, rt.Upstream[i], m_TempLanes);
                 rt.Reach[i] = Math.Min(walked, lookAhead);
             }

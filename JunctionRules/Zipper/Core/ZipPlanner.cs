@@ -209,6 +209,8 @@ namespace JunctionRules.Zipper
             int[] idx = work;
             Array.Clear(idx, 0, n);
             int prevLane = -1, prevK = -1, capped = 0;
+            // JR-T-077d (N1): the previous slot's predicted motion (see Lead), handed to the next car as its leader's prediction
+            Lead prevLead = default;
             for (int s = 0; s < order.Count; s++)
             {
                 int lane = order[s];
@@ -222,13 +224,25 @@ namespace JunctionRules.Zipper
                 float vLead, lenL, bL, dLead;
                 long leadId;
                 int movedL;
+                Lead lead;
+                // this car's own prediction for the next slot, until it is capped below
+                // the leader's speed for predictions is its smoothed speed (073 addendum A, LeaderTau), so a leader's speed
+                // jitter does not shake its follower's necessary speed
+                // (the first car in the order is free to go: credited with the acceleration it is seen making, at most the
+                // launch rate; any other uncapped car is predicted to hold its speed, it may be following a car the planner
+                // does not see)
+                float vSm = ease != null && ids != null ? ease.Smoothed(ids[lane][k], speed[lane][k]) : speed[lane][k];
+                Lead own = first ? Lead.Free(dist[lane][k], vSm, speed[lane][k], limit[lane]) : Lead.Hold(dist[lane][k], vSm);
                 if (first)
                 {
                     // the first car in the order is capped only behind the anchor (another lane's car past the merge)
                     vLead = Math.Max(0f, anchor.Speed); lenL = anchor.Length; dLead = anchor.Distance; leadId = anchor.Id;
                     movedL = anchor.Moved;
                     bL = anchor.Braking > 0f ? anchor.Braking : ZipStock.DefaultBraking;
+                    prevLead = own;
                     if (!AnchorApplies(anchor, lane, FullGap(stockGap, minGap, speed[lane][k], vLead))) continue;
+                    // the anchor is past the merge point on the target lane: predicted at its speed (no acceleration credited)
+                    lead = Lead.Hold(dLead, ease != null ? ease.Smoothed(leadId, vLead) : vLead);
                 }
                 else
                 {
@@ -236,6 +250,8 @@ namespace JunctionRules.Zipper
                     leadId = ids == null ? 0 : ids[leadLane][leadK];
                     bL = braking == null ? ZipStock.DefaultBraking : braking[leadLane][leadK];
                     movedL = moved == null ? 0 : moved[leadLane][leadK];
+                    lead = prevLead;
+                    prevLead = own;
                 }
                 float gap = Gap(dist[lane][k], dLead, lenL);
                 if (moved != null) gap -= SeenLag(vLead, movedL, moved[lane][k]);
@@ -252,18 +268,16 @@ namespace JunctionRules.Zipper
                 // JR-T-077b lead-in before the zone: only a car ahead of level is brought back (an eased one until released)
                 bool pre = z > 0f && dF > z;
                 float cap;
+                bool isFirm = !first && firm != null && s < firm.Count && firm[s];
+                // JR-T-077d (N1, owner 29 Nov): the necessary speed, the highest speed that held to the merge point still
+                // arrives with the required gap behind the leader's predicted motion (seen at the follower's own move, R5)
+                if (moved != null) lead.D += SeenLag(vLead, movedL, moved[lane][k]);
+                float need = Necessary(dF, v, lead, lenL, limit[lane], stockGap, minGap, bL, bF, z, isFirm, rate);
                 if (ease == null)
-                {
-                    float vc = ClosingSpeed(gap, vLead, rate, limit[lane]);
-                    float g = Math.Max(ZoneGap(EaseGap(stockGap, minGap, vc, vLead, bL, bF), z, v, lenL, rate), FloorGap(stockGap, vc, vLead));
-                    cap = Cap(gap + LeadShift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
-                }
+                    cap = need >= limit[lane] || need >= v + ReleaseMargin(period) ? TurnLogic.None
+                        : Math.Max(need, v - Math.Max(0f, rate) * Math.Max(0f, period));
                 else
-                {
-                    bool isFirm = !first && firm != null && s < firm.Count && firm[s];
-                    cap = Eased(ease, ids[lane][k], ease.Smoothed(leadId, vLead), gap, v, bL, bF, limit[lane], stockGap,
-                        dt, minGap, rate, period, dF, z, lenL, isFirm ? Math.Max(rate, ZipStock.FirmBrake) : rate);
-                }
+                    cap = Reach(ease, ids[lane][k], need, v, limit[lane], dt, rate, period);
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
                 // (JR-T-077b: not before the zone, where the eased target alone brings the car to level by the zone start)
                 float noPass = !first && held != null && s < held.Count && held[s] && !pre
@@ -277,9 +291,183 @@ namespace JunctionRules.Zipper
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
                 capped++;
+                // a capped car is predicted to hold its necessary speed (or the lower cap) to the merge point and beyond
+                prevLead = Lead.Hold(dF, Math.Min(cap, Math.Max(need, 0f)));
             }
             if (ease != null) ease.End();
             return capped;
+        }
+
+
+        // ---------------------------------------------------------------------------------------------------------------
+        // JR-T-077d (owner approved 29 Nov, N1 "necessary speed"): replaces the fixed easing rate as the shaping mechanism.
+        // ---------------------------------------------------------------------------------------------------------------
+
+        /// <summary>JR-T-077d: the gentle reference deceleration (m/s², the 1.11.x default "Easing rate") used only to decide
+        /// what counts as reachable by gentle easing: the short-zone reach of the game's following gap (owner ruling G,
+        /// <see cref="ZoneGap"/>), the lead-in length (<see cref="PreZone"/>) and the 073 lock feasibility (ZipState). It does
+        /// not shape speed: speed is shaped by <see cref="Necessary"/> + <see cref="Reach"/> under the braking ceiling.</summary>
+        public const float GentleRate = 1.2f;
+
+        /// <summary>JR-T-077d: the horizon (s) over which a car reaches its necessary speed: decel = (v_e - target) / horizon,
+        /// at most the braking ceiling. 1 s = about 4 navigation evaluations (<see cref="NavEvalPeriod"/> 0.267 s), so a
+        /// correction is spread over several evaluations (no one-step jump), yet the car follows its target within 1-2 s; the
+        /// target itself is recomputed every plan from the whole remaining distance, so no lag builds up.</summary>
+        public const float Horizon = 1f;
+
+        /// <summary>JR-T-077d: acceleration (m/s²) credited to an uncapped car (free to go) when predicting its arrival: the
+        /// same low bound as the F1 launch (<see cref="ZipState.WaitLaunch"/>), so a follower never counts on a leader being
+        /// earlier than it will be.</summary>
+        public const float LaunchAccel = ZipState.WaitLaunch;
+
+        /// <summary>JR-T-077d: one car's predicted motion: distance to the merge point now (m, negative past it), speed now,
+        /// acceleration credited and the speed it stops accelerating at.</summary>
+        public struct Lead
+        {
+            public float D, V, A, VMax;
+
+            /// <summary>An uncapped car seen at smoothed speed <paramref name="v"/> and raw speed <paramref name="vNow"/>:
+            /// credited with the acceleration it is seen making, (vNow - v) / <see cref="ZipEase.LeaderTau"/> (the lag of
+            /// the smoothed speed behind a steady acceleration), at most <see cref="LaunchAccel"/>, up to its lane limit. A
+            /// car cruising (or stopped) is credited none: a follower never counts on a leader speeding up that does not.</summary>
+            public static Lead Free(float d, float v, float vNow, float limit)
+            {
+                v = Math.Max(0f, v);
+                float a = Math.Min(LaunchAccel, Math.Max(0f, (vNow - v) / ZipEase.LeaderTau));
+                float vMax = limit > 0f && limit < TurnLogic.None ? Math.Max(limit, v) : v + 20f;
+                return new Lead { D = d, V = v, A = a, VMax = a > 0f ? vMax : v };
+            }
+
+            /// <summary>A capped car (or the anchor): holds <paramref name="v"/> (no acceleration credited).</summary>
+            public static Lead Hold(float d, float v) => new Lead { D = d, V = Math.Max(0f, v), A = 0f, VMax = Math.Max(0f, v) };
+
+            /// <summary>Distance (m) travelled in <paramref name="t"/> s.</summary>
+            public float Travel(float t)
+            {
+                if (t <= 0f) return 0f;
+                if (A <= 0f || V >= VMax) return V * t;
+                float tu = (VMax - V) / A;
+                return t <= tu ? V * t + 0.5f * A * t * t : V * tu + 0.5f * A * tu * tu + VMax * (t - tu);
+            }
+
+            /// <summary>Speed (m/s) after <paramref name="t"/> s.</summary>
+            public float SpeedAt(float t) => A <= 0f ? V : Math.Min(VMax, V + A * Math.Max(0f, t));
+
+            /// <summary>True when it never moves (a stopped car held at 0).</summary>
+            public bool Stationary => V <= 0.01f && (A <= 0f || VMax <= 0.01f);
+        }
+
+        /// <summary>
+        /// JR-T-077d (N1, design point 1): the HIGHEST speed (m/s, at most <paramref name="limit"/>) that, held from now until
+        /// the merge point, still arrives with the required gap behind the leader's predicted motion <paramref name="lead"/>:
+        /// arriving at t = d / v, the leader's rear is lead.Travel(t) - lead.D - leaderLength past the merge point, which must
+        /// be at least the required gap for that pair. Required gap = the game's following gap (<see cref="EaseGap"/>) where
+        /// gentle easing reaches it over the zone (<see cref="ZoneGap"/> at <see cref="GentleRate"/>, owner ruling G), floored
+        /// at the crash-free gap (owner O3; a firm follower, F1, only the crash-free gap), both judged at the candidate speed
+        /// and the leader's predicted speed at that moment. A car already slow enough gets &gt;= its speed (no reduction: merge
+        /// fast). A leader that never moves (held at 0): the speed from which the car still stops at the merge point at
+        /// <see cref="GentleRate"/> (stop only where the merge is blocked).
+        /// </summary>
+        public static float Necessary(float d, float v, Lead lead, float leaderLength, float limit, bool stockGap, float minGap,
+            float bLeader, float bFollower, float zone, bool firm, float ceiling = 0f)
+        {
+            float hi = limit > 0f && limit < TurnLogic.None ? limit : Math.Max(v, 0f) + 20f;
+            if (lead.Stationary)
+            {
+                // stop the required standstill gap behind it, measured along the merged lane (a leader still before the
+                // merge point: before the merge point, never level with or past its leader in merge order)
+                float room = d - lead.D - Math.Max(0f, leaderLength)
+                    - Required(0f, 0f, v, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
+                return Math.Min(hi, (float)Math.Sqrt(2f * GentleRate * Math.Max(0f, room)));
+            }
+            if (Arrives(d, hi, v, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm, ceiling)) return hi;
+            float lo = 0f;
+            for (int i = 0; i < 16; i++)
+            {
+                float m = 0.5f * (lo + hi);
+                if (m <= 0f) break;
+                if (Arrives(d, m, v, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm, ceiling)) lo = m; else hi = m;
+            }
+            return lo;
+        }
+
+        /// <summary>Whether holding <paramref name="vt"/> to the merge point keeps the required gap (see <see cref="Necessary"/>).</summary>
+        private static bool Arrives(float d, float vt, float v, Lead lead, float leaderLength, bool stockGap, float minGap,
+            float bLeader, float bFollower, float zone, bool firm, float ceiling)
+        {
+            // the follower's own motion: from v down to vt over the reach time (Reach: (v - vt) / Horizon, at most the
+            // ceiling), then holding vt; a rise is credited at once (it only arrives later than that, never earlier)
+            v = Math.Max(0f, v);
+            float c = ceiling > 0f ? ceiling : ZipStock.FirmBrake;
+            float tau = vt < v ? Math.Max(Horizon, (v - vt) / c) : 0f;
+            float a = tau > 0f ? (v - vt) / tau : 0f;
+            float sTau = tau > 0f ? 0.5f * (v + vt) * tau : 0f;
+            // judged where it reaches the merge point (a car already past it: now), and, when it reaches the merge point
+            // while still slowing, again where it ends slowing (the gap is smallest there while it is still faster)
+            float tm;
+            if (d <= 0f) tm = 0f;
+            else if (tau > 0f && d <= sTau) tm = (v - (float)Math.Sqrt(Math.Max(0f, v * v - 2f * a * d))) / Math.Max(1e-4f, a);
+            else if (vt <= 1e-3f) return true;   // stops short of the merge point
+            else tm = tau + (d - sTau) / vt;
+            if (!GapHolds(tm, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm)) return false;
+            return tau <= tm || GapHolds(tau, d, vt, v, tau, a, sTau, lead, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
+        }
+
+        private static bool GapHolds(float t, float d, float vt, float v, float tau, float a, float sTau, Lead lead, float leaderLength,
+            bool stockGap, float minGap, float bLeader, float bFollower, float zone, bool firm)
+        {
+            float s = t < tau ? v * t - 0.5f * a * t * t : sTau + vt * (t - tau);
+            float vf = t < tau ? v - a * t : vt;
+            float gap = (d - s) - (lead.D - lead.Travel(t)) - Math.Max(0f, leaderLength);
+            return gap >= Required(vf, lead.SpeedAt(t), v, leaderLength, stockGap, minGap, bLeader, bFollower, zone, firm);
+        }
+
+        /// <summary>The required gap (m) at follower speed <paramref name="vt"/> behind a leader at <paramref name="vl"/>:
+        /// the eased gap where gentle easing reaches it (a firm follower: the full gap), floored at the crash-free gap.
+        /// "Use the game's following distance" OFF (fixed gap G): G plus the same closing term as the crash-free gap,
+        /// (vt² - vl²) / (2 * <see cref="ZipStock.FirmBrake"/>), so a faster follower arriving at G can still shed its
+        /// speed difference without closing under G after the merge point.</summary>
+        private static float Required(float vt, float vl, float v, float leaderLength, bool stockGap, float minGap,
+            float bLeader, float bFollower, float zone, bool firm)
+        {
+            float g = Math.Max(ZoneGap(firm ? FullGap(stockGap, minGap, vt, vl) : EaseGap(stockGap, minGap, vt, vl, bLeader, bFollower),
+                zone, v, leaderLength, GentleRate), FloorGap(stockGap, vt, vl));
+            return stockGap ? g : g + Math.Max(0f, vt * vt - vl * vl) / (2f * ZipStock.FirmBrake);
+        }
+
+        /// <summary>
+        /// JR-T-077d (N1, design points 2-4): one plan step of a car's eased speed v_e toward its necessary speed
+        /// <paramref name="need"/>: falling, at (v_e - need) / <see cref="Horizon"/>, at most <paramref name="ceiling"/> (the
+        /// "Strongest braking for merging" setting, below hard braking): a small correction is soft, a big one firm, and no
+        /// fixed rate; rising, at once (never held lower than necessary). v_e never sits more than the release margin above
+        /// the car's own speed (so a car held lower by the game reacts at once). Released (<see cref="TurnLogic.None"/>) when
+        /// the necessary speed reaches the lane limit or v + <see cref="ReleaseMargin"/>; a car not yet eased starts only
+        /// where it would be capped (the JR-T-068f entry rule).
+        /// </summary>
+        public static float Reach(ZipEase ease, long id, float need, float v, float limit, float dt, float ceiling, float period)
+        {
+            float margin = ReleaseMargin(period);
+            v = Math.Max(0f, v);
+            need = Math.Max(0f, need);
+            if (need >= limit || need >= v + margin)
+            {
+                ease.Release(id);
+                return TurnLogic.None;
+            }
+            if (!ease.TryGetEased(id, out float ve)) ve = v;
+            ve = Math.Min(ve, v + margin);
+            ve = Approach(ve, need, ceiling, dt);
+            ease.SetEased(id, ve);
+            return ve;
+        }
+
+        /// <summary>JR-T-077d: v_e after <paramref name="dt"/> s toward <paramref name="need"/>: up at once, down at
+        /// (v_e - need) / <see cref="Horizon"/>, at most <paramref name="ceiling"/> m/s², never below need.</summary>
+        public static float Approach(float ve, float need, float ceiling, float dt)
+        {
+            if (need >= ve) return need;
+            float a = Math.Min(Math.Max(0f, ceiling), (ve - need) / Horizon);
+            return Math.Max(need, ve - a * Math.Max(0f, dt));
         }
 
         /// <summary>
@@ -289,6 +477,7 @@ namespace JunctionRules.Zipper
         /// limit² / (2 rate), at most <see cref="PreZoneMax"/>. Only where the road goes on: the scan still stops at the first
         /// upstream junction (ZipZone.Walk), so a zone cut short by a junction gets no lead-in.
         /// </summary>
+        /// <remarks>JR-T-077d: callers pass <see cref="GentleRate"/> (the lead-in length is unchanged by the N1 planner).</remarks>
         public static float PreZone(float limit, float rate) =>
             rate <= 0f || !(limit > 0f) ? 0f : Math.Min(PreZoneMax, limit * limit / (2f * rate));
 

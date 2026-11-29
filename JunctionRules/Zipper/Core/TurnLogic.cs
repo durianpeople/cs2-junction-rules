@@ -643,9 +643,11 @@ namespace JunctionRules.Zipper
         private bool Committed(int a, int w)
         {
             float va = V(a), da = D(a);
-            float stop = (float)Math.Sqrt(2f * ZipStock.FirmBrake * Math.Max(0f, da - ZipStock.StandstillGap));
+            // JR-T-077d: firm = the braking ceiling ("Strongest braking for merging", m_A; default ZipStock.FirmBrake)
+            float firm = m_A > 0f ? m_A : ZipStock.FirmBrake;
+            float stop = (float)Math.Sqrt(2f * firm * Math.Max(0f, da - ZipStock.StandstillGap));
             float vw = Math.Max(V(w), (float)Math.Sqrt(2f * WaitLaunch * Math.Max(0f, D(w))));
-            float behind = ZipPlanner.Target(ZipPlanner.Gap(da, D(w), Len(w)), vw, ZipStock.StandstillGap, ZipStock.FirmBrake);
+            float behind = ZipPlanner.Target(ZipPlanner.Gap(da, D(w), Len(w)), vw, ZipStock.StandstillGap, firm);
             return va > Math.Max(stop, behind) + CommitEps;
         }
 
@@ -743,9 +745,11 @@ namespace JunctionRules.Zipper
             float g = ZipPlanner.FullGap(m_StockGap, m_G, V(f), V(l));
             int lane = f >> 20;
             float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
-            g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), m_A);
+            // JR-T-077d: the 073 lock rule keeps its gentle reference (ZipPlanner.GentleRate, the 1.11.x default easing
+            // rate); the braking setting (m_A) is now the N1 ceiling, not a lock criterion
+            g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), ZipPlanner.GentleRate);
             gap += ZipPlanner.Shift(D(f), zone, g, Len(l)) + LevelBand;
-            return V(f) <= ZipPlanner.Target(gap, V(l), g, m_A) + FeasibleEps;
+            return V(f) <= ZipPlanner.Target(gap, V(l), g, ZipPlanner.GentleRate) + FeasibleEps;
         }
 
         /// <summary>True when the order already puts <paramref name="from"/> before <paramref name="to"/> (lane order or
