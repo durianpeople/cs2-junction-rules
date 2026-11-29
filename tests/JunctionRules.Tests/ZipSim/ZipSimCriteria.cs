@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using JunctionRules.Zipper;
 
 namespace JunctionRules.Tests.ZipSim
 {
@@ -35,6 +36,51 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Seed offsets whose merge events are pooled for the merge-gap criterion (base seed + 3 extra; the same
         /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
         public static readonly int[] GapSeedOffsets = { 0, 100, 200, 300 };
+
+        /// <summary>Criterion change 9 (owner O3): a zipper cross-lane merge sample may sit this far (m) below the crash-free
+        /// minimum of its pair before it counts as below.</summary>
+        public const float CrashFreeTolerance = 0.3f;
+        /// <summary>Criterion change 9: share of pooled zipper cross-lane samples allowed below the crash-free minimum - tolerance (p1).</summary>
+        public const double CrashFreeShare = 0.01;
+
+        /// <summary>
+        /// Criterion change 9 (main decision 29 Nov, owner O3; replaces the merge-gap-vs-stock-following criterion of changes
+        /// 1/2/4/5/6): per zipper CROSS-lane merge sample (follower speed vF, leader speed vL, bumper gap at the follower's
+        /// crossing, seen basis), the gap must be >= the crash-free minimum ZipStock.CrashFreeGap(vF, vL) = stock standstill
+        /// distance 1.4 m + max(0, (vF² - vL²) / (2 * 2.5)) less 0.3 m; at most 1% of the samples pooled over
+        /// <see cref="GapSeedOffsets"/> may be below (p1). No samples = pass.
+        /// </summary>
+        public static List<string> MergeGapVsCrashFree(IList<Metrics> cur)
+        {
+            var f = new List<string>();
+            int n = 0, below = 0;
+            float worst = float.MaxValue;
+            foreach (Metrics m in cur)
+                foreach (var e in m.MergeSamples)
+                {
+                    if (e.Same) continue;
+                    n++;
+                    float d = e.Gap - ZipStock.CrashFreeGap(e.V, e.LeaderV);
+                    worst = Math.Min(worst, d);
+                    if (d < -CrashFreeTolerance) below++;
+                }
+            if (n > 0 && below > CrashFreeShare * n)
+                f.Add(string.Format(CultureInfo.InvariantCulture, "merge gap below the crash-free minimum - 0.3 m in {0} of {1} cross-lane samples ({2:0.0%} > 1%; worst {3:0.00} m)",
+                    below, n, (double)below / n, worst));
+            return f;
+        }
+
+        /// <summary>Report (criterion change 9): pooled zipper cross-lane samples, share below the crash-free minimum - 0.3 m.</summary>
+        public static string CrashFreeTable(IList<Metrics> cur)
+        {
+            int n = 0, below = 0;
+            var d = new List<float>();
+            foreach (Metrics m in cur)
+                foreach (var e in m.MergeSamples)
+                    if (!e.Same) { n++; float x = e.Gap - ZipStock.CrashFreeGap(e.V, e.LeaderV); d.Add(x); if (x < -CrashFreeTolerance) below++; }
+            return n == 0 ? "crash-free: no cross-lane samples" : string.Format(CultureInfo.InvariantCulture,
+                "crash-free: gap - minimum p1 {0:0.00} / p10 {1:0.00} / min {2:0.00} m; below-0.3 {3} of {4} ({5:0.0%})", Quantile(d, 0.01), Quantile(d, 0.1), Quantile(d, 0), below, n, (double)below / n);
+        }
 
         /// <summary>Criterion change 8 (owner F1): other-lane cars allowed to cross the merge during one wait of a lane's front
         /// car (slow below ZipSimulator.StarveSpeed within ZipSimulator.StarveWithin): strict one for one.</summary>
@@ -198,7 +244,9 @@ namespace JunctionRules.Tests.ZipSim
             // as close as the game allows, never closer (main decision 29 Nov, replaces "too-close events <= baseline"): per
             // follower-speed bin the zipper's cross-lane merge-gap p10 is at least the zipper-off run's same-lane following-gap
             // p10 - 0.5 m, seeds pooled (decision 2). The stock-tightest formula (tc) stays a reported column only: stock following itself scores below it.
-            f.AddRange(MergeGapVsStock(s, curGap ?? new[] { cur }, offGap ?? new[] { off }));
+            // criterion change 9 (main decision 29 Nov, owner O3) replaces it: cross-lane merge gaps vs the crash-free minimum
+            // (MergeGapVsStock stays for the report table only)
+            f.AddRange(MergeGapVsCrashFree(curGap ?? new[] { cur }));
             // never side by side at the merge, on every pooled seed (main decision 29 Nov, 3)
             IList<Metrics> all = curGap ?? new[] { cur };
             for (int i = 0; i < all.Count; i++)

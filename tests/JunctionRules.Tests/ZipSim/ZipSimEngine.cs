@@ -170,8 +170,9 @@ namespace JunctionRules.Tests.ZipSim
         /// decision 29 Nov, 4: only following pairs are the stock reference). RuleGap: the game's own following gap for the
         /// pair's speeds (ZipStock.StockGapFor: the planner's full-gap function at the follower's speed), the fallback reference
         /// (main decision 29 Nov, 5). Reach: the gap the follower can open from level over its zone at the easing rate
-        /// (ZipPlanner.ZoneReach, the R3 opening, = ZoneGap with an unlimited full gap before the JR-T-077b floor), the short-zone cap on the reference (decision 6).</summary>
-        public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap, float Reach)> MergeSamples = new List<(float, float, bool, bool, float, float)>();
+        /// (ZipPlanner.ZoneReach, the R3 opening, = ZoneGap with an unlimited full gap before the JR-T-077b floor), the short-zone cap on the reference (decision 6).
+        /// LeaderV: the leader's speed at the sample (criterion change 9: crash-free minimum for the pair).</summary>
+        public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap, float Reach, float LeaderV)> MergeSamples = new List<(float, float, bool, bool, float, float, float)>();
         public double StallVehSec;
         /// <summary>Criterion change 8 (owner O1): per car through the merge, entry speed into the zone minus its lowest speed in
         /// the zone (m/s).</summary>
@@ -799,7 +800,7 @@ namespace JunctionRules.Tests.ZipSim
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
                         M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking),
-                            ZipPlanner.ZoneReach(m_S.Zone, vNew, l.Type.Length, m_S.Rate)));
+                            ZipPlanner.ZoneReach(m_S.Zone, vNew, l.Type.Length, m_S.Rate), l.V));
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; }
                     }
                 }
