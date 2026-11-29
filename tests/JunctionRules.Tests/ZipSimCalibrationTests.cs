@@ -41,6 +41,19 @@ namespace JunctionRules.Tests
             var arrivals = ZipSimCalibration.Arrivals(ZipSimCalibration.GroupCars(s.ConvertAll(x => { x.D -= 100f; return x; })), 2, s[0].T, 5f);
             Check(arrivals[0].Count + arrivals[1].Count == 3 && Math.Abs(arrivals[la][0].T - 5f) < 1e-4f, "zipsim calib: arrivals per lane from the first sample");
 
+            // node lanes: a faster target lifts cars above the source limit only once they are on the node lane
+            var node = new ScenarioSpec
+            {
+                Name = "node_lanes", Lanes = new[] { new LaneSpec { Rate = 0.1f, Limit = 10f, SpawnSpeed = 10f, Length = 200f } },
+                TargetLimit = 30f, NodeFrom = 40f, Duration = 120f, Warmup = 0f, Seed = 3,
+            };
+            var nw = new StringWriter();
+            new ZipSimulator(node, false, nw).Run();
+            List<TrajSample> ns = ZipSimCalibration.Parse(nw.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            bool upstreamCapped = ns.TrueForAll(x => x.D <= 40f || x.V <= 10.001f);
+            bool nodeFaster = ns.Exists(x => x.D <= 0f && x.D > -10f && x.V > 15f) && ns.TrueForAll(x => x.D <= -10f || x.V <= 20.001f);
+            Check(upstreamCapped && nodeFaster, "zipsim engine: node lane limit = lerp(source, target, 0.5), applied only on the node lane");
+
             string rec = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB");
             if (!string.IsNullOrEmpty(rec) && File.Exists(rec)) ZipSimCalibrate(rec);
         }
@@ -68,18 +81,25 @@ namespace JunctionRules.Tests
             double t0 = double.MaxValue, t1 = 0;
             foreach (TrajSample x in all) { t0 = Math.Min(t0, x.T); t1 = Math.Max(t1, x.T); }
             const float offset = 30f;   // simulator warm-up before the first recorded frame
-            // the site's speed limit (m/s): JR_ZIPSIM_CALIB_LIMIT, default 100 km/h (the 02:28 recording reaches 27.4 m/s
-            // at the merge, so the lanes there are not 50 km/h)
-            float limit = float.TryParse(Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_LIMIT"), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out float lim) ? lim : 100f / 3.6f;
+            // the site's lanes (m/s, m), each overridable by environment:
+            //  JR_ZIPSIM_CALIB_SOURCE    source edge lanes; default 80 km/h (live read 29 Nov: RoadBuilder "Highway H-XX-|H 12m
+            //                            80kph", speedLimit 160 = 2 x km/h)
+            //  JR_ZIPSIM_CALIB_TARGET    target edge lane; default 120 km/h. NOT read live: the recording reaches 27.4 m/s on
+            //                            the node lanes, and the node limit is lerp(source, target, 0.5), so the target must be
+            //                            >= 32.6 m/s; 120 km/h is the vanilla value that fits. Confirm via the bridge.
+            //  JR_ZIPSIM_CALIB_NODE      node lane limit; default the game's lerp (<0)
+            //  JR_ZIPSIM_CALIB_NODE_FROM where the node lanes start before the merge point; default 30 m (the recording's
+            //                            first distance band whose speeds exceed the source limit). Confirm via the bridge.
+            float source = Env("JR_ZIPSIM_CALIB_SOURCE", 80f / 3.6f), target = Env("JR_ZIPSIM_CALIB_TARGET", 120f / 3.6f);
+            float nodeLimit = Env("JR_ZIPSIM_CALIB_NODE", -1f), nodeFrom = Env("JR_ZIPSIM_CALIB_NODE_FROM", 30f);
             var arrivals = ZipSimCalibration.Arrivals(group, 2, t0, offset);
             var frames = new HashSet<uint>();
             foreach (TrajSample x in all) frames.Add((uint)Math.Round((x.T - t0 + offset) * 60.0));
             var spec = new ScenarioSpec
             {
                 Name = "calib_replay", Description = "replay of the recorded arrivals",
-                Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = limit }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = limit } },
-                TargetLimit = limit, Zone = 150f, Duration = (float)(t1 - t0) + offset + 1f, Warmup = 0f, Seed = 22,
+                Lanes = new[] { new LaneSpec { Arrivals = arrivals[0], Length = 220f, Limit = source }, new LaneSpec { Arrivals = arrivals[1], Length = 220f, Limit = source } },
+                TargetLimit = target, NodeLimit = nodeLimit, NodeFrom = nodeFrom, Zone = 150f, Duration = (float)(t1 - t0) + offset + 1f, Warmup = 0f, Seed = 22,
             };
             var sw = new StringWriter();
             bool zipper = Environment.GetEnvironmentVariable("JR_ZIPSIM_CALIB_OFF") != "1";   // 1 = replay with the zipper off
@@ -108,5 +128,9 @@ namespace JunctionRules.Tests
                 Duration = 200f, Warmup = 0f, Seed = 21,
             };
         }
+
+        private static float Env(string name, float fallback) =>
+            float.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float v) ? v : fallback;
     }
 }

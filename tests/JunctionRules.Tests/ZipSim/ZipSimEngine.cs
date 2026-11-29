@@ -105,6 +105,15 @@ namespace JunctionRules.Tests.ZipSim
         public float Zone = 120f;          // zone length = min(plan from, distance to the first upstream junction)
         public float Overlap = 10f;        // physical side-by-side merge area beyond the planner's merge point (m)
         public float TargetLimit = 13.89f;
+        /// <summary>Distance before the merge point where the source NODE lanes start (the planner's MergeStart * node lane
+        /// length). Below 0 the node lanes are not modelled: the source edge lane runs to the merge point and the target limit
+        /// applies past it. When set, a car drives on the node lane from here to the end of the overlap with the node lane's own
+        /// limit (IterateFirstLane), the planner reads the node lane's limit (ZipperPlannerSystem rt.Limit = the source node
+        /// lane's CarLane.m_SpeedLimit) and the overlap check uses it.</summary>
+        public float NodeFrom = -1f;
+        /// <summary>The node lanes' speed limit (m/s). Below 0: the game's default, lerp(source edge, target edge, 0.5)
+        /// (LaneSystem.CreateNodeLane, CarLane.m_DefaultSpeedLimit).</summary>
+        public float NodeLimit = -1f;
         public float Exit = 250f;          // target lane length after the overlap
         public float Duration = 300f;      // s
         public float Warmup = 30f;         // s, metrics start after it
@@ -244,7 +253,7 @@ namespace JunctionRules.Tests.ZipSim
             for (int i = 0; i < n; i++)
             {
                 m_LaneCars[i] = new List<SimCar>();
-                m_Limit[i] = s.Lanes[i].Limit;
+                m_Limit[i] = s.NodeFrom >= 0f ? NodeLimitOf(i) : s.Lanes[i].Limit;
                 m_Pending[i] = new Queue<float>(SpawnTimes(s.Lanes[i], s.Duration));
                 m_PendingAt[i] = new Queue<(float, float)>();
                 if (s.Lanes[i].Arrivals != null)
@@ -462,9 +471,21 @@ namespace JunctionRules.Tests.ZipSim
                 if (verdict.Cap < float.MaxValue) max = Math.Min(max, Math.Max(verdict.Cap, lo));
             }
             // lane speed limit (IterateFirstLane: if driveSpeed < max: max = Clamp(driveSpeed, range))
-            float limit = c.D > 0f ? LaneLimit(c) : m_S.TargetLimit;
+            bool node = m_S.NodeFrom >= 0f;
+            float limit = c.D > 0f && (!node || c.D > m_S.NodeFrom) ? LaneLimit(c)
+                : node && c.D > -m_S.Overlap ? NodeLimitOf(c.Lane) : m_S.TargetLimit;
             float drive = Math.Min(limit, c.Type.MaxSpeed);
             if (drive < max) max = ZipSimGame.Clamp(drive, lo, hi);
+            // a lower limit on the next lane (IterateNextLane: num3 = max(driveSpeed, GetMaxBrakingSpeed(distance, driveSpeed,
+            // m_TimeStep)); a higher one has no effect until the car is on that lane)
+            if (node && c.D > m_S.NodeFrom)
+            {
+                float nextDrive = Math.Min(NodeLimitOf(c.Lane), c.Type.MaxSpeed);
+                float vn = Math.Max(nextDrive, ZipStock.BrakingSpeed(c.Type.Braking, c.D - m_S.NodeFrom, nextDrive, ZipSimGame.TimeStep));
+                if (vn < max) max = ZipSimGame.Clamp(vn, lo, hi);
+            }
+            // the overlaps belong to the node lane: CheckOverlappingLanes gets that lane's limit
+            float overlapLimit = node ? NodeLimitOf(c.Lane) : limit;
             // the car ahead on its path (CheckCurrentLane -> UpdateMaxSpeed)
             SimCar lead = Leader(c);
             if (lead != null)
@@ -488,9 +509,12 @@ namespace JunctionRules.Tests.ZipSim
                 }
             }
             // the merge (CheckOverlappingLanes on the overlap of the source lanes)
-            if (c.D > 0f) max = MergeCheck(c, v, lo, hi, safeTs, limit, max, distOffset);
+            if (c.D > 0f) max = MergeCheck(c, v, lo, hi, safeTs, overlapLimit, max, distOffset);
             return max;
         }
+
+        private float NodeLimitOf(int lane) =>
+            m_S.NodeLimit >= 0f ? m_S.NodeLimit : 0.5f * (m_S.Lanes[lane].Limit + m_S.TargetLimit);
 
         private float LaneLimit(SimCar c)
         {

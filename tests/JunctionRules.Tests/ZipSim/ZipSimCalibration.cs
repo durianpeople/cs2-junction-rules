@@ -98,10 +98,27 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Only the cars that reach the merge point (d &lt;= 5 m): the cars of the zipper group, as the planner sees them.</summary>
         public static List<TrajSample> GroupCars(List<TrajSample> samples)
         {
+            var last = new Dictionary<string, TrajSample>();
             var pass = new HashSet<string>();
-            foreach (TrajSample s in samples) if (s.D <= 5f) pass.Add(s.Car);
+            foreach (TrajSample s in samples)
+            {
+                if (s.D <= PassAt) pass.Add(s.Car);
+                if (!last.TryGetValue(s.Car, out TrajSample l) || s.T > l.T) last[s.Car] = s;
+            }
+            foreach (TrajSample l in last.Values) if (LeavesPastMerge(l)) pass.Add(l.Car);
             return samples.FindAll(s => pass.Contains(s.Car) && s.Lane >= 0);
         }
+
+        /// <summary>The merge point the group and flow are measured at (m).</summary>
+        public const float PassAt = 5f;
+        /// <summary>The longest sampling step (s): the recorder writes every 16-18 frames.</summary>
+        public const double MaxStep = 18.0 / 60.0;
+
+        /// <summary>
+        /// A car whose last sample is short of the merge point but whose next step would cross it: at 27 m/s a car moves about
+        /// 8 m per 17-frame sample, so it can leave the recorded area (d >= 0) without a sample inside d &lt;= 5.
+        /// </summary>
+        private static bool LeavesPastMerge(TrajSample last) => last.D > PassAt && last.D - last.V * MaxStep <= PassAt;
 
         /// <summary>
         /// The recorded arrivals per lane (calibration replay): each group car's first sample as (time since the recording's
@@ -146,8 +163,9 @@ namespace JunctionRules.Tests.ZipSim
                     if (dt <= 0 || dt > 1.0) continue;
                     double a = (l[i].V - l[i - 1].V) / dt;
                     if (a > 0) acc.Add(a); else if (a < 0) dec.Add(-a);
-                    if (l[i - 1].D > 5f && l[i].D <= 5f) passed++;
+                    if (l[i - 1].D > PassAt && l[i].D <= PassAt) passed++;
                 }
+                if (l.Count > 1 && l[0].D > PassAt && LeavesPastMerge(l[l.Count - 1])) passed++;
             }
             var spacing = new List<double>();
             foreach (var m in byT.Values)
