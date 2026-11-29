@@ -221,7 +221,7 @@ namespace JunctionRules.Zipper
         /// <paramref name="adjusted"/> = it differs from the request.</summary>
         public static float SetLookAhead(double requested, out bool adjusted)
         {
-            float used = ZipperLimits.LookAhead((float)requested);
+            float used = ZipperLimits.LookAhead((float)System.Math.Max(-1e6, System.Math.Min(1e6, requested)));   // a huge request is the range end, not the default (float overflow = infinity)
             adjusted = used != requested;
             return used;
         }
@@ -229,7 +229,7 @@ namespace JunctionRules.Zipper
         /// <summary>JR-T-084: the arrow interval ZipperSet stores (clamped 10-100, whole metres).</summary>
         public static float SetArrowInterval(double requested, out bool adjusted)
         {
-            float used = ZipperLimits.ArrowInterval((float)requested);
+            float used = ZipperLimits.ArrowInterval((float)System.Math.Max(-1e6, System.Math.Min(1e6, requested)));
             adjusted = used != requested;
             return used;
         }

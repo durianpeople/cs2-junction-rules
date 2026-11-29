@@ -13,7 +13,7 @@ namespace JunctionRules.Zipper
     /// Switches the zipper tool on and off: the toolbar button (UI module JunctionRules.mjs: trigger "JunctionRules"/
     /// "toggleZipperTool", reads "JunctionRules"/"zipperToolActive"), the rebindable shortcut (default Ctrl+M) and the Options button.
     /// The shortcut is enabled only in a city or the editor (Junction Rules' YellowBoxUISystem pattern).
-    /// JR-T-084: the zipper panel (UI module: the game's DraggablePanel + IntInput) reads "zipperSelected",
+    /// JR-T-084: the zipper panel (UI module: the game's DraggablePanel + TextInput) reads "zipperSelected",
     /// "zipperLookAhead", "zipperArrowInterval", "zipperSelectedLabel" and the limits "zipper{LookAhead,ArrowInterval}{Min,Max}"; it calls
     /// "setZipperLookAhead"/"setZipperArrowInterval" (typed value, int m) and "stepZipperLookAhead"/"stepZipperArrowInterval"
     /// (direction +1/-1, fine = Shift). The tool applies them to its selected zipper in its next frame (ZipperEdit.SetValues).

@@ -110,6 +110,7 @@ namespace JunctionRules.Tests
                 Check(!ZipperApiLogic.ParseSet(bad, out _, out why) && !string.IsNullOrEmpty(why), "set refused: " + bad + " -> " + why);
             Check(ZipperApiLogic.SetLookAhead(180, out bool adj) == 180f && !adj, "set: 180 m kept");
             Check(ZipperApiLogic.SetLookAhead(400, out adj) == 250f && adj && ZipperApiLogic.SetLookAhead(10, out adj) == 50f && adj, "set: look-up clamped to 50-250 (adjusted)");
+            Check(ZipperApiLogic.SetLookAhead(1e300, out adj) == 250f && adj && ZipperApiLogic.SetArrowInterval(-1e300, out adj) == 10f && adj, "set: a huge request clamps to the range end (review fix)");
             Check(ZipperApiLogic.SetLookAhead(123.4, out adj) == 123f && adj, "set: look-up rounded to whole metres (adjusted)");
             Check(ZipperApiLogic.SetArrowInterval(25, out adj) == 25f && !adj && ZipperApiLogic.SetArrowInterval(5, out adj) == 10f && adj && ZipperApiLogic.SetArrowInterval(500, out adj) == 100f && adj, "set: interval clamped to 10-100");
             Check(ZipperMessages.AfterSet(true, 180f, 30f) == "Zipper updated: look-up distance 180 m, arrows every 30 m." && ZipperMessages.AfterSet(false, 120f, 25f).StartsWith("No change: "), "set: texts");
