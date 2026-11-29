@@ -43,6 +43,7 @@ namespace JunctionRules.Tests
                 Console.WriteLine($"zipsim: {s.Name,-20} | off | {off.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | cur | {cur.Row()}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | starvation (gated: <= 1 pass per other lane per wait; per lane longest slow front-car wait within {ZipSimulator.StarveWithin:0} m / most other-lane cars past during it; seeds pooled max) | off {StarvePooled(offGap)} | cur {StarvePooled(curGap)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | fast-lane stops while the ordered leader moves > 2 m/s (gated in b, criterion change 10) | cur {cur.FastStopsBehindMoving}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.SpeedTable(cur, off)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | (info) flips/car past the merge point: off {off.FlipsAfterMean:0.00} of {off.FlipsMean:0.00} | cur {cur.FlipsAfterMean:0.00} of {cur.FlipsMean:0.00}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.CrashFreeTable(curGap)} (gated, criterion change 9)");

@@ -203,6 +203,10 @@ namespace JunctionRules.Tests.ZipSim
         /// <summary>Criterion change 8b (main 29 Nov, round robin): per lane, the most cars of any ONE other lane that crossed
         /// during one wait of its front car (two lanes: = StarvePass).</summary>
         public int[] StarvePassPerLane = new int[0];
+        /// <summary>Criterion change 10 (main 29 Nov, owner closest-first): cars of a lane without a slow stretch (a fast lane)
+        /// that came to a stop (speed fell below 1 m/s) before the merge point while their leader in the merge order moved
+        /// faster than 2 m/s (zipper runs only: the zipper-off run has no merge order).</summary>
+        public int FastStopsBehindMoving;
         /// <summary>Per lane: sum and count of the waiting front car's speed samples (crawl speed while waiting).</summary>
         public double[] WaitSpeedSum = new double[0];
         public int[] WaitSpeedN = new int[0];
@@ -784,6 +788,12 @@ namespace JunctionRules.Tests.ZipSim
                     c.MinV = Math.Min(c.MinV, Math.Min(c.V, vNew));
                 }
                 TrackStarve(c, vNew);
+                // criterion change 10: a fast-lane car stopping while its ordered leader still moves
+                if (m_Zipper && c.D > 0f && c.V >= FastStopSpeed && vNew < FastStopSpeed && !(m_S.Lanes[c.Lane].SlowLimit > 0f))
+                {
+                    SimCar leader = OrderedLeader(c.Id);
+                    if (leader != null && leader.V > FastStopLeaderSpeed) M.FastStopsBehindMoving++;
+                }
             }
             float before = c.D;
             c.V = vNew;
@@ -845,6 +855,34 @@ namespace JunctionRules.Tests.ZipSim
 
         /// <summary>Main decision 29 Nov (7): car <paramref name="a"/> is ahead of car <paramref name="b"/> in the current merge
         /// order (the planner's last order over its lane lists), or is b's locked leader. Zipper off: false.</summary>
+        /// <summary>Criterion change 10 thresholds: a stop is below 1 m/s; the ordered leader counts as moving above 2 m/s.</summary>
+        public const float FastStopSpeed = 1f, FastStopLeaderSpeed = 2f;
+
+        /// <summary>The car just before <paramref name="id"/> in the current merge order (null: first in order, not in it, or zipper off).</summary>
+        private SimCar OrderedLeader(long id)
+        {
+            if (!m_Zipper) return null;
+            int n = m_Ids.Length;
+            int[] idx = new int[n];
+            long prev = 0;
+            for (int s = 0; s < m_Zip.Order.Count; s++)
+            {
+                int lane = m_Zip.Order[s];
+                if (lane < 0 || lane >= n) continue;
+                int k = idx[lane]++;
+                if (k >= m_Ids[lane].Count) continue;
+                long cur = m_Ids[lane][k];
+                if (cur == id)
+                {
+                    if (prev == 0) return null;
+                    foreach (SimCar c in m_Cars) if (c.Id == prev) return c;
+                    return null;
+                }
+                prev = cur;
+            }
+            return null;
+        }
+
         private bool OrderedBefore(long a, long b)
         {
             if (!m_Zipper) return false;

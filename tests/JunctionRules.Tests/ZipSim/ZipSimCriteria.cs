@@ -220,16 +220,21 @@ namespace JunctionRules.Tests.ZipSim
             CultureInfo ci = CultureInfo.InvariantCulture;
             bool dense = s.Name.StartsWith("a_");
             bool stopStart = s.SignalAt >= 0f;
+            // criterion change 10 (main decision 29 Nov, owner ruling 2: always closest-first): in (b) the owner accepts the fast
+            // lane slowing behind crawlers, so throughput, speed loss, stall and time to merge vs stock are report-only there; (b)
+            // is judged on order (0 violations), fairness (starvation), safety (crash-free, min gap, hard brakes) and gentleness
+            // (flips) plus: no fast-lane car stops while its ordered leader still moves (> 2 m/s)
+            bool closestFirstOnly = s.Name.StartsWith("b_");
             double stallMax = stopStart ? off.StallVehSec + StallTolerance : StallTolerance;
-            if (cur.StallVehSec > stallMax)
+            if (!closestFirstOnly && cur.StallVehSec > stallMax)
                 f.Add(string.Format(ci, "upstream stall {0:0.0} veh-s while the merge is free > {1:0.0}", cur.StallVehSec, stallMax));
             double share = dense ? ThroughputShareDense : ThroughputShare;
-            if (cur.Throughput < off.Throughput * share)
+            if (!closestFirstOnly && cur.Throughput < off.Throughput * share)
                 f.Add(string.Format(ci, "throughput {0:0.0}/min < {1:0%} of baseline {2:0.0}", cur.Throughput, share, off.Throughput));
             // main decision 29 Nov (7): overtakes split. Order violations (a car passes one ahead of it in the merge order or
             // its locked leader: the owner's no-overtaking rule) <= max(1, 2% of cars) everywhere; position passes (the passer
             // was the ordered leader: a feasibility reversal) <= the zipper-off baseline's overtakes everywhere.
-            double maxViolations = Math.Max(1.0, OvertakesPerCar * cur.Through);
+            double maxViolations = closestFirstOnly ? 0.0 : Math.Max(1.0, OvertakesPerCar * cur.Through);
             if (cur.OrderViolations > maxViolations)
                 f.Add(string.Format(ci, "overtakes in zone (order violations) {0} > {1:0}", cur.OrderViolations, maxViolations));
             if (cur.PositionPasses > off.Overtakes)
@@ -256,7 +261,7 @@ namespace JunctionRules.Tests.ZipSim
             double churn = cur.Minutes > 0 ? (cur.LocksDropped + cur.LocksReversed) / cur.Minutes : 0;
             if (churn > ChurnPerMinute)
                 f.Add(string.Format(ci, "lock churn {0:0.0}/min (dropped {1}, reversed {2}) > {3}", churn, cur.LocksDropped, cur.LocksReversed, ChurnPerMinute));
-            if (cur.MeanTravel > off.MeanTravel * TravelFactor + TravelSlack)
+            if (!closestFirstOnly && cur.MeanTravel > off.MeanTravel * TravelFactor + TravelSlack)
                 f.Add(string.Format(ci, "mean time to merge {0:0.0} s > baseline {1:0.0} s * 1.1 + 1", cur.MeanTravel, off.MeanTravel));
             // criterion change 8 (main decision 29 Nov, owner F1 + O1 + O2):
             // (1) starvation: during one wait of a lane's front car (slow < 3 m/s within 30 m), at most 1 other-lane car crosses
@@ -274,7 +279,7 @@ namespace JunctionRules.Tests.ZipSim
             // (O1 a) the stall check above counts cars anywhere before the merge point (ZipSimulator.StallBeyond = 0)
             // (O1 b) per-car speed loss in the zone (entry speed - lowest speed): zipper p90 <= zipper-off p90
             float lossCur = Quantile(cur.SpeedLoss, 0.9), lossOff = Quantile(off.SpeedLoss, 0.9);
-            if (lossCur > lossOff)
+            if (!closestFirstOnly && lossCur > lossOff)
                 f.Add(string.Format(ci, "speed loss p90 {0:0.00} m/s > baseline {1:0.00}", lossCur, lossOff));
             // (O2) merge speed median and p10 >= zipper-off - 0.5 m/s; light (c): median >= 90% of the source lane limit
             float medCur = Quantile(cur.MergeSpeeds, 0.5), medOff = Quantile(off.MergeSpeeds, 0.5);
@@ -285,6 +290,8 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "merge speed p10 {0:0.00} m/s < baseline {1:0.00} - 0.5", p10Cur, p10Off));
             if (s.Name.StartsWith("c_") && medCur < LightMergeSpeedShare * s.Lanes[0].Limit)
                 f.Add(string.Format(ci, "light traffic merge speed median {0:0.00} m/s < 90% of the lane limit {1:0.00}", medCur, s.Lanes[0].Limit));
+            if (closestFirstOnly && cur.FastStopsBehindMoving > 0)
+                f.Add(string.Format(ci, "fast-lane stops while the ordered leader moves > 2 m/s: {0} > 0", cur.FastStopsBehindMoving));
             if (cur.Backlog > off.Backlog + 2)
                 f.Add(string.Format(ci, "spawn backlog {0} > baseline {1} + 2 (queue reached the lane start)", cur.Backlog, off.Backlog));
             return f;
