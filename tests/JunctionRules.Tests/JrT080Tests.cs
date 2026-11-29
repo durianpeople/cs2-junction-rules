@@ -3,6 +3,8 @@
 // geometry (Zipper/Core/ZipDivider.cs).
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
 using JunctionRules.Core;
 using JunctionRules.Zipper;
 
@@ -192,6 +194,30 @@ namespace JunctionRules.Tests
                 var r = ZipDivider.Ranges(d, new List<ZipDivider.Lane> { Src(a, 1), Src(b, 2) });
                 Check(Covered(r) > 0.95, "S-curve taper: divider hidden: " + string.Join(" ", r));
             }
+        }
+
+        private static void JrT080RepoTests()
+        {
+            string root = RepoRoot();
+            Check(root != null, "repo root found");
+            if (root == null) return;
+            string src = Path.Combine(root, "JunctionRules");
+            string sys = StripComments(File.ReadAllText(Path.Combine(src, "Zipper", "ZipperMarkingSystem.cs")));
+            var writes = new Regex(@"\b(AddComponent|RemoveComponent|AddBuffer|SetComponentData|SetBuffer|CreateEntity|DestroyEntity|EntityCommandBuffer|GetBuffer<[^>]+>\([^)]*\bfalse\b)");
+            Check(!writes.IsMatch(sys), "zipper marking system writes no entity (the hider writes the render-side cut)");
+            Check(sys.Contains("YellowBoxPaintSystem.RequestZipperMarkings(") && Regex.IsMatch(sys, @"ZipperOptions\.On && Mod\.Settings != null && Mod\.Settings\.ZipperHideMergeLine"), "goes through the shared hider; only while the zipper switch and the setting are on");
+            Check(sys.Contains("ZipperStore.Changed += OnStoreChanged") && sys.Contains("ComponentType.ReadOnly<Updated>()") && sys.Contains("kRecheckFrames"), "updates on link change, zipper node edit and a slow recheck");
+            Check(sys.Contains("em.GetBuffer<SubLane>(node, true)") && !sys.Contains("GetBuffer<SubLane>(edge"), "only the zipper node's own lanes (never the road segments)");
+            Check(sys.Contains("ZipDivider.Ranges("), "selection by geometry (Zipper/Core/ZipDivider.cs)");
+            string reg = StripComments(File.ReadAllText(Path.Combine(src, "Zipper", "ZipperRegistration.cs")));
+            Check(reg.Contains("updateSystem.UpdateAt<ZipperMarkingSystem>(SystemUpdatePhase.PreCulling);"), "registered with the zipper module");
+            string hider = StripComments(File.ReadAllText(Path.Combine(src, "Paint", "MarkingHider.cs")));
+            Check(Regex.IsMatch(hider, @"private void RunZipper[\s\S]*?IsMarkingLane\(em, lane\)[\s\S]*?em\.HasBuffer<CutRange>\(lane\)\) \{ foreignLanes\+\+; continue; \}[\s\S]*?m_Ledger\.Sync\(w, MarkingOwner\.Zipper,"), "zipper owner: same marking-lane filter and foreign rule, own ledger owner");
+            string paint = StripComments(File.ReadAllText(Path.Combine(src, "Paint", "YellowBoxPaintSystem.cs")));
+            Check(Regex.IsMatch(paint, @"internal static bool RequestZipperMarkings[\s\S]*?s\.m_Hider\.RequestZipperClear\(\)[\s\S]*?s\.m_Hider\.RequestZipper\(lanes\)"), "paint system hands the zipper request to the one hider (one save strip for both owners)");
+            string set = StripComments(File.ReadAllText(Path.Combine(src, "Settings", "JunctionRulesSettings.cs")));
+            Check(Regex.IsMatch(set, @"\[SettingsUISection\(kSection, kZipperGroup\)\]\s*public bool ZipperHideMergeLine \{ get; set; \} = true;") && set.Contains("ZipperHideMergeLine = true;") && set.Contains("\"Hide the lane line in zipper merges\""),
+                "\"Hide the lane line in zipper merges\" in the Zipper section, default on, reset to on");
         }
     }
 }

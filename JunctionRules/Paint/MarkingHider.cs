@@ -35,6 +35,10 @@ namespace JunctionRules.Paint
     /// goes off, painting stops, the paint fails or the mod is disposed. Driving never reads any of this.
     /// Input: groups of world-space straight-sided polygons with the road entities (nodes / edges) whose markings they may
     /// hide; overlapping polygons are fine (ranges merge). Part A feeds merged group polygons through the same call.
+    /// JR-T-080: a second owner, the zipper merges (Zipper/ZipperMarkingSystem.cs), hands explicit lane ranges (the lane
+    /// line between merging lanes, Zipper/Core/ZipDivider.cs) through <see cref="RequestZipper"/>. One ledger holds both
+    /// owners (Core/MarkingLedger.cs, MarkingOwner): the lanes carry the union, and clearing one owner never shows what the
+    /// other still hides. Same filters, same foreign rule, same save strip.
     /// </summary>
     internal sealed class MarkingHider
     {
@@ -50,6 +54,10 @@ namespace JunctionRules.Paint
         private readonly MarkingLedger<Entity> m_Ledger = new MarkingLedger<Entity>();
         private Pending m_Pending;
         private IList<Group> m_PendingGroups;
+        /// <summary>JR-T-080: the zipper owner's request (Apply with <see cref="m_ZipLanes"/>, or Clear).</summary>
+        private Pending m_ZipPending;
+        private IDictionary<Entity, List<MarkingMask.Range>> m_ZipLanes;
+        public int ZipperLanes { get; private set; }
 
         public int LaneCount => m_Ledger.LaneCount;
         public int ObjectCount => m_Ledger.ObjectCount;
@@ -57,13 +65,19 @@ namespace JunctionRules.Paint
         public int ForeignObjects { get; private set; }
 
         /// <summary>True when <see cref="Run"/> has something to do (a request, or cuts / hides of ours to keep).</summary>
-        public bool HasWork => m_Pending != Pending.None || !m_Ledger.IsEmpty;
+        public bool HasWork => m_Pending != Pending.None || m_ZipPending != Pending.None || !m_Ledger.IsEmpty;
 
         /// <summary>Paint system: hide under these groups on the next <see cref="Run"/> (replaces an earlier request).</summary>
         public void RequestApply(IList<Group> groups) { m_Pending = Pending.Apply; m_PendingGroups = groups; }
 
         /// <summary>Paint system: show every marking of ours again on the next <see cref="Run"/> (replaces an earlier request).</summary>
         public void RequestClear() { m_Pending = Pending.Clear; m_PendingGroups = null; }
+
+        /// <summary>JR-T-080, zipper system: cut these marking lane ranges on the next <see cref="Run"/> (replaces its earlier request).</summary>
+        public void RequestZipper(IDictionary<Entity, List<MarkingMask.Range>> lanes) { m_ZipPending = Pending.Apply; m_ZipLanes = lanes; }
+
+        /// <summary>JR-T-080, zipper system: show every lane line the zipper hid again on the next <see cref="Run"/>.</summary>
+        public void RequestZipperClear() { m_ZipPending = Pending.Clear; m_ZipLanes = null; }
 
         /// <summary>
         /// MarkingRenderSystem, once per frame before PreCullingSystem: does the request, else keeps ours in place (after
@@ -77,7 +91,12 @@ namespace JunctionRules.Paint
             IList<Group> groups = m_PendingGroups;
             m_Pending = Pending.None;
             m_PendingGroups = null;
-            if (p == Pending.Clear) { ClearNow(em); return; }
+            Pending zp = m_ZipPending;
+            IDictionary<Entity, List<MarkingMask.Range>> zipLanes = m_ZipLanes;
+            m_ZipPending = Pending.None;
+            m_ZipLanes = null;
+            if (zp != Pending.None) RunZipper(em, zp, zipLanes);
+            if (p == Pending.Clear) { ClearOwner(em, MarkingOwner.Box); return; }
             var w = new EntityWorld(em);
             if (p == Pending.Apply)
             {
@@ -89,7 +108,60 @@ namespace JunctionRules.Paint
                     + $"; {ms:0.000} ms");
                 return;
             }
-            if (!m_Ledger.IsEmpty) m_Ledger.Tick(w);
+            if (zp == Pending.None && !m_Ledger.IsEmpty) m_Ledger.Tick(w);
+        }
+
+        /// <summary>
+        /// JR-T-080: the zipper owner's request. Never throws: a failed apply is logged and the zipper's cuts are taken off
+        /// again (the yellow boxes' cuts stay; their paint is not failed by a zipper problem).
+        /// </summary>
+        private void RunZipper(EntityManager em, Pending zp, IDictionary<Entity, List<MarkingMask.Range>> lanes)
+        {
+            if (zp == Pending.Clear) { ClearOwner(em, MarkingOwner.Zipper); return; }
+            try
+            {
+                var w = new EntityWorld(em);
+                m_Ledger.Tick(w);   // a stripped state goes back first (foreign check below)
+                var want = new Dictionary<Entity, List<MarkingMask.Range>>();
+                int foreignLanes = 0;
+                foreach (var kv in lanes ?? new Dictionary<Entity, List<MarkingMask.Range>>())
+                {
+                    Entity lane = kv.Key;
+                    if (kv.Value == null || kv.Value.Count == 0 || !IsMarkingLane(em, lane)) continue;
+                    if (!m_Ledger.TracksLane(lane) && em.HasBuffer<CutRange>(lane)) { foreignLanes++; continue; }
+                    want[lane] = kv.Value;
+                }
+                m_Ledger.Sync(w, MarkingOwner.Zipper, want, new List<Entity>());
+                bool changed = want.Count != ZipperLanes;
+                ZipperLanes = want.Count;
+                if (changed || foreignLanes > 0)
+                    Mod.log.Info($"zipper merges: lane line between the merging lanes hidden on {want.Count} marking lane(s)"
+                        + (foreignLanes > 0 ? $"; left alone (already cut by the game or a tool): {foreignLanes}" : ""));
+            }
+            catch (Exception e)
+            {
+                try { Mod.log.Error(e, "zipper merges: hiding the lane line between merging lanes failed; showing it again"); } catch { }
+                ClearOwner(em, MarkingOwner.Zipper);
+            }
+        }
+
+        /// <summary>JR-T-080: takes one owner's cuts / hides off (the other owner's stay) and queues the re-render. Never throws.</summary>
+        public void ClearOwner(EntityManager em, int owner)
+        {
+            if (owner == MarkingOwner.Box) { m_Pending = Pending.None; m_PendingGroups = null; ForeignLanes = ForeignObjects = 0; }
+            else { m_ZipPending = Pending.None; m_ZipLanes = null; ZipperLanes = 0; }
+            bool any = m_Ledger.HasOwner(owner);
+            int failed = 0;
+            Exception first = null;
+            try { failed = m_Ledger.ClearOwner(new EntityWorld(em), owner, out first); }
+            catch (Exception e) { failed++; first = e; }
+            if (failed > 0) ClearNow(em);   // never leave a half state: everything back
+            try
+            {
+                if (failed > 0) Mod.log.Error(first, $"{MarkingOwner.Name(owner)}: putting the road markings back failed on {failed} entit(ies); all hidden markings shown again");
+                else if (any) Mod.log.Info($"{MarkingOwner.Name(owner)}: road markings shown again");
+            }
+            catch { }
         }
 
         /// <summary>Removes everything this class added right now and queues the re-render (also after a strip). Never throws.</summary>
@@ -97,6 +169,9 @@ namespace JunctionRules.Paint
         {
             m_Pending = Pending.None;
             m_PendingGroups = null;
+            m_ZipPending = Pending.None;
+            m_ZipLanes = null;
+            ZipperLanes = 0;
             bool any = !m_Ledger.IsEmpty;
             int failed = 0;
             Exception first = null;
@@ -105,8 +180,8 @@ namespace JunctionRules.Paint
             ForeignLanes = ForeignObjects = 0;
             try
             {
-                if (failed > 0) Mod.log.Error(first, $"yellow boxes: putting the road markings back failed on {failed} entit(ies)");
-                else if (any) Mod.log.Info("yellow boxes: road markings under the boxes shown again");
+                if (failed > 0) Mod.log.Error(first, $"yellow boxes / zipper merges: putting the road markings back failed on {failed} entit(ies)");
+                else if (any) Mod.log.Info("yellow boxes / zipper merges: every hidden road marking shown again");
             }
             catch { }
         }
@@ -117,6 +192,9 @@ namespace JunctionRules.Paint
             m_Ledger.Forget();
             m_Pending = Pending.None;
             m_PendingGroups = null;
+            m_ZipPending = Pending.None;
+            m_ZipLanes = null;
+            ZipperLanes = 0;
         }
 
         /// <summary>
@@ -146,7 +224,7 @@ namespace JunctionRules.Paint
             catch { }
         }
 
-        private const string SaveWarning = "THIS SAVE MAY CONTAIN HIDDEN ROAD MARKINGS: switch 'Hide road markings under yellow boxes' off and save again";
+        private const string SaveWarning = "THIS SAVE MAY CONTAIN HIDDEN ROAD MARKINGS: switch 'Hide road markings under yellow boxes' and 'Hide the lane line in zipper merges' off and save again";
 
         private void Apply(EntityManager em, EntityWorld w, IList<Group> groups)
         {

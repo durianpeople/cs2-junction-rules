@@ -257,7 +257,7 @@ namespace JunctionRules.Paint
             }
             catch (Exception e)
             {
-                try { Mod.log.Critical(e, "yellow boxes: taking the marking cuts off before the save failed; THIS SAVE MAY CONTAIN HIDDEN ROAD MARKINGS: switch 'Hide road markings under yellow boxes' off and save again"); } catch { }
+                try { Mod.log.Critical(e, "yellow boxes / zipper merges: taking the marking cuts off before the save failed; THIS SAVE MAY CONTAIN HIDDEN ROAD MARKINGS: switch 'Hide road markings under yellow boxes' and 'Hide the lane line in zipper merges' off and save again"); } catch { }
             }
         }
 
@@ -272,6 +272,29 @@ namespace JunctionRules.Paint
             if (s == null || !s.m_Hider.HasWork) return;
             try { s.m_Hider.Run(em); }
             catch (Exception e) { Fail("hiding the road markings under the boxes", e); }
+        }
+
+        /// <summary>
+        /// JR-T-080: the zipper merges' marking request (Zipper/ZipperMarkingSystem.cs): cut these marking lane ranges (the
+        /// lane line between merging lanes), or none (null). Runs through the same hider, ledger and save guard as the boxes
+        /// (owner MarkingOwner.Zipper), also while box painting is off. False when the paint module is not there (nothing
+        /// can be hidden). Never throws.
+        /// </summary>
+        internal static bool RequestZipperMarkings(IDictionary<Entity, List<MarkingMask.Range>> lanes)
+        {
+            try
+            {
+                YellowBoxPaintSystem s = s_Instance;
+                if (s == null) return false;
+                if (lanes == null || lanes.Count == 0) s.m_Hider.RequestZipperClear();
+                else s.m_Hider.RequestZipper(lanes);
+                return true;
+            }
+            catch (Exception e)
+            {
+                try { Mod.log.Error(e, "zipper merges: the lane line request failed"); } catch { }
+                return false;
+            }
         }
 
         /// <summary>JR-T-013e (G2 F4): Mod.OnDispose: painting off and the road's markings back at once. Never throws.</summary>

@@ -38,6 +38,7 @@ namespace JunctionRules.Zipper
             updateSystem.UpdateBefore<ZipperOverlaySystem, OverlayRenderSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateAt<ZipperTooltipSystem>(SystemUpdatePhase.UITooltip);
             updateSystem.UpdateAt<ZipperArrowSystem>(SystemUpdatePhase.PreCulling);
+            updateSystem.UpdateAt<ZipperMarkingSystem>(SystemUpdatePhase.PreCulling);   // JR-T-080: no lane line in the taper
         }
     }
 
