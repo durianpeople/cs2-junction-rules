@@ -274,6 +274,29 @@ namespace JunctionRules.Zipper
         /// the rest follows on the next steps).</summary>
         public const int MaxPasses = 12;
 
+        /// <summary>JR-T-077c (owner F1, 29 Nov): a lane's front car WAITS when it is within this distance (m) of the merge point
+        /// and slower than <see cref="WaitSpeed"/> (the gate's starvation definition, main's crawl correction).</summary>
+        public const float WaitWithin = 30f;
+        /// <summary>JR-T-077c (owner F1): speed (m/s) below which a front car near the merge point waits (a crawling queue counts).</summary>
+        public const float WaitSpeed = 3f;
+        /// <summary>JR-T-077c (owner F1): the launch acceleration (m/s²) credited to a waiting car once it has its turn, when
+        /// judging whether an approaching car can still leave it the slot (a low bound: cars launch at several m/s²).</summary>
+        public const float WaitLaunch = 1.5f;
+        /// <summary>Slack (m/s) in the F1 commitment test.</summary>
+        public const float CommitEps = 0.1f;
+
+        /// <summary>JR-T-077c (owner F1): the lane whose waiting front car <see cref="WaitLeader"/> gets the next slot (strict
+        /// one-for-one while it waits; -1 none). Set when a lane's front car starts waiting and another lane went last; ends
+        /// when that car passes (or leaves the lane's front).</summary>
+        public int WaitLane = -1;
+        /// <summary>JR-T-077c: the waiting car that gets the next slot (0 none).</summary>
+        public long WaitLeader;
+        /// <summary>JR-T-077c: other-lane cars that passed (committed) during the current wait.</summary>
+        public int WaitPassed;
+        /// <summary>JR-T-077c: per slot of <see cref="Order"/>, true when the car follows the waiting car <see cref="WaitLeader"/>
+        /// (it leaves the slot and may brake firmly, up to <see cref="ZipStock.FirmBrake"/>, as a last resort).</summary>
+        public readonly List<bool> Firm = new List<bool>(16);
+
         /// <summary>Lane whose front car has my-turn (-1 none).</summary>
         public int Turn = -1;
         /// <summary>Lane that went last (-1 none).</summary>
@@ -339,6 +362,14 @@ namespace JunctionRules.Zipper
             Served = new bool[n];
             Order.Clear();
             ClearLocks();
+            EndWait();
+        }
+
+        private void EndWait()
+        {
+            WaitLane = -1;
+            WaitLeader = 0;
+            WaitPassed = 0;
         }
 
         private void ClearLocks()
@@ -392,7 +423,10 @@ namespace JunctionRules.Zipper
                 Pick = PickReason.None;
                 Array.Clear(Served, 0, n);
                 Order.Clear();
+                Held.Clear();
+                Firm.Clear();
                 ClearLocks();
+                EndWait();
                 return old >= 0 && passed ? TurnReason.Passed : TurnReason.None;
             }
             TurnReason reason = TurnReason.None;
@@ -417,16 +451,18 @@ namespace JunctionRules.Zipper
             m_Zone = zone;
             m_G = minGap; m_A = rate;
             bool useLocks = ids != null && IndexCars();
-            if (!useLocks) ClearLocks();
-            else DropBroken();
+            if (!useLocks) { ClearLocks(); EndWait(); }
+            else { UpdateWait(); DropBroken(); }
             bool fellBack = false;
             for (int pass = 0; pass < MaxPasses; pass++)
             {
                 Pick = TurnLogic.MergeOrder(dist, useLocks ? this : null, Prev, Served, Forced, Order, int.MaxValue, ref m_Idx, ref m_Round, out fellBack);
+                if (useLocks) PlaceWait();
                 if (!useLocks || !LockPairs()) break;
             }
             if (useLocks) RemoveContradicted();
             Held.Clear();
+            Firm.Clear();
             if (useLocks) MarkHeld();
             m_Dist = null; m_Ids = null; m_Speed = null; m_Length = null; m_Braking = null; m_Zone = null;
             Turn = Order.Count > 0 ? Order[0] : -1;
@@ -474,6 +510,67 @@ namespace JunctionRules.Zipper
             foreach (CarPair p in m_Remove) map.Remove(p);
         }
 
+        /// <summary>
+        /// JR-T-077c (owner F1, 29 Nov): strict one-for-one while a lane's front car waits at the merge. A wait starts when a
+        /// lane's front car is within <see cref="WaitWithin"/> m of the merge point below <see cref="WaitSpeed"/>, another lane
+        /// has a car, and the lane that went last is another one (with no lane gone yet: only when it is the only waiting lane).
+        /// It ends when that car passes (<see cref="Commit"/>) or is no longer its lane's front car.
+        /// </summary>
+        private void UpdateWait()
+        {
+            int n = m_Dist.Length;
+            if (WaitLane >= 0 && (WaitLane >= n || m_Dist[WaitLane].Count == 0 || m_Ids[WaitLane][0] != WaitLeader)) EndWait();
+            if (WaitLane >= 0 || m_Speed == null) return;
+            int best = -1, waiting = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin || V((i << 20) | 0) >= WaitSpeed) continue;
+                bool other = false;
+                for (int j = 0; j < n; j++) if (j != i && m_Dist[j].Count > 0) other = true;
+                if (!other) continue;
+                waiting++;
+                if (i == Prev) continue;
+                if (best < 0 || m_Dist[i][0] < m_Dist[best][0]) best = i;
+            }
+            if (best < 0 || (Prev < 0 && waiting > 1)) return;
+            WaitLane = best;
+            WaitLeader = m_Ids[best][0];
+            WaitPassed = 0;
+        }
+
+        /// <summary>
+        /// JR-T-077c (owner F1): the waiting car takes the first slot of <see cref="Order"/>, or the second when the first is
+        /// another lane's car that can no longer leave it the slot (<see cref="Committed"/>) and no other-lane car passed during
+        /// this wait yet (that car is the one allowed). Lane order is kept (only the waiting lane's first slot moves forward).
+        /// </summary>
+        private void PlaceWait()
+        {
+            if (WaitLane < 0 || Order.Count == 0) return;
+            int at = Order.IndexOf(WaitLane);
+            if (at <= 0) return;
+            int p = 0;
+            int first = Order[0];
+            if (WaitPassed == 0 && first != WaitLane && Committed(first << 20, WaitLane << 20)) p = 1;
+            if (at <= p) return;
+            Order.RemoveAt(at);
+            Order.Insert(p, WaitLane);
+        }
+
+        /// <summary>
+        /// JR-T-077c (owner F1): the car at <paramref name="a"/> (another lane) can no longer leave the waiting car at
+        /// <paramref name="w"/> its slot with firm braking (<see cref="ZipStock.FirmBrake"/>): it can neither stop before the
+        /// merge point nor slow behind the waiting car to the crash-free gap, the waiting car credited with a launch at
+        /// <see cref="WaitLaunch"/> over its distance to the merge.
+        /// </summary>
+        private bool Committed(int a, int w)
+        {
+            float va = V(a), da = D(a);
+            float stop = (float)Math.Sqrt(2f * ZipStock.FirmBrake * Math.Max(0f, da - ZipStock.StandstillGap));
+            float vw = Math.Max(V(w), (float)Math.Sqrt(2f * WaitLaunch * Math.Max(0f, D(w))));
+            float behind = ZipPlanner.Target(ZipPlanner.Gap(da, D(w), Len(w)), vw, ZipStock.StandstillGap, ZipStock.FirmBrake);
+            return va > Math.Max(stop, behind) + CommitEps;
+        }
+
         /// <summary>Rule 2: a locked follower more than <see cref="BreakMetres"/> ahead of its leader drops the lock.</summary>
         private void DropBroken()
         {
@@ -481,6 +578,7 @@ namespace JunctionRules.Zipper
             foreach (KeyValuePair<CarPair, long> e in m_Locks)
             {
                 long leader = e.Value, follower = e.Key.Other(leader);
+                if (leader == WaitLeader && WaitLeader != 0) continue;   // F1: the slot behind a waiting car holds until it passes
                 float ahead = D(m_Pos[leader]) - D(m_Pos[follower]);
                 if (ahead <= BreakMetres) continue;
                 m_Remove.Add(e.Key);
@@ -514,6 +612,14 @@ namespace JunctionRules.Zipper
                 if (pp < 0 || (pp >> 20) == lane) continue;
                 long a = Id(pp), b = Id(pos);
                 var key = new CarPair(a, b);
+                if (a == WaitLeader && WaitLeader != 0)
+                {
+                    // F1: the car after the waiting car leaves it the slot (no feasibility reversal); replaces any old lock
+                    m_Locks[key] = a;
+                    m_Hyst.Remove(key);
+                    m_Unlocked.Remove(key);
+                    continue;
+                }
                 if (m_Locks.ContainsKey(key)) continue;
                 bool hyst = m_Hyst.TryGetValue(key, out long allowed);
                 if ((!hyst || allowed == a) && Holds(pp, pos) && LeadIn(pp, pos) && Feasible(pp, pos))
@@ -619,6 +725,7 @@ namespace JunctionRules.Zipper
                 int lane = Order[s];
                 long id = m_Ids[lane][m_Idx[lane]++];
                 Held.Add(prev != 0 && IsLocked(prev, id));
+                Firm.Add(prev != 0 && prev == WaitLeader && lane != WaitLane);
                 prev = id;
             }
         }
@@ -662,6 +769,11 @@ namespace JunctionRules.Zipper
             Served[lane] = true;
             Prev = lane;
             if (Forced == lane) Forced = -1;
+            if (WaitLane >= 0)
+            {
+                if (lane == WaitLane) EndWait();
+                else WaitPassed++;
+            }
         }
     }
 }

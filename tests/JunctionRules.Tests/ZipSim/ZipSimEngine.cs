@@ -504,7 +504,7 @@ namespace JunctionRules.Tests.ZipSim
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
-            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Moved, m_Ids, m_Brk, m_Ease, m_S.StockGap,
+            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_Zip.Firm, m_LastAnchor = Anchor(), m_Moved, m_Ids, m_Brk, m_Ease, m_S.StockGap,
                 PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
             if (measuring)

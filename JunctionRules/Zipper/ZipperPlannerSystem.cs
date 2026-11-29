@@ -648,7 +648,7 @@ namespace JunctionRules.Zipper
             // JR-T-077: ramped gap over each source's zone, pair-locked followers only, the anchor leads the first car, the
             // gap as each follower sees it at its own move (ZipPlanner.Plan, the full overload)
             ZipAnchor anchor = Anchor(EntityManager, rt, frame);
-            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, anchor, rt.Moved, rt.Ids, rt.Brakings,
+            rt.CappedThisPass = ZipPlanner.Plan(order, rt.Dist, rt.Speeds, rt.Lengths, rt.Limit, rt.Reach, rt.Zip.Held, rt.Zip.Firm, anchor, rt.Moved, rt.Ids, rt.Brakings,
                 rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond,
                 minGap, rate, ZipPlanner.NavEvalPeriod, rt.Caps, rt.Gaps, ref rt.PlanWork);
             if (next != turn && turn >= 0 && next >= 0) Flips++;

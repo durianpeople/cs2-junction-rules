@@ -172,6 +172,15 @@ namespace JunctionRules.Zipper
         /// </summary>
         public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
             float[] zone, IList<bool> held, ZipAnchor anchor, IList<int>[] moved, IList<long>[] ids, IList<float>[] braking, ZipEase ease,
+            bool stockGap, float dt, float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work) =>
+            Plan(order, dist, speed, length, limit, zone, held, null, anchor, moved, ids, braking, ease, stockGap, dt, minGap, rate, period, caps, gaps, ref work);
+
+        /// <summary>JR-T-077c (owner F1): as above, plus firm[s] (<see cref="ZipState.Firm"/>; null = none): the car in slot s
+        /// leaves the slot to a waiting car, so its eased speed may fall at up to <see cref="ZipStock.FirmBrake"/> (instead of
+        /// the easing rate) when easing alone cannot make the slot: the target is still shaped at the easing rate, so the firm
+        /// rate only acts while the car is above that gentle curve (last resort).</summary>
+        public static int Plan(List<int> order, IList<float>[] dist, IList<float>[] speed, IList<float>[] length, float[] limit,
+            float[] zone, IList<bool> held, IList<bool> firm, ZipAnchor anchor, IList<int>[] moved, IList<long>[] ids, IList<float>[] braking, ZipEase ease,
             bool stockGap, float dt, float minGap, float rate, float period, List<float>[] caps, List<float>[] gaps, ref int[] work)
         {
             int n = dist.Length;
@@ -250,8 +259,9 @@ namespace JunctionRules.Zipper
                 }
                 else
                 {
+                    bool isFirm = !first && firm != null && s < firm.Count && firm[s];
                     cap = Eased(ease, ids[lane][k], ease.Smoothed(leadId, vLead), gap, v, bL, bF, limit[lane], stockGap,
-                        dt, minGap, rate, period, dF, z, lenL);
+                        dt, minGap, rate, period, dF, z, lenL, isFirm ? Math.Max(rate, ZipStock.FirmBrake) : rate);
                 }
                 // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
                 // (JR-T-077b: not before the zone, where the eased target alone brings the car to level by the zone start)
@@ -334,7 +344,13 @@ namespace JunctionRules.Zipper
         /// <paramref name="zone"/> = its zone length (0: no ramp), <paramref name="leaderLength"/> = the leader's length.
         /// The car is judged at the virtual gap gap + <see cref="Shift"/>.</summary>
         public static float Eased(ZipEase ease, long id, float vLeadSmoothed, float gap, float v, float bLeader, float bFollower, float limit,
-            bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength)
+            bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength) =>
+            Eased(ease, id, vLeadSmoothed, gap, v, bLeader, bFollower, limit, stockGap, dt, minGap, rate, period, d, zone, leaderLength, rate);
+
+        /// <summary>As above; <paramref name="fall"/> = the most the eased speed may fall per second (the easing rate, or
+        /// <see cref="ZipStock.FirmBrake"/> for a car leaving a waiting car its slot, JR-T-077c F1).</summary>
+        public static float Eased(ZipEase ease, long id, float vLeadSmoothed, float gap, float v, float bLeader, float bFollower, float limit,
+            bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength, float fall)
         {
             float g = ZoneGap(FullGap(stockGap, minGap, v, vLeadSmoothed), zone, v, leaderLength, rate);
             gap += LeadShift(d, zone, g, leaderLength);
@@ -355,7 +371,7 @@ namespace JunctionRules.Zipper
                 if (entry >= limit || entry >= v + margin) return TurnLogic.None;
                 ve = v;
             }
-            ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
+            ve = Math.Max(0f, ZipEase.Approach(ve, target, fall, dt));
             // release when v_e or (R2, main ruling 29 Nov) the TARGET reached the lane limit or v + margin: the eased cap
             // rises only at RiseRate, so waiting for v_e alone kept discharging queues rate-limited
             bool risen = ve >= limit || ve >= v + margin || target >= limit || target >= v + margin;
