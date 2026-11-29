@@ -313,6 +313,7 @@ namespace JunctionRules.Tests
             ("ZipStockTests", ZipStockTests),
             ("ZipStockRepoTests", ZipStockRepoTests),
             ("ZipZoneTests", ZipZoneTests),
+            ("JrT080LedgerTests", JrT080LedgerTests),
         };
 
         private static int Main(string[] args)
