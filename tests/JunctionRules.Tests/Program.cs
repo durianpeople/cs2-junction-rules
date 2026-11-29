@@ -300,6 +300,7 @@ namespace JunctionRules.Tests
             ("ZipperApiDecisionTests", ZipperApiDecisionTests),
             ("ZipperApiRepoTests", ZipperApiRepoTests),
             ("ZipperRecordTests", ZipperRecordTests),
+            ("ZipperValueTests", ZipperValueTests),
             ("ZipperConnectionTests", ZipperConnectionTests),
             ("ZipperOrderTests", ZipperOrderTests),
             ("ZipperStepTests", ZipperStepTests),

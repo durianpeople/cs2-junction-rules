@@ -27,16 +27,49 @@ namespace JunctionRules.Tests
 
         private static void ZipperRecordTests()
         {
-            // v2 round trip
-            var rec = ZipperRecord.Link(2, 4, 1, 0, 0);
+            // v3 round trip (JR-T-084: + look-up distance and arrow interval, decimetres, low byte first)
+            var rec = ZipperRecord.Link(2, 4, 1, 0, 0, 2000, 250);
             var w = new IntStream { Out = new List<int>() };
             ZipperRecord.Write(ref w, rec, 1001, 2002);
-            Check(w.Out.Count == 11 && w.Out[0] == 2 && w.Out[1] == 1001 && w.Out[2] == 6 && w.Out[9] == 1 && w.Out[10] == 2002, "record v2: layout");
+            Check(w.Out.Count == 15 && w.Out[0] == 3 && w.Out[1] == 1001 && w.Out[2] == 10 && w.Out[9] == (2000 & 0xFF) && w.Out[10] == (2000 >> 8)
+                && w.Out[11] == 250 && w.Out[12] == 0 && w.Out[13] == 1 && w.Out[14] == 2002, "record v3: layout");
             var r = new IntStream { Data = w.Out.ToArray() };
             ZipperRecord back = ZipperRecord.Read(ref r, out int target, out int source);
-            Check(back.Version == 2 && back.HasSource && back.LaneIndex == 2 && back.Segment == 4 && back.SourceLaneIndex == 1
-                && back.SourceSegment == 0 && target == 1001 && source == 2002 && r.Pos == 11, "record v2: round trip");
-            Check(back.SameTarget(rec), "record v2: same target");
+            Check(back.Version == 3 && back.HasSource && back.LaneIndex == 2 && back.Segment == 4 && back.SourceLaneIndex == 1
+                && back.SourceSegment == 0 && target == 1001 && source == 2002 && r.Pos == 15, "record v3: round trip");
+            Check(back.LookAheadDm == 2000 && back.ArrowIntervalDm == 250, "record v3: look-up distance and arrow interval round trip");
+            Check(back.SameTarget(rec), "record v3: same target");
+            // the largest values (250 m = 2500 dm, 100 m = 1000 dm) need the high byte
+            var big = ZipperRecord.Link(0, 0, 1, 0, 0, 2500, 1000);
+            var wb = new IntStream { Out = new List<int>() };
+            ZipperRecord.Write(ref wb, big, 1, 2);
+            var rb = new IntStream { Data = wb.Out.ToArray() };
+            ZipperRecord bb = ZipperRecord.Read(ref rb, out int _, out int _);
+            Check(bb.LookAheadDm == 2500 && bb.ArrowIntervalDm == 1000 && rb.Pos == wb.Out.Count, "record v3: 250 m / 100 m round trip");
+
+            // a v2 element (1.10.0-1.11.4 save): fields not set (0), next element intact
+            var v2 = new IntStream { Data = new[] { 2, 1001, 6, 2, 4, 0, 1, 1, 0, 1, 2002, 0xAB } };
+            ZipperRecord old2v = ZipperRecord.Read(ref v2, out int t2v, out int s2v);
+            Check(old2v.Version == 2 && old2v.HasSource && old2v.LaneIndex == 2 && old2v.SourceLaneIndex == 1 && t2v == 1001 && s2v == 2002
+                && old2v.LookAheadDm == 0 && old2v.ArrowIntervalDm == 0 && v2.Pos == 11 && v2.ReadByte() == 0xAB, "record v2: read with look-up distance and arrow interval not set");
+            // a v2 element written back is v3, still not set (0 = the migration value), so the save keeps behaving as before
+            var w2 = new IntStream { Out = new List<int>() };
+            ZipperRecord.Write(ref w2, old2v, t2v, s2v);
+            var r2 = new IntStream { Data = w2.Out.ToArray() };
+            ZipperRecord again = ZipperRecord.Read(ref r2, out int _, out int _);
+            Check(again.Version == 3 && again.LookAheadDm == 0 && again.ArrowIntervalDm == 0 && again.HasSource, "record v2: written back as v3 with the fields still not set");
+            // a half-written field (payload cut inside it) is not set
+            var cut = new IntStream { Data = new[] { 3, 5, 9, 1, 0, 0, 1, 2, 0, 0xD0, 0x07, 0xFA, 1, 6 } };
+            ZipperRecord cr = ZipperRecord.Read(ref cut, out int _, out int cs);
+            Check(cr.LookAheadDm == 2000 && cr.ArrowIntervalDm == 0 && cs == 6 && cut.Pos == 14, "record v3: a field cut short is not set, the rest read");
+            // 1.11.4 (a v2 reader) reads a v3 element: it skips payload bytes 6-9 and finds the source entity
+            var w3 = new IntStream { Out = new List<int>() };
+            ZipperRecord.Write(ref w3, ZipperRecord.Link(2, 4, 1, 0, 0, 1500, 300), 1001, 2002);
+            w3.Out.Add(0xEE);
+            var r3 = new IntStream { Data = w3.Out.ToArray() };
+            ReadAs1114(ref r3, out byte l3, out byte sl3, out int t3, out int s3, out bool hs3);
+            Check(l3 == 2 && sl3 == 1 && t3 == 1001 && s3 == 2002 && hs3 && r3.ReadByte() == 0xEE, "record v3: the 1.11.4 reader reads it and stops at the next element");
+
             // a single link (the only record into its target) round-trips on its own
             var lone = ZipperRecord.Link(0, 0, 3, 1, 0);
             var wl = new IntStream { Out = new List<int>() };
@@ -50,19 +83,20 @@ namespace JunctionRules.Tests
             ZipperRecord old = ZipperRecord.Read(ref v1, out int t1, out int s1);
             Check(old.Version == 1 && !old.HasSource && old.LaneIndex == 2 && old.Segment == 4 && t1 == 1182 && s1 == 0 && v1.Pos == 6
                 && v1.ReadByte() == 0xAB, "record v1: read as target only");
-            // a v1 record written back is a v2 element without source (never migrated)
+            // a v1 record written back is a current-version element without source (never migrated)
             var w1 = new IntStream { Out = new List<int>() };
             ZipperRecord.Write(ref w1, old, t1, 0);
             var r1 = new IntStream { Data = w1.Out.ToArray() };
             ZipperRecord old2 = ZipperRecord.Read(ref r1, out int t2, out int _);
-            Check(old2.Version == 2 && !old2.HasSource && old2.LaneIndex == 2 && t2 == 1182 && r1.Pos == w1.Out.Count && w1.Out[w1.Out.Count - 1] == 0,
-                "record v1: written back as v2 without source, no entity (never migrated)");
+            Check(old2.Version == ZipperRecord.CurrentVersion && !old2.HasSource && old2.LaneIndex == 2 && t2 == 1182 && r1.Pos == w1.Out.Count && w1.Out[w1.Out.Count - 1] == 0,
+                "record v1: written back without source, no entity (never migrated)");
 
-            // a newer build appended 2 payload bytes and 1 entity: skipped, next element intact
-            var newer = new IntStream { Data = new[] { 3, 7, 8, 1, 0, 5, 1, 3, 4, 99, 98, 2, 70, 71, 0xCD } };
+            // a newer build appended 2 payload bytes (after the v3 fields) and 1 entity: skipped, next element intact
+            var newer = new IntStream { Data = new[] { 4, 7, 12, 1, 0, 5, 1, 3, 4, 0xB0, 0x04, 0x2C, 0x01, 99, 98, 2, 70, 71, 0xCD } };
             ZipperRecord fwd = ZipperRecord.Read(ref newer, out int tf, out int sf);
             Check(fwd.HasSource && fwd.LaneIndex == 1 && fwd.Flags == 5 && fwd.SourceLaneIndex == 3 && fwd.SourceSegment == 4
-                && tf == 7 && sf == 70 && newer.Pos == 14 && newer.ReadByte() == 0xCD, "record: longer payload and extra entity skipped");
+                && fwd.LookAheadDm == 1200 && fwd.ArrowIntervalDm == 300
+                && tf == 7 && sf == 70 && newer.Pos == 18 && newer.ReadByte() == 0xCD, "record: longer payload and extra entity skipped");
 
             // v2 with has-source flag but no entity: treated as target only
             var odd = new IntStream { Data = new[] { 2, 9, 6, 1, 0, 0, 1, 2, 4, 0 } };
@@ -72,6 +106,50 @@ namespace JunctionRules.Tests
             var shorter = new IntStream { Data = new[] { 1, 5, 1, 3, 0xCD } };
             ZipperRecord s = ZipperRecord.Read(ref shorter, out int _, out int _);
             Check(s.LaneIndex == 3 && s.Segment == 0 && shorter.Pos == 4, "record: shorter payload ok");
+        }
+
+        /// <summary>The 1.11.4 (v2) ZipperRecord.Read, copied: proves an older build reads a v3 element (JR-T-084).</summary>
+        private static void ReadAs1114(ref IntStream rd, out byte lane, out byte sourceLane, out int target, out int source, out bool hasSource)
+        {
+            int version = rd.ReadByte();
+            target = rd.ReadEntity();
+            source = 0;
+            lane = 0; sourceLane = 0;
+            int length = rd.ReadByte();
+            bool flag = false;
+            for (int i = 0; i < length; i++)
+            {
+                byte b = rd.ReadByte();
+                switch (i) { case 0: lane = b; break; case 3: flag = b != 0; break; case 4: sourceLane = b; break; }
+            }
+            hasSource = false;
+            if (version >= 2)
+            {
+                int entities = rd.ReadByte();
+                for (int i = 0; i < entities; i++) { int e = rd.ReadEntity(); if (i == 0) source = e; }
+                hasSource = flag && entities >= 1;
+            }
+        }
+
+        private static void ZipperValueTests()
+        {
+            // JR-T-084: per-connection look-up distance and arrow interval
+            Check(ZipperLimits.EffectiveLookAhead(0, 200f) == 200f, "values: an old link (not set) uses the former global Plan the zip from (migration)");
+            Check(ZipperLimits.EffectiveLookAhead(0, 400f) == 250f && ZipperLimits.EffectiveLookAhead(0, float.NaN) == 120f, "values: migration value clamped, NaN = default");
+            Check(ZipperLimits.EffectiveLookAhead(1500, 200f) == 150f, "values: a set look-up distance wins over the global");
+            Check(ZipperLimits.EffectiveArrowInterval(0) == 25f && ZipperLimits.EffectiveArrowInterval(400) == 40f, "values: arrow interval not set = 25 m, set = its own");
+            Check(ZipperLimits.LookAhead(37.4f) == 50f && ZipperLimits.LookAhead(999f) == 250f && ZipperLimits.LookAhead(123.6f) == 124f, "values: look-up clamped 50-250, whole metres");
+            Check(ZipperLimits.ArrowInterval(3f) == 10f && ZipperLimits.ArrowInterval(101f) == 100f && ZipperLimits.ArrowInterval(17.2f) == 17f, "values: interval clamped 10-100, whole metres");
+            Check(ZipperLimits.ToDm(200f) == 2000 && ZipperLimits.ToDm(0f) == 0 && ZipperLimits.ToDm(float.NaN) == 0 && ZipperLimits.FromDm(250) == 25f, "values: decimetre conversion");
+            // UI steps: 10 m / 5 m, Shift 1 m, snapped to the step's grid, clamped
+            Check(ZipperLimits.Step(120f, 1, 10f, 50f, 250f) == 130f && ZipperLimits.Step(120f, -1, 10f, 50f, 250f) == 110f, "step: look-up 10 m");
+            Check(ZipperLimits.Step(123f, 1, 10f, 50f, 250f) == 130f && ZipperLimits.Step(123f, -1, 10f, 50f, 250f) == 120f, "step: off-grid value snaps to the grid");
+            Check(ZipperLimits.Step(250f, 1, 10f, 50f, 250f) == 250f && ZipperLimits.Step(50f, -1, 10f, 50f, 250f) == 50f, "step: clamped at the ends");
+            Check(ZipperLimits.Step(123f, 1, 1f, 50f, 250f) == 124f && ZipperLimits.Step(25f, -1, 5f, 10f, 100f) == 20f && ZipperLimits.Step(12f, -1, 5f, 10f, 100f) == 10f, "step: fine 1 m, interval 5 m");
+            // connection values: the first link's; a disagreement is reported
+            Check(ConnectionLogic.ConnectionValues(new ushort[] { 1500, 1500 }, new ushort[] { 300, 300 }, out ushort lk, out ushort iv) && lk == 1500 && iv == 300, "values: links agree");
+            Check(!ConnectionLogic.ConnectionValues(new ushort[] { 1500, 2000 }, new ushort[] { 300, 300 }, out lk, out iv) && lk == 1500, "values: disagreement reported, first link wins");
+            Check(ConnectionLogic.ConnectionValues(new ushort[0], new ushort[0], out lk, out iv) && lk == 0 && iv == 0, "values: no links = not set");
         }
 
         private static void ZipperConnectionTests()

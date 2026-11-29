@@ -48,6 +48,11 @@ namespace JunctionRules.Zipper
         public Entity m_SourceEdge;
         public byte m_SourceLane;
         public byte m_SourceSegment;
+        /// <summary>JR-T-084 (1.12.0): the connection's look-up distance (decimetres; 0 = not set: a link saved before 1.12.0,
+        /// which uses the hidden global "Plan the zip from" value). Every link of a connection carries the same value.</summary>
+        public ushort m_LookAheadDm;
+        /// <summary>JR-T-084: the connection's merge-arrow interval (decimetres; 0 = not set: 25 m as before 1.12.0).</summary>
+        public ushort m_ArrowIntervalDm;
 
         public bool HasSource => m_HasSource != 0;
 
@@ -60,6 +65,7 @@ namespace JunctionRules.Zipper
         {
             Version = ZipperRecord.CurrentVersion, LaneIndex = m_LaneIndex, Segment = m_Segment, Flags = m_Flags,
             HasSource = m_HasSource != 0, SourceLaneIndex = m_SourceLane, SourceSegment = m_SourceSegment,
+            LookAheadDm = m_LookAheadDm, ArrowIntervalDm = m_ArrowIntervalDm,
         };
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
@@ -78,6 +84,8 @@ namespace JunctionRules.Zipper
             m_HasSource = r.HasSource ? (byte)1 : (byte)0;
             m_SourceLane = r.SourceLaneIndex;
             m_SourceSegment = r.SourceSegment;
+            m_LookAheadDm = r.LookAheadDm;
+            m_ArrowIntervalDm = r.ArrowIntervalDm;
         }
     }
 

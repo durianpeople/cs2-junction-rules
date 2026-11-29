@@ -1,3 +1,5 @@
+using System;
+
 namespace JunctionRules.Zipper
 {
     /// <summary>
@@ -50,7 +52,13 @@ namespace JunctionRules.Zipper
     /// <summary>Ranges and defaults of the "Zipper merge" settings (unit-tested; read by the settings and the planner).</summary>
     public static class ZipperLimits
     {
+        /// <summary>Look-up distance (the old global "Plan the zip from"). JR-T-084 (1.12.0): per zipper connection; the hidden
+        /// global setting is only the value for links saved before 1.12.0 and the default for newly drawn zippers.</summary>
         public const float PlanFromDefault = 120f, PlanFromMin = 50f, PlanFromMax = 250f, PlanFromStep = 10f;
+        /// <summary>JR-T-084: per-connection distance between two merge arrows on one lane (m); whole metres.</summary>
+        public const float ArrowIntervalDefault = 25f, ArrowIntervalMin = 10f, ArrowIntervalMax = 100f, ArrowIntervalStep = 5f;
+        /// <summary>JR-T-084: the fine step (Shift) of both per-connection fields (m).</summary>
+        public const float FineStep = 1f;
         /// <summary>JR-T-068 (1.10.1): bumper-to-bumper gap (m) a follower is eased to behind the car ahead in merge order.
         /// JR-T-073 (owner 29 Nov): floor lowered from 2 m to 0.5 m (range 0.5-15 m, step 0.5).</summary>
         public const float MinGapDefault = 5f, MinGapMin = 0.5f, MinGapMax = 15f, MinGapStep = 0.5f;
@@ -73,5 +81,40 @@ namespace JunctionRules.Zipper
         public static float MinGap(float v) => Clamp(v, MinGapMin, MinGapMax, MinGapDefault);
         public static float EasingRate(float v) => Clamp(v, EasingRateMin, EasingRateMax, EasingRateDefault);
         public static float Timeout(float v) => Clamp(v, TimeoutMin, TimeoutMax, TimeoutDefault);
+
+        /// <summary>JR-T-084: a per-connection look-up distance as stored: clamped, whole metres.</summary>
+        public static float LookAhead(float v) => (float)Math.Round(Clamp(v, PlanFromMin, PlanFromMax, PlanFromDefault));
+        /// <summary>JR-T-084: a per-connection arrow interval as stored: clamped, whole metres.</summary>
+        public static float ArrowInterval(float v) => (float)Math.Round(Clamp(v, ArrowIntervalMin, ArrowIntervalMax, ArrowIntervalDefault));
+
+        /// <summary>Metres to the record's decimetres (clamped to ushort; 0 stays "not set" only for 0 m).</summary>
+        public static ushort ToDm(float metres)
+        {
+            if (float.IsNaN(metres) || metres <= 0f) return 0;
+            double dm = Math.Round(metres * 10.0);
+            return dm >= ushort.MaxValue ? ushort.MaxValue : (ushort)dm;
+        }
+
+        public static float FromDm(ushort dm) => dm / 10f;
+
+        /// <summary>The look-up distance a link uses: its own when set, else <paramref name="migration"/> (the hidden global
+        /// setting, the pre-1.12.0 value), clamped to the range either way.</summary>
+        public static float EffectiveLookAhead(ushort dm, float migration) => LookAhead(dm == 0 ? migration : FromDm(dm));
+
+        /// <summary>The arrow interval a link uses: its own when set, else the 1.11.x constant 25 m.</summary>
+        public static float EffectiveArrowInterval(ushort dm) => ArrowInterval(dm == 0 ? ArrowIntervalDefault : FromDm(dm));
+
+        /// <summary>
+        /// JR-T-084 UI step: <paramref name="v"/> moved by <paramref name="direction"/> (+1 up / -1 down) steps of
+        /// <paramref name="step"/> (Shift: <see cref="FineStep"/>), snapped to that step's grid first (so 123 up by 10 is
+        /// 130, down 120), then clamped.
+        /// </summary>
+        public static float Step(float v, int direction, float step, float min, float max)
+        {
+            if (direction == 0 || step <= 0f) return Clamp(v, min, max, min);
+            double grid = direction > 0 ? Math.Floor(v / step + 1e-4) : Math.Ceiling(v / step - 1e-4);
+            double next = (grid + direction) * step;
+            return Clamp((float)Math.Round(next), min, max, min);
+        }
     }
 }

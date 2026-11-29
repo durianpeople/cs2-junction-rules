@@ -186,16 +186,23 @@ namespace JunctionRules.Zipper
             m_LastLockLogTick = 0;
             ActiveGroups = 0;
             CappedCars = 0;
-            int nodes = 0, links = 0;
+            int nodes = 0, links = 0, repaired = 0, unset = 0;
             using (NativeArray<Entity> all = m_Query.ToEntityArray(Allocator.Temp))
             {
                 nodes = all.Length;
                 for (int i = 0; i < all.Length; i++)
                 {
+                    // JR-T-084: links of one connection carry the same look-up distance / arrow interval; a damaged save is
+                    // repaired to the first link's values (logged)
+                    try { repaired += ZipperStore.RepairValues(EntityManager, all[i]); }
+                    catch (Exception e) { LogThrottled(e, $"zipper: value repair failed at node {all[i].Index}"); }
                     DynamicBuffer<ZipperLink> buf = EntityManager.GetBuffer<ZipperLink>(all[i], true);
                     links += buf.Length;
+                    for (int k = 0; k < buf.Length; k++) if (buf[k].m_LookAheadDm == 0) unset++;
                 }
             }
+            if (repaired > 0) Mod.log.Warn($"zipper: {repaired} saved link(s) had a look-up distance / arrow interval different from their connection's first link; set to the first link's");
+            if (unset > 0) Mod.log.Info($"zipper: {unset} saved link(s) from before 1.12.0 without their own look-up distance: they use {ZipperOptions.PlanFrom:0} m (the former Plan the zip from setting) and 25 m arrow interval until edited");
             SavedGroups = links;   // links until the first pass counts connections
             m_LogFirstPass = true;
             ZipperTrace.Init();   // JR-T-083: off unless JR_ZIP_TRACE / the hidden ZipperTraceFile is set

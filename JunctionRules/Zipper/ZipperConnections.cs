@@ -30,6 +30,14 @@ namespace JunctionRules.Zipper
         public bool Active;
         public int Matched;
         public readonly List<ZipperSource> Sources = new List<ZipperSource>(4);
+        /// <summary>JR-T-084: stored values (decimetres; 0 = not set, a link saved before 1.12.0): the first link's.</summary>
+        public ushort LookAheadDm, ArrowIntervalDm;
+        /// <summary>JR-T-084: a later link of this connection stores different values (repaired by ZipperStore.RepairValues).</summary>
+        public bool ValuesDisagree;
+        /// <summary>JR-T-084: the look-up distance the planner and the arrows use (m): its own, else the hidden global value.</summary>
+        public float LookAhead => ZipperLimits.EffectiveLookAhead(LookAheadDm, ZipperOptions.PlanFrom);
+        /// <summary>JR-T-084: the arrow interval (m): its own, else 25 m.</summary>
+        public float ArrowInterval => ZipperLimits.EffectiveArrowInterval(ArrowIntervalDm);
 
         /// <summary>The real node lanes that take turns (matched sources, in record order); empty when inactive.</summary>
         public void ActiveLanes(List<Entity> result)
@@ -103,9 +111,14 @@ namespace JunctionRules.Zipper
                 for (int k = 0; k < result.Count; k++) if (result[k].Target.Equals(target)) { c = result[k]; break; }
                 if (c == null)
                 {
-                    c = new ZipperConnection { Node = node, Target = target, TargetKey = KeyOf(target), TargetPresent = EdgeAtNode(em, node, g.m_Edge) };
+                    c = new ZipperConnection
+                    {
+                        Node = node, Target = target, TargetKey = KeyOf(target), TargetPresent = EdgeAtNode(em, node, g.m_Edge),
+                        LookAheadDm = g.m_LookAheadDm, ArrowIntervalDm = g.m_ArrowIntervalDm,
+                    };
                     result.Add(c);
                 }
+                else if (g.m_LookAheadDm != c.LookAheadDm || g.m_ArrowIntervalDm != c.ArrowIntervalDm) c.ValuesDisagree = true;   // first link wins
                 if (g.HasSource)
                 {
                     var id = new LaneEndId(g.m_SourceEdge, g.m_SourceLane, g.m_SourceSegment);

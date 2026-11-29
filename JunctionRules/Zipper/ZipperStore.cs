@@ -47,6 +47,10 @@ namespace JunctionRules.Zipper
         {
             if (node == Entity.Null || !em.Exists(node)) return 0;
             int added = 0;
+            // JR-T-084: a new link carries its connection's values (the first existing link's, even "not set" from an old
+            // save, so the connection stays consistent); a new connection gets the defaults (the hidden global look-up
+            // distance, 25 m arrows).
+            ValuesFor(em, node, target, out ushort look, out ushort interval);
             for (int i = 0; i < sources.Count; i++)
             {
                 if (IndexOfLink(em, node, target, sources[i]) >= 0) continue;
@@ -55,6 +59,7 @@ namespace JunctionRules.Zipper
                 {
                     m_Edge = target.Edge, m_LaneIndex = target.Lane, m_Segment = target.Segment, m_HasSource = 1,
                     m_SourceEdge = sources[i].Edge, m_SourceLane = sources[i].Lane, m_SourceSegment = sources[i].Segment,
+                    m_LookAheadDm = look, m_ArrowIntervalDm = interval,
                 });
                 added++;
             }
@@ -86,6 +91,79 @@ namespace JunctionRules.Zipper
             if (buf.Length == 0) em.RemoveComponent<ZipperLink>(node);
             if (removed > 0) RaiseChanged();
             return removed;
+        }
+
+        /// <summary>JR-T-084: the values a new link into the target gets: its connection's first link's, else the defaults.</summary>
+        internal static void ValuesFor(EntityManager em, Entity node, LaneEndId target, out ushort look, out ushort interval)
+        {
+            if (HasAny(em, node))
+            {
+                DynamicBuffer<ZipperLink> buf = em.GetBuffer<ZipperLink>(node, true);
+                for (int i = 0; i < buf.Length; i++)
+                {
+                    if (!buf[i].SameTarget(target.Edge, target.Lane, target.Segment)) continue;
+                    look = buf[i].m_LookAheadDm;
+                    interval = buf[i].m_ArrowIntervalDm;
+                    return;
+                }
+            }
+            look = ZipperLimits.ToDm(ZipperLimits.LookAhead(ZipperOptions.PlanFrom));
+            interval = ZipperLimits.ToDm(ZipperLimits.ArrowIntervalDefault);
+        }
+
+        /// <summary>
+        /// JR-T-084: writes the look-up distance and/or arrow interval (metres, null = keep) to every link into the target
+        /// (clamped, whole metres). A value "not set" (an old save) that is kept stays not set. Returns false when the
+        /// node has no link into the target. Raises Changed when anything changed (the planner and arrows rebuild).
+        /// </summary>
+        internal static bool SetValues(EntityManager em, Entity node, LaneEndId target, float? lookAhead, float? arrowInterval)
+        {
+            if (!HasAny(em, node)) return false;
+            DynamicBuffer<ZipperLink> buf = em.GetBuffer<ZipperLink>(node);
+            bool any = false, changed = false;
+            ushort look = lookAhead.HasValue ? ZipperLimits.ToDm(ZipperLimits.LookAhead(lookAhead.Value)) : (ushort)0;
+            ushort interval = arrowInterval.HasValue ? ZipperLimits.ToDm(ZipperLimits.ArrowInterval(arrowInterval.Value)) : (ushort)0;
+            for (int i = 0; i < buf.Length; i++)
+            {
+                ZipperLink g = buf[i];
+                if (!g.SameTarget(target.Edge, target.Lane, target.Segment)) continue;
+                any = true;
+                if (lookAhead.HasValue && g.m_LookAheadDm != look) { g.m_LookAheadDm = look; changed = true; }
+                if (arrowInterval.HasValue && g.m_ArrowIntervalDm != interval) { g.m_ArrowIntervalDm = interval; changed = true; }
+                buf[i] = g;
+            }
+            if (changed) RaiseChanged();
+            return any;
+        }
+
+        /// <summary>
+        /// JR-T-084: every connection on the node whose links store different values gets its first link's values on all
+        /// of them (they are written together, so this only repairs a damaged save). Returns the links rewritten.
+        /// </summary>
+        internal static int RepairValues(EntityManager em, Entity node)
+        {
+            if (!HasAny(em, node)) return 0;
+            DynamicBuffer<ZipperLink> buf = em.GetBuffer<ZipperLink>(node);
+            int fixedLinks = 0;
+            for (int i = 0; i < buf.Length; i++)
+            {
+                ZipperLink first = buf[i];
+                bool seenBefore = false;
+                for (int k = 0; k < i; k++) if (buf[k].SameTarget(first.m_Edge, first.m_LaneIndex, first.m_Segment)) { seenBefore = true; break; }
+                if (seenBefore) continue;
+                for (int k = i + 1; k < buf.Length; k++)
+                {
+                    ZipperLink g = buf[k];
+                    if (!g.SameTarget(first.m_Edge, first.m_LaneIndex, first.m_Segment)) continue;
+                    if (g.m_LookAheadDm == first.m_LookAheadDm && g.m_ArrowIntervalDm == first.m_ArrowIntervalDm) continue;
+                    g.m_LookAheadDm = first.m_LookAheadDm;
+                    g.m_ArrowIntervalDm = first.m_ArrowIntervalDm;
+                    buf[k] = g;
+                    fixedLinks++;
+                }
+            }
+            if (fixedLinks > 0) RaiseChanged();
+            return fixedLinks;
         }
 
         /// <summary>Removes element i; the buffer itself goes when it is empty (the node is as before the mod).</summary>

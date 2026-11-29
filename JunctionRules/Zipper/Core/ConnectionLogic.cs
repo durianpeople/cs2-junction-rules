@@ -76,6 +76,20 @@ namespace JunctionRules.Zipper
             return IsActive(targetPresent, after < 0 ? 0 : after);
         }
 
+        /// <summary>
+        /// JR-T-084: a connection's stored look-up distance and arrow interval (decimetres, 0 = not set) from its links in
+        /// record order: the first link's values. Returns false when a later link carries different values (a repair
+        /// writes the first link's values to all of them).
+        /// </summary>
+        public static bool ConnectionValues(IReadOnlyList<ushort> lookDm, IReadOnlyList<ushort> intervalDm, out ushort look, out ushort interval)
+        {
+            look = lookDm.Count > 0 ? lookDm[0] : (ushort)0;
+            interval = intervalDm.Count > 0 ? intervalDm[0] : (ushort)0;
+            for (int i = 1; i < lookDm.Count; i++) if (lookDm[i] != look) return false;
+            for (int i = 1; i < intervalDm.Count; i++) if (intervalDm[i] != interval) return false;
+            return true;
+        }
+
         private static bool Contains(IReadOnlyList<ulong> list, ulong v)
         {
             for (int i = 0; i < list.Count; i++) if (list[i] == v) return true;
