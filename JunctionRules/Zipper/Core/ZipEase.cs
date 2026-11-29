@@ -33,7 +33,7 @@ namespace JunctionRules.Zipper
     {
         /// <summary>Fastest rise (m/s²) of v_e toward a higher target or the release: gentle, below the 1.2 m/s² default
         /// easing rate, so a car leaving the curve speeds up smoothly instead of stepping to its free speed.</summary>
-        public const float RiseRate = 1.0f;
+        public static readonly float RiseRate = float.Parse(System.Environment.GetEnvironmentVariable("JR_RR") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
 
         /// <summary>Time constant (s) of the leader speed average (a ±1 m/s wobble faster than this is mostly filtered).</summary>
         public const float LeaderTau = 1.0f;
@@ -54,6 +54,8 @@ namespace JunctionRules.Zipper
             public float Ve;       // eased speed (valid when VeStep == the step it was set)
             public int Seen;       // step the car was last in the zone
             public int VeStep;     // step v_e was last set (0: none)
+            public int Streak;     // consecutive plans with a roomy target (JR-T-077)
+            public float RoomyMin; // lowest target in that streak
         }
 
         private readonly Dictionary<long, Entry> m_Cars = new Dictionary<long, Entry>();
@@ -126,6 +128,19 @@ namespace JunctionRules.Zipper
             e.VeStep = m_Step;
             if (e.Seen == 0) e.Seen = m_Step;
             m_Cars[id] = e;
+        }
+
+        /// <summary>JR-T-077: counts consecutive plans in which car <paramref name="id"/>'s target was roomy (at least its
+        /// speed + the release margin); <paramref name="min"/> = the lowest such target in the streak. A non-roomy plan resets it.</summary>
+        public int RoomyStreak(long id, bool roomy, float target, out float min)
+        {
+            m_Cars.TryGetValue(id, out Entry e);
+            if (!roomy) { e.Streak = 0; e.RoomyMin = float.MaxValue; }
+            else { e.RoomyMin = e.Streak == 0 ? target : Math.Min(e.RoomyMin, target); e.Streak++; }
+            if (e.Seen == 0) e.Seen = m_Step;
+            m_Cars[id] = e;
+            min = e.RoomyMin;
+            return e.Streak;
         }
 
         /// <summary>Drops car <paramref name="id"/>'s eased speed (released).</summary>

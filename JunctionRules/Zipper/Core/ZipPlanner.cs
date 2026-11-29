@@ -176,7 +176,7 @@ namespace JunctionRules.Zipper
                 if (!first && (lanesWithCars < 2 || leadLane == lane)) continue;
                 // JR-T-077: with locks known, only a car pair-locked behind its leader is eased (an unlocked pair is one
                 // neither car can keep behind the other at the easing rate: it goes by distance, uncapped)
-                if (!first && Environment.GetEnvironmentVariable("JR_HO") == "1" && held != null && !(s < held.Count && held[s])) continue;
+                if (!first && Environment.GetEnvironmentVariable("JR_HO") == "1" && held != null && !(s < held.Count && held[s])) { if (DbgId != 0 && ids[lane][k] == DbgId) Console.WriteLine($"EZ id={DbgId} UNHELD slot={s} leader={leadId} leadLane={leadLane} lane={lane} d={dist[lane][k]:0.0} dLead={dLead:0.0}"); continue; }
                 float v = Math.Max(0f, speed[lane][k]);
                 float bF = braking == null ? ZipStock.DefaultBraking : braking[lane][k];
                 float z = zone == null || lane >= zone.Length ? 0f : zone[lane];
@@ -247,6 +247,12 @@ namespace JunctionRules.Zipper
             ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
             bool risen = ve >= limit || ve >= v + margin;
             if (Environment.GetEnvironmentVariable("JR_RT") == "1") risen = risen || target >= limit || target >= v + margin;
+            if (Environment.GetEnvironmentVariable("JR_RT") == "2" && target >= v + margin) ve = Math.Max(ve, target);
+            if (Environment.GetEnvironmentVariable("JR_RT") == "3" || Environment.GetEnvironmentVariable("JR_RT") == "4")
+            {
+                int need = dt > 0f ? Math.Max(1, (int)Math.Round(period / dt)) : 1;
+                if (ease.RoomyStreak(id, target >= v + margin && (Environment.GetEnvironmentVariable("JR_RT") == "4" || v - vRef <= ZipEase.ClosingEps), target, out float tmin) >= need) ve = Math.Max(ve, tmin);
+            }
             bool roomy = gap >= g + ZipEase.ReleaseBuffer;
             bool closing = v - vRef > ZipEase.ClosingEps;
             if (risen && roomy && !closing)
@@ -254,6 +260,7 @@ namespace JunctionRules.Zipper
                 ease.Release(id);
                 return TurnLogic.None;
             }
+            if (DbgId != 0 && id == DbgId) Console.WriteLine($"EZ id={id} d={d:0.0} gap={gap - Shift(d, zone, g, leaderLength):0.00} req={Required(d, zone, g, leaderLength):0.00} g={g:0.00} vL={vLeadSmoothed:0.00} vRef={vRef:0.00} tgt={target:0.00} ve={ve:0.00} v={v:0.00}");
             ease.SetEased(id, ve);
             return ve;
         }
@@ -264,6 +271,7 @@ namespace JunctionRules.Zipper
         /// in d over the zone (<paramref name="zone"/> m), from level (front bumpers side by side: -leaderLength, the
         /// no-overtaking floor of rule 3) at the zone start to the full gap at the merge point. zone &lt;= 0: the full gap.
         /// </summary>
+        static readonly long DbgId = long.Parse(Environment.GetEnvironmentVariable("JR_DBGID") ?? "0");
         public static float Required(float d, float zone, float full, float leaderLength)
         {
             if (zone <= 0f) return full;
@@ -289,7 +297,9 @@ namespace JunctionRules.Zipper
         /// another lane can still stay behind the leader's front bumper (level at most): the stock following rule
         /// (<see cref="ZipStock.StockSpeed"/>) toward a point <paramref name="leaderLength"/> m further ahead.</summary>
         public static float NoPass(float gap, float vLeader, float leaderLength, float bLeader, float bFollower) =>
-            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength) + ZipState.BreakMetres + (Environment.GetEnvironmentVariable("JR_NE") == "1" ? ZipStock.StockGap(vLeader, bLeader, bFollower) : 0f), vLeader, bLeader, bFollower);
+            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength) + NPB * ZipState.BreakMetres + (Environment.GetEnvironmentVariable("JR_NE") == "1" ? 1f : NPS) * ZipStock.StockGap(vLeader, bLeader, bFollower), vLeader, bLeader, bFollower);
+        static readonly float NPB = float.Parse(Environment.GetEnvironmentVariable("JR_NPB") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+        static readonly float NPS = float.Parse(Environment.GetEnvironmentVariable("JR_NPS") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
 
         /// <summary>How far (m) the ramp moves the leader ahead: full - <see cref="Required"/> (0 at the merge point).</summary>
         public static float FeedForward = float.Parse(System.Environment.GetEnvironmentVariable("JR_FF") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
