@@ -154,6 +154,9 @@ namespace JunctionRules.Zipper
                     cap = Eased(ease, ids[lane][k], ease.Smoothed(ids[leadLane][leadK], vLead), gap, v, bL, bF, limit[lane], stockGap,
                         dt, minGap, rate, period, dF, z, lenL);
                 }
+                // rule 3 (no overtaking), never eased: the stock following rule toward the leader's FRONT bumper
+                float noPass = NoPass(gap, vLead, lenL, bL, bF);
+                if (noPass < (cap == TurnLogic.None ? Math.Min(limit[lane], v + ReleaseMargin(period)) : cap)) cap = noPass;
                 if (cap == TurnLogic.None) continue;
                 caps[lane][k] = cap;
                 capped++;
@@ -176,9 +179,13 @@ namespace JunctionRules.Zipper
         {
             float g = stockGap ? ZipStock.StockGap(vLeadSmoothed, bLeader, bFollower) : minGap;
             gap += Shift(d, zone, g, leaderLength);
-            float ahead = GapAhead(gap, vLeadSmoothed, v, period);
-            float target = SoftTarget(ahead, vLeadSmoothed, g, rate, ZipEase.SettleTime);
-            if (stockGap) target = Math.Min(target, ZipStock.StockSpeed(ahead, vLeadSmoothed, bLeader, bFollower));
+            // the virtual leader drifts back as the ramp grows: at v the requirement grows by v * slope per second
+            float drift = FeedForward * Math.Max(0f, v) * RampSlope(d, zone, g, leaderLength);
+            float vRef = Math.Max(0f, vLeadSmoothed - drift);
+            float ahead = GapAhead(gap, vRef, v, period);
+            float target = SoftTarget(ahead, vRef, g, rate, ZipEase.SettleTime);
+            if (stockGap) target = Math.Min(target, ZipStock.StockSpeed(ahead, vLeadSmoothed, bLeader, bFollower) - drift);
+            target = Math.Max(0f, target);
             float margin = ReleaseMargin(period);
             float ve;
             if (!ease.TryGetEased(id, out ve))
@@ -191,7 +198,7 @@ namespace JunctionRules.Zipper
             ve = Math.Max(0f, ZipEase.Approach(ve, target, rate, dt));
             bool risen = ve >= limit || ve >= v + margin;
             bool roomy = gap >= g + ZipEase.ReleaseBuffer;
-            bool closing = v - vLeadSmoothed > ZipEase.ClosingEps;
+            bool closing = v - vRef > ZipEase.ClosingEps;
             if (risen && roomy && !closing)
             {
                 ease.Release(id);
@@ -211,11 +218,32 @@ namespace JunctionRules.Zipper
         {
             if (zone <= 0f) return full;
             float level = -Math.Max(0f, leaderLength);
-            float r = 1f - Math.Max(0f, Math.Min(1f, d / zone));
+            float end = RampEnd(zone, full, leaderLength);
+            float r = 1f - Math.Max(0f, Math.Min(1f, (d - end) / (zone - end)));
             return level + r * (full - level);
         }
 
+        /// <summary>Where (m from the merge point) the ramp reaches the full gap: full + leaderLength, the follower's distance
+        /// when its leader reaches the merge point at the full gap (the planner loses the leader there), at most half the zone.</summary>
+        public static float RampEnd(float zone, float full, float leaderLength) =>
+            Math.Min(0.5f * Math.Max(0f, zone), Math.Max(0f, full) + Math.Max(0f, leaderLength));
+
+        /// <summary>d<see cref="Required"/>/d(travel) (m per m driven) inside the ramp, else 0.</summary>
+        public static float RampSlope(float d, float zone, float full, float leaderLength)
+        {
+            float end = RampEnd(zone, full, leaderLength);
+            return zone <= 0f || d <= end || d >= zone ? 0f : Math.Max(0f, full + Math.Max(0f, leaderLength)) / (zone - end);
+        }
+
+        /// <summary>JR-T-077 rule 3: the highest speed (m/s) at which a follower <paramref name="gap"/> m behind a leader in
+        /// another lane can still stay behind the leader's front bumper (level at most): the stock following rule
+        /// (<see cref="ZipStock.StockSpeed"/>) toward a point <paramref name="leaderLength"/> m further ahead.</summary>
+        public static float NoPass(float gap, float vLeader, float leaderLength, float bLeader, float bFollower) =>
+            ZipStock.StockSpeed(gap + Math.Max(0f, leaderLength), vLeader, bLeader, bFollower);
+
         /// <summary>How far (m) the ramp moves the leader ahead: full - <see cref="Required"/> (0 at the merge point).</summary>
+        public static float FeedForward = float.Parse(System.Environment.GetEnvironmentVariable("JR_FF") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+
         public static float Shift(float d, float zone, float full, float leaderLength) =>
             Math.Max(0f, full - Required(d, zone, full, leaderLength));
 

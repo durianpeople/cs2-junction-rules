@@ -257,7 +257,8 @@ namespace JunctionRules.Zipper
     {
         /// <summary>A locked follower this far (m) ahead of its locked leader drops the lock (JR-T-073 rule 2). Within it the
         /// two count as level.</summary>
-        public const float BreakMetres = 2f;
+        public const float BreakMetres = DefaultLength;
+        public static float LevelBand = float.Parse(System.Environment.GetEnvironmentVariable("JR_LB") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>Slack (m/s) in the feasibility test, so a level pair (v_f == target) is feasible despite rounding.</summary>
         public const float FeasibleEps = 0.05f;
         /// <summary>Car length (m) when the caller gives none.</summary>
@@ -535,7 +536,7 @@ namespace JunctionRules.Zipper
             float g = m_StockGap ? ZipStock.StockGap(V(l), Brk(l), Brk(f)) : m_G;
             int lane = f >> 20;
             float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
-            gap += ZipPlanner.Shift(D(f), zone, g, Len(l));
+            gap += ZipPlanner.Shift(D(f), zone, g, Len(l)) + LevelBand;
             return V(f) <= ZipPlanner.Target(gap, V(l), g, m_A) + FeasibleEps;
         }
 

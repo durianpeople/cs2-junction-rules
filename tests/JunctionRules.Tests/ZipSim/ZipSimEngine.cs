@@ -643,7 +643,7 @@ namespace JunctionRules.Tests.ZipSim
                         SimCar l = m_LastCrosser;
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
-                        if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) M.TooClose++;
+                        if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
                     }
                 }
                 m_LastCrosser = c;
