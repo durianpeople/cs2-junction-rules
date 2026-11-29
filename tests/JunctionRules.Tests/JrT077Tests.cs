@@ -185,6 +185,61 @@ namespace JunctionRules.Tests
                 Check(ZipPlanner.Advance(0.5f, 6f, 16) < 0f, "JR-T-077b: planner distances extrapolate past the merge point (no 0 floor)");
             }
 
+            // JR-T-077c owner O3: crash-free gap = stock standstill distance + closing term at the firm limit (pinned to the nav copy)
+            {
+                string root = RepoRoot();
+                Check(File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarLaneSpeedIterator.cs")).Contains("float num = math.select(0.9f, 0.4f, m_IsBicycle);"),
+                    "JR-T-077c O3: stock stop margin 0.9 m (JRCarLaneSpeedIterator CheckCurrentLane)");
+                Check(File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs")).Contains(
+                    "carLaneSpeedIterator.m_DistanceOffset = math.select(0f, math.max(-0.5f, -0.5f * math.lengthsq(1.5f - num2)), num2 < 1.5f);"),
+                    "JR-T-077c O3: standstill distance offset 0.5 m (JRCarNavigationSystem m_DistanceOffset)");
+                Check(ZipStock.StockStopMargin == 0.9f && ZipStock.StandstillOffset == 0.5f && Math.Abs(ZipStock.StandstillGap - 1.4f) < 1e-6f,
+                    "JR-T-077c O3: StandstillGap = 0.9 + 0.5 = 1.4 m");
+                Check(ZipStock.FirmBrake == 2.5f && ZipStock.FirmBrake < 3f, "JR-T-077c F1: firm limit 2.5 m/s^2 < the 3 m/s^2 hard brake");
+                Check(Math.Abs(ZipStock.CrashFreeGap(10f, 10f) - 1.4f) < 1e-5f && Math.Abs(ZipStock.CrashFreeGap(10f, 5f) - (1.4f + 75f / 5f)) < 1e-4f
+                    && Math.Abs(ZipStock.CrashFreeGap(5f, 10f) - 1.4f) < 1e-5f, "JR-T-077c O3: crash-free gap = 1.4 + max(0, (vF^2 - vL^2) / (2 * 2.5))");
+                Check(ZipPlanner.FullGap(true, 3f, 12f, 12f) == ZipStock.CrashFreeGap(12f, 12f) && ZipPlanner.FullGap(false, 3f, 12f, 12f) == 3f,
+                    "JR-T-077c O3: full gap = crash-free with the game's following distance, else the slider");
+                float before = ZipPlanner.EaseWeight;
+                ZipPlanner.EaseWeight = 0f;
+                Check(ZipPlanner.EaseGap(true, 3f, 12f, 12f, 15f, 15f) == ZipStock.CrashFreeGap(12f, 12f), "JR-T-077c: EaseWeight 0 = O3 as written");
+                ZipPlanner.EaseWeight = 1f;
+                Check(Math.Abs(ZipPlanner.EaseGap(true, 3f, 12f, 12f, 15f, 15f) - Math.Max(ZipStock.StockGap(12f, 15f, 15f), 1.4f)) < 1e-4f,
+                    "JR-T-077c: EaseWeight 1 = the stock following gap");
+                ZipPlanner.EaseWeight = before;
+                Check(ZipPlanner.FloorGap(true, 14f, 12f) == ZipStock.CrashFreeGap(14f, 12f) && ZipPlanner.FloorGap(false, 14f, 12f) == 0f
+                    && Math.Max(ZipPlanner.ZoneGap(ZipStock.CrashFreeGap(14f, 12f), 30f, 14f, L, 1.2f), ZipPlanner.FloorGap(true, 14f, 12f)) >= ZipStock.CrashFreeGap(14f, 12f),
+                    "JR-T-077c O3: the short-zone limit never takes the target below the crash-free gap");
+            }
+
+            // JR-T-077c owner F1: a waiting front car (< 3 m/s within 30 m) gets the next slot; an approaching car leaves it
+            {
+                float[] len2 = { L, L }, brk2 = { 15f, 15f }, len1 = { L }, brk1 = { 15f }, zone = { 120f, 120f };
+                Func<float[], float[], float[], float[], ZipState> Run = (d0, v0, d1, v1) =>
+                {
+                    var z = new ZipState();
+                    var ids = new IList<long>[] { d0.Length == 2 ? new long[] { 1, 3 } : new long[] { 1 }, new long[] { 2 } };
+                    var dist = new IList<float>[] { d0, d1 };
+                    var sp = new IList<float>[] { v0, v1 };
+                    var ln = new IList<float>[] { d0.Length == 2 ? len2 : len1, len1 };
+                    var br = new IList<float>[] { d0.Length == 2 ? brk2 : brk1, brk1 };
+                    z.Step(dist, ids, sp, ln, br, zone, true, 4f, 1.2f, false, false);
+                    return z;
+                };
+                ZipState far = Run(new[] { 20f, 40f }, new[] { 5f, 5f }, new[] { 25f }, new[] { 0.5f });
+                Check(far.WaitLane == 1 && far.WaitLeader == 2 && far.Order.Count > 0 && far.Order[0] == 1,
+                    "JR-T-077c F1: the waiting front car goes first; the approaching car (can still slow at the firm limit) leaves it the slot");
+                Check(far.Firm.Count > 1 && far.Firm[1], "JR-T-077c F1: the car leaving the slot may brake firmly (Firm)");
+                ZipState close = Run(new[] { 8f }, new[] { 12f }, new[] { 10f }, new[] { 0.5f });
+                Check(close.WaitLane == 1 && close.Order.Count > 1 && close.Order[0] == 0 && close.Order[1] == 1,
+                    "JR-T-077c F1: an approaching car that cannot stop or drop behind at the firm limit goes first (committed), the waiting car next");
+                ZipState moving = Run(new[] { 40f }, new[] { 10f }, new[] { 5f }, new[] { 3.5f });
+                Check(moving.WaitLane < 0, "JR-T-077c F1: a front car at 3 m/s or more is not waiting");
+                ZipState farCar = Run(new[] { 40f }, new[] { 10f }, new[] { 31f }, new[] { 0.5f });
+                Check(farCar.WaitLane < 0, "JR-T-077c F1: a slow front car more than 30 m from the merge is not waiting");
+                Check(ZipState.WaitWithin == 30f && ZipState.WaitSpeed == 3f, "JR-T-077c F1: waiting = front car < 3 m/s within 30 m (the gate's definition)");
+            }
+
             // scenario checks in the simulator (fast): no upstream stall, no order violation, both lanes keep moving
             foreach (string name in new[] { "a_", "d_", "f_" })
             {
