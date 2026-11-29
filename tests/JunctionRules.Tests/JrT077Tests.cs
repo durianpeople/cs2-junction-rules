@@ -132,6 +132,57 @@ namespace JunctionRules.Tests
                     "JR-T-077 rule 3: below the leader's speed when ahead of level, above it when behind");
             }
 
+            // JR-T-077b lead-in: the zone entry is shaped before the zone (anticipation, not a rate-limited no-pass cap)
+            {
+                Check(Math.Abs(ZipPlanner.PreZone(13.89f, 1.2f) - 13.89f * 13.89f / 2.4f) < 1e-3f && ZipPlanner.PreZone(13.89f, 0f) == 0f
+                    && ZipPlanner.PreZone(TurnLogic.None, 1.2f) == ZipPlanner.PreZoneMax,
+                    "JR-T-077b: lead-in = limit^2 / (2 rate), at most PreZoneMax, none without easing");
+                float zone = 120f, full = 9.11f, slope = (full + L) / zone;
+                Check(Math.Abs(ZipPlanner.LeadShift(60f, zone, full, L) - ZipPlanner.Shift(60f, zone, full, L)) < 1e-5f
+                    && Math.Abs(ZipPlanner.LeadShift(zone + 40f, zone, full, L) - (full + L + 40f * slope)) < 1e-3f,
+                    "JR-T-077b: the ramp continues over the lead-in (same as the zone ramp inside the zone)");
+                Check(Math.Abs(ZipPlanner.LeadSlope(zone + 40f, zone, full, L) - slope) < 1e-6f && ZipPlanner.LeadSlope(0f, zone, full, L) == 0f
+                    && ZipPlanner.LeadShift(zone + 40f, 0f, full, L) == 0f,
+                    "JR-T-077b: feed-forward drift over the lead-in; no zone = no ramp");
+
+                // a held follower before the zone gets no no-pass cap; the same pair inside the zone does
+                Func<float, float, float> capOf = (dLead, dFol) =>
+                {
+                    var order = new List<int> { 0, 1 };
+                    var dist = new IList<float>[] { new[] { dLead }, new[] { dFol } };
+                    var spd = new IList<float>[] { new[] { 13.89f }, new[] { 13.89f } };
+                    var len = new IList<float>[] { new[] { L }, new[] { L } };
+                    var ids = new IList<long>[] { new long[] { 1 }, new long[] { 2 } };
+                    var caps = new[] { new List<float>(), new List<float>() };
+                    var gaps = new[] { new List<float>(), new List<float>() };
+                    int[] work = null;
+                    ZipPlanner.Plan(order, dist, spd, len, new[] { 13.89f, 13.89f }, new[] { zone, zone }, new List<bool> { false, true }, default, null, ids, null,
+                        new ZipEase(), true, 4f / 60f, 4f, 1.2f, ZipPlanner.NavEvalPeriod, caps, gaps, ref work);
+                    return caps[1][0];
+                };
+                // follower 3 m ahead of level: inside the zone the no-pass cap binds at once, before the zone the ramp only
+                // asks for the easing step
+                float inZone = capOf(100f, 97f), before = capOf(170f, 167f);
+                Check(inZone < 13.89f - 1f, $"JR-T-077b: inside the zone a follower ahead of level is capped by no-pass ({inZone:0.00})");
+                Check(before == TurnLogic.None || before >= 13.89f - 1.2f * ZipPlanner.NavEvalPeriod - 0.01f,
+                    $"JR-T-077b: before the zone it eases at most at the easing rate, no no-pass step ({before:0.00})");
+
+                // ZipState.LeadIn: before the zone a follower locks only near level; one far behind stays unlocked
+                var z = new ZipState();
+                float[] zoneArr = { zone, zone };
+                var ids2 = new IList<long>[] { new long[] { 1 }, new long[] { 2 } };
+                var sp2 = new IList<float>[] { new[] { 13.89f }, new[] { 13.89f } };
+                var ln2 = new IList<float>[] { new[] { L }, new[] { L } };
+                var br2 = new IList<float>[] { new[] { 15f }, new[] { 15f } };
+                z.Step(new IList<float>[] { new[] { 150f }, new[] { 150.5f } }, ids2, sp2, ln2, br2, zoneArr, true, 4f, 1.2f, false, false);
+                Check(z.LockedLeader(1, 2) != 0, "JR-T-077b: a near-level pair locks over the lead-in");
+                var z2 = new ZipState();
+                z2.Step(new IList<float>[] { new[] { 150f }, new[] { 190f } }, ids2, sp2, ln2, br2, zoneArr, true, 4f, 1.2f, false, false);
+                Check(z2.LockedLeader(1, 2) == 0, "JR-T-077b: a follower far behind does not lock before the zone");
+                // without the floor a leader past the merge keeps moving in its follower's gap
+                Check(ZipPlanner.Advance(0.5f, 6f, 16) < 0f, "JR-T-077b: planner distances extrapolate past the merge point (no 0 floor)");
+            }
+
             // scenario checks in the simulator (fast): no upstream stall, no order violation, both lanes keep moving
             foreach (string name in new[] { "a_", "d_", "f_" })
             {
