@@ -232,6 +232,7 @@ namespace JunctionRules.Tests.ZipSim
         private readonly ZipEase m_Ease = new ZipEase();
         private readonly List<float>[] m_Dist, m_Speed, m_Len, m_Brk, m_Caps, m_Gaps;
         private readonly List<long>[] m_Ids;
+        private readonly List<int>[] m_Moved;
         private readonly List<SimCar>[] m_LaneCars;
         private readonly float[] m_Limit;
         private readonly long[] m_PrevFront;
@@ -259,7 +260,7 @@ namespace JunctionRules.Tests.ZipSim
             m_Pending = new Queue<float>[n];
             m_PendingAt = new Queue<(float, float)>[n];
             m_Dist = New<float>(n); m_Speed = New<float>(n); m_Len = New<float>(n); m_Brk = New<float>(n);
-            m_Caps = New<float>(n); m_Gaps = New<float>(n); m_Ids = New<long>(n);
+            m_Caps = New<float>(n); m_Gaps = New<float>(n); m_Ids = New<long>(n); m_Moved = New<int>(n);
             m_LaneCars = new List<SimCar>[n];
             m_Limit = new float[n];
             m_PrevFront = new long[n];
@@ -404,9 +405,9 @@ namespace JunctionRules.Tests.ZipSim
                 if (best == null || c.D > best.D) { best = c; m_AnchorId = c.Id; m_AnchorLane = i; }
             }
             if (best == null) { m_AnchorId = 0; return default; }
-            float ad = Environment.GetEnvironmentVariable("JR_EX") == "1" ? ZipPlanner.Advance(best.D, best.V, ZipPlanner.FramesSinceMove(m_Frame, (uint)best.Slice)) : best.D;
-            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = ad, Speed = best.V,
-                Length = best.Type.Length, Braking = best.Type.Braking };
+            int moved = ZipPlanner.FramesSinceMove(m_Frame, (uint)best.Slice);
+            return new ZipAnchor { Valid = true, Lane = m_AnchorLane, Id = best.Id, Distance = ZipPlanner.Advance(best.D, best.V, moved), Speed = best.V,
+                Length = best.Type.Length, Braking = best.Type.Braking, Moved = moved };
         }
 
         private void Planner()
@@ -419,11 +420,13 @@ namespace JunctionRules.Tests.ZipSim
                 m_LaneCars[i].Sort((a, b) => a.D.CompareTo(b.D));
                 m_PrevFrontDist[i] = m_Dist[i].Count > 0 ? m_Dist[i][0] : float.MaxValue;
                 m_PrevFront[i] = m_Ids[i].Count > 0 ? m_Ids[i][0] : 0;
-                m_Dist[i].Clear(); m_Speed[i].Clear(); m_Len[i].Clear(); m_Brk[i].Clear(); m_Ids[i].Clear();
-                bool ex = Environment.GetEnvironmentVariable("JR_EX") == "1";
+                m_Dist[i].Clear(); m_Speed[i].Clear(); m_Len[i].Clear(); m_Brk[i].Clear(); m_Ids[i].Clear(); m_Moved[i].Clear();
                 foreach (SimCar c in m_LaneCars[i])
                 {
-                    m_Dist[i].Add(ex ? ZipPlanner.DistanceNow(c.D, c.V, ZipPlanner.FramesSinceMove(m_Frame, (uint)c.Slice)) : c.D); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
+                    // JR-T-077: distances brought to this frame (cars move once per 16 frames in their own slice)
+                    int moved = ZipPlanner.FramesSinceMove(m_Frame, (uint)c.Slice);
+                    m_Dist[i].Add(ZipPlanner.DistanceNow(c.D, c.V, moved)); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
+                    m_Moved[i].Add(moved);
                 }
             }
             int turn = m_Zip.Turn;
@@ -442,15 +445,9 @@ namespace JunctionRules.Tests.ZipSim
             m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, ZoneArr(), m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
             bool measuring = Time >= m_S.Warmup;
             if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
-            if (measuring && m_Zip.ReversedThisStep > 0 && Environment.GetEnvironmentVariable("JR_DBG") == "6")
-            {
-                SimCar rl = m_Cars.Find(x => x.Id == m_Zip.LastReverseLeader), rf = m_Cars.Find(x => x.Id == m_Zip.LastReverseFollower);
-                Console.WriteLine($"REV t={Time:0.0} leader {rl?.Id}L{rl?.Lane} d={rl?.D:0.00} v={rl?.V:0.00} slice={rl?.Slice} | follower {rf?.Id}L{rf?.Lane} d={rf?.D:0.00} v={rf?.V:0.00} slice={rf?.Slice}");
-            }
             int next = m_Zip.Turn;
             if (next != turn || passed) m_TurnSince = m_Frame;
-            if (Environment.GetEnvironmentVariable("JR_SEEN") == "1") ZipPlanner.SeenAdj = (f, l, vl) => { SimCar cf = null, cl = null; foreach (SimCar c in m_Cars) { if (c.Id == f) cf = c; if (c.Id == l) cl = c; } return cf == null || cl == null ? 0f : Math.Max(0f, vl) * ((cf.Slice - cl.Slice) & 15) / ZipPlanner.FramesPerSecond; };
-            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Ids, m_Brk, m_Ease, m_S.StockGap,
+            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, ZoneArr(), m_Zip.Held, m_LastAnchor = Anchor(), m_Moved, m_Ids, m_Brk, m_Ease, m_S.StockGap,
                 PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
             // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
             if (measuring)
@@ -692,7 +689,7 @@ namespace JunctionRules.Tests.ZipSim
                     c.LastSign = sign;
                 }
                 bool hard = -a > HardDecel;
-                if (hard && !c.InHardBrake) { M.HardBrakes++; if (Environment.GetEnvironmentVariable("JR_DBG") == "2") Console.WriteLine($"HB{(m_Zipper?"Z":"O")} t={Time:0.0} id={c.Id} lane={c.Lane} d={c.D:0.0} v={c.V:0.0}->{vNew:0.0} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
+                if (hard && !c.InHardBrake) { M.HardBrakes++; }
                 c.InHardBrake = hard;
                 if (c.V < StallSpeed && c.D > StallBeyond && MergeFree()) M.StallVehSec += ts;
             }
@@ -713,8 +710,7 @@ namespace JunctionRules.Tests.ZipSim
                         m_MergeGaps.Add(gap);
                         M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking),
                             ZipPlanner.ZoneGap(float.MaxValue, m_S.Zone, vNew, l.Type.Length, m_S.Rate)));
-                        if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind} sg={ZipStock.StockGap(l.V, l.Type.Braking, c.Type.Braking):0.00} lock={(m_Zipper ? m_Zip.LockedLeader(l.Id, c.Id) : 0)} lid={l.Id} cid={c.Id}");
-                        if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
+                        if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; }
                     }
                 }
                 m_LastCrosser = c;
@@ -792,7 +788,7 @@ namespace JunctionRules.Tests.ZipSim
                             SimCar passer = sign == 1 ? y : x, passed = sign == 1 ? x : y;
                             if (OrderedBefore(passed.Id, passer.Id)) M.OrderViolations++;
                         }
-                        if (m_PairSign.TryGetValue(key, out old) && old != sign) { M.Overtakes++; if (Environment.GetEnvironmentVariable("JR_DBG") == "4" && m_Zipper) Console.WriteLine($"OT t={Time:0.0} {x.Id}L{x.Lane}@{x.D:0.0}v{x.V:0.0}c{(x.Cap==float.MaxValue?-1:x.Cap):0.0} {y.Id}L{y.Lane}@{y.D:0.0}v{y.V:0.0}c{(y.Cap==float.MaxValue?-1:y.Cap):0.0} lockleader={m_Zip.LockedLeader(x.Id, y.Id)}"); }
+                        if (m_PairSign.TryGetValue(key, out old) && old != sign) { M.Overtakes++; }
                         m_PairSign[key] = sign;
                     }
                     int strict = diff > OvertakeTieStrict ? 1 : diff < -OvertakeTieStrict ? -1 : 0;

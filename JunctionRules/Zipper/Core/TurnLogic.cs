@@ -255,12 +255,17 @@ namespace JunctionRules.Zipper
     /// </summary>
     public sealed class ZipState : IOrderBlock
     {
-        /// <summary>A locked follower this far (m) ahead of its locked leader drops the lock (JR-T-073 rule 2). Within it the
-        /// two count as level.</summary>
-        public static readonly float BreakMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_BR") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
-        public static readonly float HoldMetres = float.Parse(System.Environment.GetEnvironmentVariable("JR_HM") ?? "2", System.Globalization.CultureInfo.InvariantCulture);
-        public static readonly float ReverseHold = float.Parse(System.Environment.GetEnvironmentVariable("JR_HR") ?? System.Environment.GetEnvironmentVariable("JR_HM") ?? "2", System.Globalization.CultureInfo.InvariantCulture);
-        public static float LevelBand = float.Parse(System.Environment.GetEnvironmentVariable("JR_LB") ?? "4.5", System.Globalization.CultureInfo.InvariantCulture);
+        /// <summary>A locked follower this far (m) ahead of its locked leader drops the lock (JR-T-073 rule 2; JR-T-077 rule 4:
+        /// one car length, was 2 m). Within it the two count as level.</summary>
+        public const float BreakMetres = DefaultLength;
+        /// <summary>JR-T-077 rule 4: a forward lock forms while the follower is at most this far (m) ahead of its leader
+        /// (level within a car length keeps the current order).</summary>
+        public const float HoldMetres = DefaultLength;
+        /// <summary>JR-T-077 rule 4: a reverse lock forms only when the new leader is clearly ahead, by more than a car
+        /// length: D(new follower) - D(new leader) &lt;= this (m).</summary>
+        public const float ReverseHold = -DefaultLength;
+        /// <summary>JR-T-077: level band (m) credited in the feasibility test, so a pair within a car length is feasible.</summary>
+        public const float LevelBand = DefaultLength;
         /// <summary>Slack (m/s) in the feasibility test, so a level pair (v_f == target) is feasible despite rounding.</summary>
         public const float FeasibleEps = 0.05f;
         /// <summary>Car length (m) when the caller gives none.</summary>
@@ -543,7 +548,7 @@ namespace JunctionRules.Zipper
             float g = m_StockGap ? ZipStock.StockGap(V(l), Brk(l), Brk(f)) : m_G;
             int lane = f >> 20;
             float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
-            if (ZipPlanner.R3) g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), m_A);
+            g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), m_A);
             gap += ZipPlanner.Shift(D(f), zone, g, Len(l)) + LevelBand;
             return V(f) <= ZipPlanner.Target(gap, V(l), g, m_A) + FeasibleEps;
         }
