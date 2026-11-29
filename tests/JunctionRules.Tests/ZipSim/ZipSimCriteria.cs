@@ -51,6 +51,8 @@ namespace JunctionRules.Tests.ZipSim
         /// Main decision 29 Nov (5, final): a bin with 20+ zipper cross-lane samples but fewer than 20 stock following samples
         /// compares against the game's own following rule instead: p10 of the per-sample rule gaps (ZipStock.StockGapFor at the
         /// pair's speeds: the planner's full-gap function, same seen-gap basis) - 0.5 m. Such a bin counts as evaluated for the dense guard.
+        /// Main decision 29 Nov (6): per sample the reference is min(stock reference, reachable gap ZipPlanner.ZoneGap), so a
+        /// zone too short to open the stock gap at the easing rate is judged against what it can open (general, any scenario).
         /// </summary>
         public static List<string> MergeGapVsStock(ScenarioSpec s, IList<Metrics> cur, IList<Metrics> off)
         {
@@ -64,10 +66,10 @@ namespace JunctionRules.Tests.ZipSim
                 if (z.Count < MinBinSamples) continue;
                 bool rule = st.Count < MinBinSamples;
                 evaluated++;
-                float zp = P10(z), sp = rule ? P10(RuleGaps(cur, lo, hi)) : P10(st);
+                float zp = P10(z), sp = Reference(cur, lo, hi, rule ? float.NaN : P10(st));
                 if (zp < sp - MergeGapTolerance)
                     f.Add(string.Format(ci, "merge gap p10 at {0}-{1} m/s: zipper cross-lane {2:0.00} m < {3} {4:0.00} m - 0.5 (n {5}/{6})",
-                        lo, hi == float.MaxValue ? "" : hi.ToString(ci), zp, rule ? "game following rule" : "stock same-lane", sp, z.Count, st.Count));
+                        lo, hi == float.MaxValue ? "" : hi.ToString(ci), zp, rule ? "game following rule ref" : "stock same-lane ref", sp, z.Count, st.Count));
             }
             if (evaluated == 0 && NeedsGapBin(s))
                 f.Add("merge gap vs stock following: insufficient data (no speed bin with 20+ samples on both sides)");
@@ -89,7 +91,8 @@ namespace JunctionRules.Tests.ZipSim
                 if (ok) evaluated++;
                 sb.AppendFormat(ci, "{0}{1}+: x {2} (n{3}) / s {4} (n{5}){6}", b == 0 ? "" : " | ", lo,
                     z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count,
-                    !ok ? " skip" : (rule ? " / rule " : " (rule ") + P10(RuleGaps(cur, lo, hi)).ToString("0.00", ci) + (rule ? "" : " info)"));
+                    !ok ? " skip" : (rule ? " / rule " : " (rule ") + P10(RuleGaps(cur, lo, hi)).ToString("0.00", ci) + (rule ? "" : " info)")
+                    + (ok ? " ref " + Reference(cur, lo, hi, rule ? float.NaN : P10(st)).ToString("0.00", ci) : ""));
             }
             if (evaluated == 0) sb.Append(" | no bin evaluated");
             return sb.ToString();
@@ -102,6 +105,22 @@ namespace JunctionRules.Tests.ZipSim
                 foreach (var e in m.MergeSamples) if (e.Same == same && (!same || e.Following) && e.V >= lo && e.V < hi) r.Add(e.Gap);
             r.Sort();
             return r;
+        }
+
+        /// <summary>
+        /// The bin's reference p10 over the zipper cross-lane samples: per sample min(stock reference, reach), where the stock
+        /// reference is the empirical stock following p10 <paramref name="stock"/> (NaN = fallback to the sample's rule gap,
+        /// decision 5) and reach is the gap the follower can open over its zone at the easing rate (ZipPlanner.ZoneGap, R3;
+        /// main decision 29 Nov, 6: short zones are judged against the reachable gap). Long zones: reach exceeds the reference.
+        /// </summary>
+        private static float Reference(IList<Metrics> ms, float lo, float hi, float stock)
+        {
+            var r = new List<float>();
+            foreach (Metrics m in ms)
+                foreach (var e in m.MergeSamples)
+                    if (!e.Same && e.V >= lo && e.V < hi) r.Add(Math.Min(float.IsNaN(stock) ? e.RuleGap : stock, e.Reach));
+            r.Sort();
+            return P10(r);
         }
 
         /// <summary>Main decision 29 Nov (5): the game's own following gap per zipper cross-lane sample (fallback reference).</summary>

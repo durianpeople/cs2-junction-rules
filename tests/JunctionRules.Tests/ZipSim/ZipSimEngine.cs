@@ -159,8 +159,9 @@ namespace JunctionRules.Tests.ZipSim
         /// follower below its free speed (lane limit / max speed), i.e. it is actually following, not arriving free (main
         /// decision 29 Nov, 4: only following pairs are the stock reference). RuleGap: the game's own following gap for the
         /// pair's speeds (ZipStock.StockGapFor: the planner's full-gap function at the follower's speed), the fallback reference
-        /// (main decision 29 Nov, 5).</summary>
-        public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap)> MergeSamples = new List<(float, float, bool, bool, float)>();
+        /// (main decision 29 Nov, 5). Reach: the gap the follower can open from level over its zone at the easing rate
+        /// (ZipPlanner.ZoneGap, the R3 function, unlimited full gap), the short-zone cap on the reference (decision 6).</summary>
+        public readonly List<(float V, float Gap, bool Same, bool Following, float RuleGap, float Reach)> MergeSamples = new List<(float, float, bool, bool, float, float)>();
         public double StallVehSec;
         public int HardBrakes;
         public double FlipsMean;
@@ -705,7 +706,8 @@ namespace JunctionRules.Tests.ZipSim
                         SimCar l = m_LastCrosser;
                         float gap = -l.D - l.Type.Length + c.D;
                         m_MergeGaps.Add(gap);
-                        M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking)));
+                        M.MergeSamples.Add((vNew, gap, l.Lane == c.Lane, IsFollowing(c, l, gap, vNew, before), ZipStock.StockGapFor(vNew, l.V, l.Type.Braking, c.Type.Braking),
+                            ZipPlanner.ZoneGap(float.MaxValue, m_S.Zone, vNew, l.Type.Length, m_S.Rate)));
                         if (Environment.GetEnvironmentVariable("JR_DBG") == "3") Console.WriteLine($"MG {(m_Zipper?"Z":"O")} {(l.Lane==c.Lane?"same":"cross")} {vNew:0.00} {l.V:0.00} {gap:0.00} {TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} {c.Type.Name} {l.Type.Name} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind} sg={ZipStock.StockGap(l.V, l.Type.Braking, c.Type.Braking):0.00} lock={(m_Zipper ? m_Zip.LockedLeader(l.Id, c.Id) : 0)} lid={l.Id} cid={c.Id}");
                         if (gap < TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking) - TightTolerance) { M.TooClose++; if (Environment.GetEnvironmentVariable("JR_DBG") == "1") Console.WriteLine($"TC{(m_Zipper?"Z":"O")} t={Time:0.0} lanes {l.Lane}->{c.Lane} vL={l.V:0.0} vF={vNew:0.0} gap={gap:0.00} tight={TightestGap(l.V, l.Type.Braking, vNew, c.Type.Braking):0.00} cap={(c.Cap==float.MaxValue?-1:c.Cap):0.0} kind={c.Kind}"); }
                     }
