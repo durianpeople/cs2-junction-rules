@@ -1,0 +1,620 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using JunctionRules.Zipper;
+
+// JR-T-079: offline zipper simulation harness. A deterministic, game-faithful merge simulator that drives the REAL zipper
+// Core (ZipState / TurnLogic, ZipPlanner, ZipEase, ZipStock) exactly the way ZipperPlannerSystem does, with the cars moved
+// by a line-by-line mirror of the game's per-update navigation maths (CarNavigationSystem / CarLaneSpeedIterator /
+// VehicleUtils / CarMoveSystem). Mirrored constants are pinned by ZipSimRepoTests. Sources: see ZipSimGame below.
+namespace JunctionRules.Tests.ZipSim
+{
+    /// <summary>A vehicle class: the prefab CarData values (JR_braking_research table, game prefabs) and a length.</summary>
+    public sealed class CarType
+    {
+        public string Name;
+        public float Length;       // bumper to bumper incl. trailers (m)
+        public float MaxSpeed;     // CarData.m_MaxSpeed (m/s)
+        public float Accel;        // CarData.m_Acceleration (m/s^2)
+        public float Braking;      // CarData.m_Braking (m/s^2)
+
+        public static readonly CarType Car = new CarType { Name = "car", Length = 4.5f, MaxSpeed = 250f / 3.6f, Accel = 8f, Braking = 15f };
+        public static readonly CarType Van = new CarType { Name = "van", Length = 5.5f, MaxSpeed = 180f / 3.6f, Accel = 7f, Braking = 13f };
+        public static readonly CarType Bus = new CarType { Name = "bus", Length = 12f, MaxSpeed = 150f / 3.6f, Accel = 6f, Braking = 12f };
+        public static readonly CarType Truck = new CarType { Name = "truck", Length = 16f, MaxSpeed = 180f / 3.6f, Accel = 7f, Braking = 13f };
+    }
+
+    /// <summary>
+    /// The game's per-update maths, mirrored line by line (file:line of the decomp yb-2026-11-13 / the JR nav copy; pinned in
+    /// ZipSimRepoTests). Everything here is a pure function of its arguments.
+    /// </summary>
+    public static class ZipSimGame
+    {
+        /// <summary>CarNavigationSystem / CarMoveSystem timeStep (JRCarNavigationSystem.cs "float num = 4f / 15f").</summary>
+        public const float TimeStep = 4f / 15f;
+        /// <summary>One car is evaluated and moved once per 16 frames (UpdateFrame slice; 16 * 1/60 s = TimeStep).</summary>
+        public const int Slices = 16;
+        /// <summary>CheckCurrentLane: distance -= 0.9 (cars; bicycles 0.4).</summary>
+        public const float FollowMargin = 0.9f;
+        /// <summary>VehicleUtils.GetDrivingStyle: safetyTime = 0.3 + 0.2 * sin(x), x = (frame &amp; 0xFFF) * 0.0015339808 + phase.</summary>
+        public const float SafetyMean = 0.3f, SafetyAmp = 0.2f, SafetyFreq = 0.0015339808f;
+        /// <summary>CarLaneSpeedIterator: a lane is looked at while distance - 20 &lt; braking distance (IterateNextLane return).</summary>
+        public const float LookBeyond = 20f;
+        /// <summary>Overlap "ease off": only while the braking speed stays at or above half the limit.</summary>
+        public const float EaseOffLimitShare = 0.5f;
+
+        /// <summary>Colossal.Mathematics.MathUtils.InverseSmoothStep (game dll, decompiled).</summary>
+        public static float InverseSmoothStep(float a, float b, float x)
+        {
+            float t = Saturate((x - a) / (b - a));
+            return 0.5f - (float)Math.Sin(Math.Asin(1f - 2f * t) * (1.0 / 3.0));
+        }
+
+        public static float Saturate(float x) => x < 0f ? 0f : x > 1f ? 1f : x;
+        public static float Clamp(float x, float lo, float hi) => x < lo ? lo : x > hi ? hi : x;
+
+        /// <summary>VehicleUtils.CalculateSpeedRange (CarData) :645.</summary>
+        public static void SpeedRange(CarType c, float v, float ts, out float min, out float max)
+        {
+            float y = InverseSmoothStep(c.MaxSpeed, 0f, v) * c.Accel;
+            min = Math.Max(0f, v - c.Braking * ts);
+            max = Math.Min(v + y * ts, Math.Max(min, c.MaxSpeed));
+        }
+
+        /// <summary>VehicleUtils.GetDrivingStyle :679 (cars).</summary>
+        public static float SafetyTime(uint frame, float phase) => SafetyMean + SafetyAmp * (float)Math.Sin((frame & 0xFFFu) * SafetyFreq + phase);
+
+        /// <summary>CarNavigationSystem: m_DistanceOffset = v &lt; 1.5 ? max(-0.5, -0.5 * (1.5 - v)^2) : 0.</summary>
+        public static float DistanceOffset(float v) => v < 1.5f ? Math.Max(-0.5f, -0.5f * (1.5f - v) * (1.5f - v)) : 0f;
+
+        /// <summary>
+        /// CarLaneSpeedIterator.UpdateMaxSpeed :1433 for a Continuing car leader (distanceFactor 1): the follower's max
+        /// speed behind a leader at bumper gap <paramref name="distance"/> (already minus the 0.9 margin and plus the
+        /// distance offset). Uses the real <see cref="ZipStock"/> braking functions with the car's own safe time step.
+        /// </summary>
+        public static float FollowSpeed(float distance, float vLeader, float bLeader, float bFollower, float safeTimeStep)
+        {
+            if (vLeader > 0.001f)
+            {
+                float vl = Math.Max(0f, vLeader - bLeader * TimeStep * 2f);
+                if (bFollower >= bLeader)
+                    return ZipStock.BrakingSpeed(bFollower, distance + vl * safeTimeStep, vl, safeTimeStep);
+                return ZipStock.BrakingSpeed(bFollower, distance + ZipStock.BrakingDistance(bLeader, vl, safeTimeStep), 0f, safeTimeStep);
+            }
+            return ZipStock.BrakingSpeed(bFollower, distance, 0f, safeTimeStep);
+        }
+    }
+
+    /// <summary>One lane's spawn plan.</summary>
+    public sealed class LaneSpec
+    {
+        public float Length = 200f;        // source lane length upstream of the merge point (spawn point)
+        public float Limit = 13.89f;       // CarLane.m_SpeedLimit (m/s)
+        public float Rate = 0.25f;         // spawns per second (Poisson) when Times is null
+        public float SpawnSpeed = 13.89f;
+        public List<float> Times;          // fixed spawn times (s), overrides Rate
+        public int StockDelta;             // the stock overlap priority delta of this lane vs the others (0 = equal merge)
+        public float SlowFrom = -1f, SlowTo = -1f, SlowLimit = 0f;  // optional slow stretch on this lane (d range, m)
+    }
+
+    public sealed class ScenarioSpec
+    {
+        public string Name;
+        public string Description;
+        public LaneSpec[] Lanes;
+        public float Zone = 120f;          // zone length = min(plan from, distance to the first upstream junction)
+        public float Overlap = 10f;        // physical side-by-side merge area beyond the planner's merge point (m)
+        public float TargetLimit = 13.89f;
+        public float Exit = 250f;          // target lane length after the overlap
+        public float Duration = 300f;      // s
+        public float Warmup = 30f;         // s, metrics start after it
+        public int Seed = 1;
+        public double BusShare, TruckShare, VanShare;
+        public float SignalAt = -1f;       // optional downstream stop line (m past the overlap end); < 0 none
+        public float SignalCycle = 40f, SignalRed = 20f;
+        // zipper settings (defaults = the game's)
+        public bool StockGap = true;
+        public float MinGap = ZipperLimits.MinGapDefault;
+        public float Rate = ZipperLimits.EasingRateDefault;
+        public float Timeout = ZipperLimits.TimeoutDefault;
+    }
+
+    public sealed class SimCar
+    {
+        public long Id;
+        public int Lane;
+        public CarType Type;
+        public float D;          // front bumper distance to the planner's merge point (m); < 0 past it
+        public float V;
+        public int Slice;
+        public float Phase;
+        public float SpawnT;
+        public bool Crossed;     // passed d = 0
+        public int LastSign;     // accel sign (deadband) for flip counting
+        public int Flips;
+        public bool InHardBrake;
+        public float Cap = float.MaxValue;
+        public byte Kind;
+    }
+
+    public sealed class Metrics
+    {
+        public float Minutes;
+        public int Through;            // cars past the merge point after warmup
+        public int Overtakes;
+        public double StallVehSec;
+        public int HardBrakes;
+        public double FlipsMean;
+        public int FlipsMax;
+        public double FlipsOver1Share;
+        public float GapMin = float.MaxValue, GapP10;
+        public int LocksDropped, LocksReversed;
+        public int OrderPairs, NegPairs;
+        public int Spawned, Backlog;
+        public double MeanTravel;      // s from spawn to merge point
+        public double Throughput => Minutes > 0 ? Through / Minutes : 0;
+        public double NegShare => OrderPairs > 0 ? (double)NegPairs / OrderPairs : 0;
+
+        public static string Header =>
+            "throughput/min | overtakes | stall veh-s | hard brakes | flips mean/max/>1 | gap min/p10 | locks drop/rev | neg-gap pairs | travel s | backlog";
+
+        public string Row() => string.Format(CultureInfo.InvariantCulture,
+            "{0,6:0.0} | {1,4} | {2,7:0.0} | {3,4} | {4:0.00}/{5}/{6:0%} | {7:0.0}/{8:0.0} | {9}/{10} | {11:0.0%} of {12} | {13:0.0} | {14}",
+            Throughput, Overtakes, StallVehSec, HardBrakes, FlipsMean, FlipsMax, FlipsOver1Share,
+            GapMin == float.MaxValue ? 0f : GapMin, GapP10, LocksDropped, LocksReversed, NegShare, OrderPairs, MeanTravel, Backlog);
+    }
+
+    /// <summary>
+    /// The simulator. Frame loop at 60 fps; each car is evaluated (navigation) and moved once per 16 frames in its own
+    /// slice; the zipper planner runs every 4 frames (ZipperPlannerSystem.kInterval) and hands per-car verdicts (kind + cap)
+    /// to the cars' next evaluations, as ZipperBridge does.
+    /// </summary>
+    public sealed class ZipSimulator
+    {
+        public const int PlannerInterval = 4;          // ZipperPlannerSystem.kInterval
+        public const float PassNear = 15f;             // ZipperPlannerSystem.kPassNear
+        public const float StandingSpeed = 1f;         // ZipperPlannerSystem.kStandingSpeed
+        public const float OvertakeTie = 1f;           // m: a swap counts as an overtake beyond this
+        public const float StallSpeed = 1f, StallBeyond = 20f;
+        public const float HardDecel = 3f;
+        public const float FlipDeadband = 0.3f;        // m/s^2
+
+        private readonly ScenarioSpec m_S;
+        private readonly bool m_Zipper;
+        private readonly Random m_Rng;
+        private readonly List<SimCar> m_Cars = new List<SimCar>();
+        private readonly List<SimCar> m_Gone = new List<SimCar>();
+        private readonly Queue<float>[] m_Pending;
+        private long m_NextId = 1;
+        private uint m_Frame;
+        private TextWriter m_Csv;
+
+        // planner state (one group), as GroupRuntime
+        private readonly ZipState m_Zip = new ZipState();
+        private readonly ZipEase m_Ease = new ZipEase();
+        private readonly List<float>[] m_Dist, m_Speed, m_Len, m_Brk, m_Caps, m_Gaps;
+        private readonly List<long>[] m_Ids;
+        private readonly List<SimCar>[] m_LaneCars;
+        private readonly float[] m_Limit;
+        private readonly long[] m_PrevFront;
+        private readonly float[] m_PrevFrontDist;
+        private int[] m_Work;
+        private uint m_TurnSince;
+        private readonly Dictionary<long, (byte Kind, float Cap)> m_Verdicts = new Dictionary<long, (byte, float)>();
+
+        // metrics
+        public readonly Metrics M = new Metrics();
+        private readonly List<float> m_MergeGaps = new List<float>();
+        private readonly Dictionary<(long, long), int> m_PairSign = new Dictionary<(long, long), int>();
+        private SimCar m_LastCrosser;
+        private double m_TravelSum;
+        private int m_TravelN;
+
+        public ZipSimulator(ScenarioSpec s, bool zipper, TextWriter csv = null)
+        {
+            m_S = s;
+            m_Zipper = zipper;
+            m_Rng = new Random(s.Seed);
+            m_Csv = csv;
+            int n = s.Lanes.Length;
+            m_Pending = new Queue<float>[n];
+            m_Dist = New<float>(n); m_Speed = New<float>(n); m_Len = New<float>(n); m_Brk = New<float>(n);
+            m_Caps = New<float>(n); m_Gaps = New<float>(n); m_Ids = New<long>(n);
+            m_LaneCars = new List<SimCar>[n];
+            m_Limit = new float[n];
+            m_PrevFront = new long[n];
+            m_PrevFrontDist = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                m_LaneCars[i] = new List<SimCar>();
+                m_Limit[i] = s.Lanes[i].Limit;
+                m_Pending[i] = new Queue<float>(SpawnTimes(s.Lanes[i], s.Duration));
+                m_PrevFrontDist[i] = float.MaxValue;
+            }
+            m_Zip.Reset(n);
+            m_Csv?.WriteLine("t,id,lane,type,d,v,cap,kind");
+        }
+
+        private static List<T>[] New<T>(int n) { var a = new List<T>[n]; for (int i = 0; i < n; i++) a[i] = new List<T>(); return a; }
+
+        private List<float> SpawnTimes(LaneSpec l, float duration)
+        {
+            if (l.Times != null) return new List<float>(l.Times);
+            var t = new List<float>();
+            if (l.Rate <= 0f) return t;
+            double x = 0;
+            while (true)
+            {
+                x += -Math.Log(1.0 - m_Rng.NextDouble()) / l.Rate;
+                if (x >= duration) break;
+                t.Add((float)x);
+            }
+            return t;
+        }
+
+        private CarType PickType()
+        {
+            double r = m_Rng.NextDouble();
+            if (r < m_S.BusShare) return CarType.Bus;
+            r -= m_S.BusShare;
+            if (r < m_S.TruckShare) return CarType.Truck;
+            r -= m_S.TruckShare;
+            if (r < m_S.VanShare) return CarType.Van;
+            return CarType.Car;
+        }
+
+        public float Time => m_Frame / ZipPlanner.FramesPerSecond;
+
+        public Metrics Run()
+        {
+            int frames = (int)(m_S.Duration * ZipPlanner.FramesPerSecond);
+            for (int f = 0; f < frames; f++) StepFrame();
+            Finish();
+            return M;
+        }
+
+        public void StepFrame()
+        {
+            Spawn();
+            if (m_Zipper && m_Frame % PlannerInterval == 0) Planner();
+            int slice = (int)(m_Frame % ZipSimGame.Slices);
+            // navigation of this slice reads one snapshot (the job runs in parallel), then the move system moves them
+            var batch = new List<(SimCar Car, float V)>();
+            foreach (SimCar c in m_Cars) if (c.Slice == slice) batch.Add((c, Navigate(c)));
+            foreach (var (c, v) in batch) Move(c, v);
+            if (m_Frame % PlannerInterval == 0) Observe();
+            m_Cars.RemoveAll(c => c.D < -(m_S.Overlap + m_S.Exit));
+            m_Frame++;
+        }
+
+        // ------------------------------------------------------------------ spawning
+
+        private void Spawn()
+        {
+            float t = Time;
+            for (int i = 0; i < m_Pending.Length; i++)
+            {
+                LaneSpec l = m_S.Lanes[i];
+                if (m_Pending[i].Count == 0 || m_Pending[i].Peek() > t) continue;
+                SimCar last = null;
+                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && (last == null || c.D > last.D)) last = c;
+                CarType type = PickType();
+                float room = last == null ? float.MaxValue : l.Length - last.D - last.Type.Length;
+                if (room < 2f) { continue; }   // lane full at the spawn point: stays pending (backlog)
+                m_Pending[i].Dequeue();
+                float v = l.SpawnSpeed;
+                if (last != null)
+                {
+                    float safe = ZipSimGame.FollowSpeed(room - ZipSimGame.FollowMargin, last.V, last.Type.Braking, type.Braking, ZipSimGame.TimeStep + 0.3f);
+                    v = Math.Min(v, safe);
+                }
+                var car = new SimCar
+                {
+                    Id = m_NextId++, Lane = i, Type = type, D = l.Length, V = Math.Max(0f, v),
+                    Slice = m_Rng.Next(ZipSimGame.Slices), Phase = (float)(m_Rng.NextDouble() * Math.PI * 2), SpawnT = t
+                };
+                m_Cars.Add(car);
+                if (t >= m_S.Warmup) M.Spawned++;
+            }
+        }
+
+        // ------------------------------------------------------------------ the planner (ZipperPlannerSystem.Advance)
+
+        private void Planner()
+        {
+            int n = m_S.Lanes.Length;
+            for (int i = 0; i < n; i++)
+            {
+                m_LaneCars[i].Clear();
+                foreach (SimCar c in m_Cars) if (c.Lane == i && c.D > 0f && c.D <= m_S.Zone) m_LaneCars[i].Add(c);
+                m_LaneCars[i].Sort((a, b) => a.D.CompareTo(b.D));
+                m_PrevFrontDist[i] = m_Dist[i].Count > 0 ? m_Dist[i][0] : float.MaxValue;
+                m_PrevFront[i] = m_Ids[i].Count > 0 ? m_Ids[i][0] : 0;
+                m_Dist[i].Clear(); m_Speed[i].Clear(); m_Len[i].Clear(); m_Brk[i].Clear(); m_Ids[i].Clear();
+                foreach (SimCar c in m_LaneCars[i])
+                {
+                    m_Dist[i].Add(c.D); m_Speed[i].Add(c.V); m_Len[i].Add(c.Type.Length); m_Brk[i].Add(c.Type.Braking); m_Ids[i].Add(c.Id);
+                }
+            }
+            int turn = m_Zip.Turn;
+            bool passed = false;
+            uint timeoutFrames = (uint)(m_S.Timeout * 60f);
+            if (turn >= 0 && turn < n)
+            {
+                long prev = m_PrevFront[turn];
+                passed = prev != 0 && !m_Ids[turn].Contains(prev) && m_PrevFrontDist[turn] <= PassNear;
+                bool othersWaiting = false;
+                for (int i = 0; i < n; i++) if (i != turn && m_Ids[i].Count > 0) othersWaiting = true;
+                float frontSpeed = m_Speed[turn].Count > 0 ? m_Speed[turn][0] : 0f;
+                if (m_Ids[turn].Count == 0 || !othersWaiting || frontSpeed >= StandingSpeed) m_TurnSince = m_Frame;
+            }
+            bool timedOut = timeoutFrames > 0 && turn >= 0 && m_Frame - m_TurnSince > timeoutFrames;
+            m_Zip.Step(m_Dist, m_Ids, m_Speed, m_Len, m_Brk, m_S.StockGap, m_S.MinGap, m_S.Rate, passed, timedOut);
+            bool measuring = Time >= m_S.Warmup;
+            if (measuring) { M.LocksDropped += m_Zip.DroppedThisStep; M.LocksReversed += m_Zip.ReversedThisStep; }
+            int next = m_Zip.Turn;
+            if (next != turn || passed) m_TurnSince = m_Frame;
+            ZipPlanner.Plan(m_Zip.Order, m_Dist, m_Speed, m_Len, m_Limit, m_Ids, m_Brk, m_Ease, m_S.StockGap,
+                PlannerInterval / ZipPlanner.FramesPerSecond, m_S.MinGap, m_S.Rate, ZipPlanner.NavEvalPeriod, m_Caps, m_Gaps, ref m_Work);
+            // order pairs with a negative gap (side by side): consecutive cars of different lanes in the merge order
+            if (measuring)
+            {
+                int[] idx = new int[n];
+                int prevLane = -1;
+                foreach (int lane in m_Zip.Order)
+                {
+                    int k = idx[lane]++;
+                    if (k >= m_Gaps[lane].Count) continue;
+                    if (prevLane >= 0 && prevLane != lane && m_Gaps[lane][k] != TurnLogic.None)
+                    {
+                        M.OrderPairs++;
+                        if (m_Gaps[lane][k] < 0f) M.NegPairs++;
+                    }
+                    prevLane = lane;
+                }
+            }
+            // Publish: verdicts (kind + cap) replace the previous pass's
+            m_Verdicts.Clear();
+            int present = 0;
+            for (int i = 0; i < n; i++) if (m_Ids[i].Count > 0) present++;
+            for (int i = 0; i < n; i++)
+                for (int k = 0; k < m_Ids[i].Count; k++)
+                {
+                    byte kind = i == next && k == 0 ? ZipPriority.KindMyTurn
+                        : i != next && present >= 2 ? ZipPriority.KindYield
+                        : ZipPriority.KindNone;
+                    float cap = k < m_Caps[i].Count ? m_Caps[i][k] : TurnLogic.None;
+                    if (kind == ZipPriority.KindNone && cap == TurnLogic.None) continue;
+                    m_Verdicts[m_Ids[i][k]] = (kind, cap);
+                }
+        }
+
+        // ------------------------------------------------------------------ navigation (CarNavigationSystem.UpdateNavigationTarget)
+
+        /// <summary>The car's new speed for this update (navigation.m_MaxSpeed).</summary>
+        private float Navigate(SimCar c)
+        {
+            float ts = ZipSimGame.TimeStep;
+            float v = Math.Min(c.V, c.Type.MaxSpeed);
+            float safeTs = ts + ZipSimGame.SafetyTime(m_Frame, c.Phase);
+            ZipSimGame.SpeedRange(c.Type, v, ts, out float lo, out float hi);
+            float max = hi;
+            float distOffset = ZipSimGame.DistanceOffset(v);
+            c.Cap = float.MaxValue; c.Kind = ZipPriority.KindNone;
+            // S2-62: the planner's cap as an upper bound, never below the car's own minimum
+            if (m_Zipper && m_Verdicts.TryGetValue(c.Id, out var verdict))
+            {
+                c.Kind = verdict.Kind;
+                c.Cap = verdict.Cap;
+                if (verdict.Cap < float.MaxValue) max = Math.Min(max, Math.Max(verdict.Cap, lo));
+            }
+            // lane speed limit (IterateFirstLane: if driveSpeed < max: max = Clamp(driveSpeed, range))
+            float limit = c.D > 0f ? LaneLimit(c) : m_S.TargetLimit;
+            float drive = Math.Min(limit, c.Type.MaxSpeed);
+            if (drive < max) max = ZipSimGame.Clamp(drive, lo, hi);
+            // the car ahead on its path (CheckCurrentLane -> UpdateMaxSpeed)
+            SimCar lead = Leader(c);
+            if (lead != null)
+            {
+                float gap = c.D - lead.D - lead.Type.Length;
+                float vf = ZipSimGame.FollowSpeed(gap - ZipSimGame.FollowMargin + distOffset, lead.V, lead.Type.Braking, c.Type.Braking, safeTs);
+                vf = ZipSimGame.Clamp(vf, lo, hi);
+                if (vf < max) max = vf;
+            }
+            // downstream stop line (scenario h)
+            if (m_S.SignalAt >= 0f && (Time % m_S.SignalCycle) < m_S.SignalRed)
+            {
+                float stopD = -(m_S.Overlap + m_S.SignalAt);
+                float toStop = c.D - stopD;
+                float brakingDist = ZipStock.BrakingDistance(c.Type.Braking, v, safeTs);
+                if (toStop > 0f && toStop <= brakingDist + ZipSimGame.LookBeyond + 50f)
+                {
+                    float vs = ZipSimGame.Clamp(ZipStock.BrakingSpeed(c.Type.Braking, toStop - ZipSimGame.FollowMargin + distOffset, 0f, safeTs), lo, hi);
+                    // a car that can no longer stop runs the amber (the game's signal check does the same)
+                    if (vs < max && brakingDist < toStop) max = vs;
+                }
+            }
+            // the merge (CheckOverlappingLanes on the overlap of the source lanes)
+            if (c.D > 0f) max = MergeCheck(c, v, lo, hi, safeTs, limit, max, distOffset);
+            return max;
+        }
+
+        private float LaneLimit(SimCar c)
+        {
+            LaneSpec l = m_S.Lanes[c.Lane];
+            if (l.SlowFrom >= 0f && c.D <= l.SlowFrom && c.D >= l.SlowTo) return Math.Min(l.Limit, l.SlowLimit);
+            return l.Limit;
+        }
+
+        /// <summary>The nearest car ahead on the car's path: own lane before the merge point, then every car past it.</summary>
+        private SimCar Leader(SimCar c)
+        {
+            SimCar best = null;
+            foreach (SimCar o in m_Cars)
+            {
+                if (o == c || o.D >= c.D) continue;
+                bool onPath = o.D <= 0f || o.Lane == c.Lane;
+                if (!onPath) continue;
+                if (best == null || o.D > best.D) best = o;
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// The merge conflict (CheckOverlappingLanes, simplified, see the digest): the source lanes overlap past the planner's
+        /// merge point. priority num6 = 100 - stock delta, swapped by S2-61 (ZipPriority.Adjust) for the car's zipper verdict.
+        /// A car on another source lane that already reserved the overlap (committed: cannot stop before it, or nearer with
+        /// at least the same priority) or has a higher priority makes this car stop at the overlap (GetMaxBrakingSpeed to it);
+        /// otherwise a positive overlap delta (stock or ZipPriority.EaseDelta) eases the car toward half the limit.
+        /// </summary>
+        private float MergeCheck(SimCar c, float v, float lo, float hi, float safeTs, float limit, float max, float distOffset)
+        {
+            float brakingDist = ZipStock.BrakingDistance(c.Type.Braking, v, safeTs);
+            float dist = c.D + distOffset;   // to the start of the overlap, front bumper (num5)
+            if (dist - ZipSimGame.LookBeyond >= brakingDist && !(max == lo)) return max;   // the iterator stopped before the overlap
+            int stockDelta = m_S.Lanes[c.Lane].StockDelta;
+            int myPrio = Priority(c, stockDelta, out int easeDelta);
+            // front car of each other source lane that holds a reservation (committed to the overlap)
+            bool blocked = false;
+            foreach (SimCar o in m_Cars)
+            {
+                if (o == c || o.Lane == c.Lane || o.D <= 0f) continue;
+                if (!IsFront(o)) continue;
+                float oBrake = ZipStock.BrakingDistance(o.Type.Braking, o.V, ZipSimGame.TimeStep + 0.3f);
+                bool committed = o.D < oBrake;          // cannot stop before the overlap any more: it reserved it
+                if (!committed && o.D - ZipSimGame.LookBeyond >= oBrake) continue;   // not yet requesting the overlap
+                int oPrio = Priority(o, m_S.Lanes[o.Lane].StockDelta, out _);
+                bool ahead = o.D < c.D;
+                if (committed && ahead) { blocked = true; break; }
+                if (oPrio > myPrio || (oPrio == myPrio && ahead)) { blocked = true; break; }
+            }
+            if (blocked && IsFront(c))
+            {
+                float vs = ZipSimGame.Clamp(ZipStock.BrakingSpeed(c.Type.Braking, dist, 0f, safeTs), lo, hi);
+                if (vs < max) max = vs;
+            }
+            else if (easeDelta > 0)
+            {
+                float v2 = ZipStock.BrakingSpeed(c.Type.Braking, dist, 0f, safeTs);
+                if (v2 >= limit * ZipSimGame.EaseOffLimitShare && v2 < max) max = v2;
+            }
+            return max;
+        }
+
+        private bool IsFront(SimCar c)
+        {
+            foreach (SimCar o in m_Cars) if (o != c && o.Lane == c.Lane && o.D > 0f && o.D < c.D) return false;
+            return true;
+        }
+
+        /// <summary>num6 for the car's overlap (100 - stock delta), S2-61-swapped; easeDelta = the overlap delta the ease-off reads.</summary>
+        private int Priority(SimCar c, int stockDelta, out int easeDelta)
+        {
+            int num6 = 100 - stockDelta;
+            easeDelta = stockDelta;
+            if (m_Zipper && m_Verdicts.TryGetValue(c.Id, out var v))
+            {
+                num6 = ZipPriority.Adjust(num6, v.Kind, 0, stockDelta, false);
+                easeDelta = ZipPriority.EaseDelta(v.Kind, 0, stockDelta, false);
+            }
+            return num6;
+        }
+
+        // ------------------------------------------------------------------ moving (CarMoveSystem: v = max speed, pos += v * ts)
+
+        private void Move(SimCar c, float vNew)
+        {
+            float ts = ZipSimGame.TimeStep;
+            float a = (vNew - c.V) / ts;
+            bool measuring = Time >= m_S.Warmup;
+            if (measuring)
+            {
+                int sign = a > FlipDeadband ? 1 : a < -FlipDeadband ? -1 : 0;
+                if (sign != 0)
+                {
+                    if (c.LastSign != 0 && sign != c.LastSign) c.Flips++;
+                    c.LastSign = sign;
+                }
+                bool hard = -a > HardDecel;
+                if (hard && !c.InHardBrake) M.HardBrakes++;
+                c.InHardBrake = hard;
+                if (c.V < StallSpeed && c.D > StallBeyond && MergeFree()) M.StallVehSec += ts;
+            }
+            float before = c.D;
+            c.V = vNew;
+            c.D -= vNew * ts;
+            if (before > 0f && c.D <= 0f && !c.Crossed)
+            {
+                c.Crossed = true;
+                if (measuring)
+                {
+                    M.Through++;
+                    m_TravelSum += Time - c.SpawnT; m_TravelN++;
+                    if (m_LastCrosser != null && m_Cars.Contains(m_LastCrosser))
+                        m_MergeGaps.Add(-m_LastCrosser.D - m_LastCrosser.Type.Length + c.D);
+                }
+                m_LastCrosser = c;
+            }
+            if (c.Flips > 0 || c.D < -(m_S.Overlap + m_S.Exit)) { }
+            m_Csv?.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:0.000},{1},{2},{3},{4:0.00},{5:0.00},{6},{7}",
+                Time, c.Id, c.Lane, c.Type.Name, c.D, c.V, c.Cap == float.MaxValue ? "" : c.Cap.ToString("0.00", CultureInfo.InvariantCulture), c.Kind));
+            if (c.D < -(m_S.Overlap + m_S.Exit)) m_Gone.Add(c);
+        }
+
+        /// <summary>The merge area is free: no car in the overlap or the first 10 m past it, none within 2 m before it.</summary>
+        private bool MergeFree()
+        {
+            foreach (SimCar o in m_Cars) if (o.D <= 2f && o.D >= -(m_S.Overlap + 10f)) return false;
+            return true;
+        }
+
+        /// <summary>Overtakes inside the zone: two cars of different lanes swap order by more than the tie.</summary>
+        private void Observe()
+        {
+            if (Time < m_S.Warmup) return;
+            var zone = new List<SimCar>();
+            foreach (SimCar c in m_Cars) if (c.D > 0f && c.D <= m_S.Zone) zone.Add(c);
+            for (int a = 0; a < zone.Count; a++)
+                for (int b = a + 1; b < zone.Count; b++)
+                {
+                    SimCar x = zone[a], y = zone[b];
+                    if (x.Lane == y.Lane) continue;
+                    if (x.Id > y.Id) { SimCar t = x; x = y; y = t; }
+                    float diff = x.D - y.D;
+                    int sign = diff > OvertakeTie ? 1 : diff < -OvertakeTie ? -1 : 0;
+                    if (sign == 0) continue;
+                    var key = (x.Id, y.Id);
+                    if (m_PairSign.TryGetValue(key, out int old) && old != sign) M.Overtakes++;
+                    m_PairSign[key] = sign;
+                }
+        }
+
+        private void Finish()
+        {
+            M.Minutes = (m_S.Duration - m_S.Warmup) / 60f;
+            var all = new List<SimCar>(m_Cars);
+            all.AddRange(m_Gone);
+            int n = 0, over1 = 0; long sum = 0;
+            foreach (SimCar c in all)
+            {
+                if (c.SpawnT + 5f > m_S.Duration) continue;
+                n++; sum += c.Flips;
+                if (c.Flips > M.FlipsMax) M.FlipsMax = c.Flips;
+                if (c.Flips > 1) over1++;
+            }
+            M.FlipsMean = n > 0 ? (double)sum / n : 0;
+            M.FlipsOver1Share = n > 0 ? (double)over1 / n : 0;
+            if (m_MergeGaps.Count > 0)
+            {
+                m_MergeGaps.Sort();
+                M.GapMin = m_MergeGaps[0];
+                M.GapP10 = m_MergeGaps[(int)(0.1 * (m_MergeGaps.Count - 1))];
+            }
+            foreach (var q in m_Pending) M.Backlog += q.Count;
+            M.MeanTravel = m_TravelN > 0 ? m_TravelSum / m_TravelN : 0;
+            m_Csv?.Flush();
+        }
+    }
+}
