@@ -299,6 +299,7 @@ namespace JunctionRules.Zipper
         private int m_StepNo;
         private long[] m_WaitId = new long[0];   // per lane: the front car waiting since m_WaitSince (0 none)
         private int[] m_WaitSince = new int[0];
+        private int[,] m_PassBy = new int[0, 0];   // [waiting lane, other lane]: cars of that lane passed during this car's wait
 
         /// <summary>Lane whose front car has my-turn (-1 none).</summary>
         public int Turn = -1;
@@ -525,12 +526,16 @@ namespace JunctionRules.Zipper
             if (WaitLane >= 0 && (WaitLane >= n || m_Dist[WaitLane].Count == 0 || m_Ids[WaitLane][0] != WaitLeader)) EndWait();
             if (m_Speed == null) return;
             m_StepNo++;
-            if (m_WaitId.Length != n) { m_WaitId = new long[n]; m_WaitSince = new int[n]; }
+            if (m_WaitId.Length != n) { m_WaitId = new long[n]; m_WaitSince = new int[n]; m_PassBy = new int[n, n]; }
             int best = -1, waiting = 0;
             for (int i = 0; i < n; i++)
             {
                 if (m_Dist[i].Count == 0 || m_Dist[i][0] > WaitWithin || V((i << 20) | 0) >= WaitSpeed) { m_WaitId[i] = 0; continue; }
-                if (m_WaitId[i] != m_Ids[i][0]) { m_WaitId[i] = m_Ids[i][0]; m_WaitSince[i] = m_StepNo; }
+                if (m_WaitId[i] != m_Ids[i][0])
+                {
+                    m_WaitId[i] = m_Ids[i][0]; m_WaitSince[i] = m_StepNo;
+                    for (int j = 0; j < n; j++) m_PassBy[i, j] = 0;
+                }
                 bool other = false;
                 for (int j = 0; j < n; j++) if (j != i && m_Dist[j].Count > 0) other = true;
                 if (!other) continue;
@@ -550,6 +555,9 @@ namespace JunctionRules.Zipper
         /// another lane's car that can no longer leave it the slot (<see cref="Committed"/>) and no other-lane car passed during
         /// this wait yet (that car is the one allowed). Lane order is kept (only the waiting lane's first slot moves forward).
         /// </summary>
+        private int PassedDuring(int w, int lane) =>
+            w < m_WaitId.Length && lane < m_WaitId.Length && m_WaitId[w] == WaitLeader ? m_PassBy[w, lane] : 0;
+
         private void PlaceWait()
         {
             if (WaitLane < 0 || Order.Count == 0) return;
@@ -557,7 +565,9 @@ namespace JunctionRules.Zipper
             if (at <= 0) return;
             int p = 0;
             int first = Order[0];
-            if (WaitPassed == 0 && first != WaitLane && Committed(first << 20, WaitLane << 20)) p = 1;
+            // round robin (n lanes): the allowed car must come from a lane none of whose cars passed during this car's whole
+            // wait (the car may have waited through an earlier lane's turn)
+            if (WaitPassed == 0 && first != WaitLane && PassedDuring(WaitLane, first) == 0 && Committed(first << 20, WaitLane << 20)) p = 1;
             if (at <= p) return;
             Order.RemoveAt(at);
             Order.Insert(p, WaitLane);
@@ -776,6 +786,8 @@ namespace JunctionRules.Zipper
             Served[lane] = true;
             Prev = lane;
             if (Forced == lane) Forced = -1;
+            for (int i = 0; i < m_WaitId.Length; i++)
+                if (i != lane && m_WaitId[i] != 0 && lane < m_WaitId.Length) m_PassBy[i, lane]++;
             if (WaitLane >= 0)
             {
                 if (lane == WaitLane) EndWait();
