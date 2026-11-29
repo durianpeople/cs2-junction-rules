@@ -11,6 +11,7 @@ namespace JunctionRules.Tests
     //   Environment:
     //     JR_ZIPSIM_GATE=1         turn the pass criteria (ZipSimCriteria) into assertions (JR-T-077 turns this on)
     //     JR_ZIPSIM_SCENARIO=a,f   only these scenarios (name prefixes)
+    //     JR_ZIPSIM_TRACE=1        print the current zipper's merge order every 5 s
     //     JR_ZIPSIM_CSV=1|<dir>    write time-space CSVs per run (1 = <test output dir>/zipsim)
     internal static partial class Program
     {
@@ -46,7 +47,9 @@ namespace JunctionRules.Tests
         private static Metrics ZipSimRun(ScenarioSpec s, bool zipper, string csvDir)
         {
             StreamWriter w = csvDir == null ? null : new StreamWriter(Path.Combine(csvDir, $"{s.Name}_{(zipper ? "current" : "off")}.csv"));
-            try { return new ZipSimulator(s, zipper, w).Run(); }
+            var sim = new ZipSimulator(s, zipper, w);
+            if (zipper && Environment.GetEnvironmentVariable("JR_ZIPSIM_TRACE") == "1") sim.Trace = Console.Out;
+            try { return sim.Run(); }
             finally { w?.Dispose(); }
         }
     }

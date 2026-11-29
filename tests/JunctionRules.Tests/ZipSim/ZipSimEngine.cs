@@ -375,6 +375,7 @@ namespace JunctionRules.Tests.ZipSim
                     prevLane = lane;
                 }
             }
+            if (Trace != null && m_Frame % (uint)(60 * TraceEvery) == 0) TraceOrder(next);
             // Publish: verdicts (kind + cap) replace the previous pass's
             m_Verdicts.Clear();
             int present = 0;
@@ -389,6 +390,27 @@ namespace JunctionRules.Tests.ZipSim
                     if (kind == ZipPriority.KindNone && cap == TurnLogic.None) continue;
                     m_Verdicts[m_Ids[i][k]] = (kind, cap);
                 }
+        }
+
+        /// <summary>Optional planner trace (JR_ZIPSIM_TRACE): the merge order with d / v / gap / cap every TraceEvery s.</summary>
+        public TextWriter Trace;
+        public float TraceEvery = 5f;
+
+        private void TraceOrder(int turn)
+        {
+            var sb = new StringBuilder();
+            sb.Append(string.Format(CultureInfo.InvariantCulture, "t={0:0.0} turn={1} locks={2} order:", Time, turn, m_Zip.LockedCount));
+            int[] idx = new int[m_S.Lanes.Length];
+            foreach (int lane in m_Zip.Order)
+            {
+                int k = idx[lane]++;
+                if (k >= m_Dist[lane].Count) continue;
+                float g = m_Gaps[lane][k], cap = m_Caps[lane][k];
+                sb.Append(string.Format(CultureInfo.InvariantCulture, " | L{0} d={1:0.0} v={2:0.0}{3}{4}", lane, m_Dist[lane][k], m_Speed[lane][k],
+                    g == TurnLogic.None ? "" : string.Format(CultureInfo.InvariantCulture, " gap={0:0.0}", g),
+                    cap == TurnLogic.None ? "" : string.Format(CultureInfo.InvariantCulture, " cap={0:0.0}", cap)));
+            }
+            Trace.WriteLine(sb.ToString());
         }
 
         // ------------------------------------------------------------------ navigation (CarNavigationSystem.UpdateNavigationTarget)
@@ -486,7 +508,7 @@ namespace JunctionRules.Tests.ZipSim
                 bool committed = o.D < oBrake;          // cannot stop before the overlap any more: it reserved it
                 if (!committed && o.D - ZipSimGame.LookBeyond >= oBrake) continue;   // not yet requesting the overlap
                 int oPrio = Priority(o, m_S.Lanes[o.Lane].StockDelta, out _);
-                bool ahead = o.D < c.D;
+                bool ahead = o.D < c.D || (o.D == c.D && o.Id < c.Id);   // exact tie: the earlier reservation (lower id) wins
                 if (committed && ahead) { blocked = true; break; }
                 if (oPrio > myPrio || (oPrio == myPrio && ahead)) { blocked = true; break; }
             }
@@ -557,7 +579,6 @@ namespace JunctionRules.Tests.ZipSim
                 }
                 m_LastCrosser = c;
             }
-            if (c.Flips > 0 || c.D < -(m_S.Overlap + m_S.Exit)) { }
             m_Csv?.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:0.000},{1},{2},{3},{4:0.00},{5:0.00},{6},{7}",
                 Time, c.Id, c.Lane, c.Type.Name, c.D, c.V, c.Cap == float.MaxValue ? "" : c.Cap.ToString("0.00", CultureInfo.InvariantCulture), c.Kind));
             if (c.D < -(m_S.Overlap + m_S.Exit)) m_Gone.Add(c);
