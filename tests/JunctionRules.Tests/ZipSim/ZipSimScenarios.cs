@@ -2,10 +2,11 @@ using System.Collections.Generic;
 
 namespace JunctionRules.Tests.ZipSim
 {
-    /// <summary>JR-T-079 scenarios (a)-(h). Speeds m/s; 13.89 = 50 km/h. Every scenario is deterministic (seeded).</summary>
+    /// <summary>JR-T-079 scenarios (a)-(h), JR-T-077c (i). Speeds m/s; 13.89 = 50 km/h. Every scenario is deterministic (seeded).</summary>
     public static class ZipSimScenarios
     {
         private const float Kmh50 = 13.89f;
+        private const float Kmh80 = 80f / 3.6f;
 
         private static LaneSpec Lane(float rate, float length = 220f, float limit = Kmh50) =>
             new LaneSpec { Rate = rate, Length = length, Limit = limit, SpawnSpeed = limit };
@@ -75,6 +76,15 @@ namespace JunctionRules.Tests.ZipSim
                 {
                     Name = "h_stop_start", Description = "downstream signal 60 m past the merge (red 20 s of 40 s)",
                     Lanes = new[] { Lane(0.25f), Lane(0.25f) }, SignalAt = 60f, SignalCycle = 40f, SignalRed = 20f, Duration = 320f, Seed = 18,
+                },
+                // (i) JR-T-077c (owner F1, live Belmont Hwy -> Hickory Hwy 29 Nov): a fast free-flowing lane beside a lane that yields
+                // in stock and queues; 80 km/h source edges, node lanes from 30 m at lerp(80, 120 km/h). Stock: the yielding lane
+                // starves (live stock blocks: up to 20-47 cars past one waiting car); the zipper must take turns one for one.
+                new ScenarioSpec
+                {
+                    Name = "i_fast_beside_queue", Description = "lane 0 free at 80 km/h, lane 1 yields in stock and queues (node lanes, 120 km/h target)",
+                    Lanes = new[] { Lane(0.48f, 300f, Kmh80), new LaneSpec { Rate = 0.45f, Length = 300f, Limit = Kmh80, SpawnSpeed = Kmh80, StockDelta = 1 } },
+                    TargetLimit = 120f / 3.6f, NodeFrom = 30f, Zone = 150f, Duration = 300f, Seed = 19,
                 },
             };
             return list;
