@@ -56,13 +56,13 @@ namespace JunctionRules.Tests
                 Check(m.Contains("float num = 4f / 15f;") && m.Contains("float num2 = num * 0.5f;") && m.Contains("value2.m_Position = float7 + float6;"),
                     "zipsim decomp: CarMoveSystem moves v * timeStep per update");
             }
-            // FollowSpeed at the most careful safety time equals ZipStock.StockSpeed (same rule, real functions)
+            // FollowSpeed at the least careful safety time (JR-T-077 rule 2: 0.1 s, was the most careful 0.5 s) equals ZipStock.StockSpeed (same rule, real functions)
             bool same = true;
             foreach (float gap in new[] { 1f, 3f, 8f, 20f })
                 foreach (float vl in new[] { 0f, 3f, 13.89f })
                     foreach ((float bl, float bf) in new[] { (15f, 15f), (12f, 15f), (15f, 12f) })
                         same &= Math.Abs(ZipSimGame.FollowSpeed(gap - ZipSimGame.FollowMargin, vl, bl, bf, ZipStock.FollowSafeTimeStep) - ZipStock.StockSpeed(gap, vl, bl, bf)) < 1e-4f;
-            Check(same, "zipsim: FollowSpeed(safety 0.5 s) == ZipStock.StockSpeed");
+            Check(same, "zipsim: FollowSpeed(safety 0.1 s) == ZipStock.StockSpeed");
             Check(ZipSimGame.SafetyTime(0, (float)(Math.PI / 2)) > 0.499f && ZipSimGame.SafetyTime(0, -(float)(Math.PI / 2)) < 0.101f, "zipsim: safety time spans 0.1-0.5 s");
             // CarData values (JR_braking_research table)
             Check(CarType.Car.Braking == 15f && CarType.Car.Accel == 8f && CarType.Bus.Braking == 12f && CarType.Bus.Accel == 6f

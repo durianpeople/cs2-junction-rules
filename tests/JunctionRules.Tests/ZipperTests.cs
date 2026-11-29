@@ -229,13 +229,14 @@ namespace JunctionRules.Tests
             d = ZD(new[] { 35f }, new[] { 33.2f });
             z.Step(d, ids, false, false);
             Check(z.Turn == 0 && z.DroppedThisStep == 0 && Letters(z.Order) == "AB" && z.IsLocked(1, 1001), "lock: B 1.8 m ahead (within BreakMetres) -> still held behind A");
-            // JR-T-073 rule 2: B more than 2 m ahead of its locked leader -> the lock is dropped, the real order is used
-            d = ZD(new[] { 35f }, new[] { 31f });
+            // JR-T-073 rule 2: B more than BreakMetres (JR-T-077: 4.5 m, was 2 m) ahead of its locked leader -> the lock is
+            // dropped, the real order is used (B 5 m ahead; was 4 m)
+            d = ZD(new[] { 35f }, new[] { 30f });
             z.Step(d, ids, false, false);
             Check(z.Turn == 1 && Letters(z.Order) == "BA" && z.DroppedThisStep == 1 && !z.IsLocked(1, 1001) && z.IsLocked(1001, 1),
-                "lock: B 4 m ahead -> lock dropped, B first, re-locked only in the new order (" + Letters(z.Order) + ")");
+                "lock: B 5 m ahead -> lock dropped, B first, re-locked only in the new order (" + Letters(z.Order) + ")");
             // a car new to the zone joins at its position
-            d = ZD(new[] { 35f, 60f }, new[] { 31f, 40f });
+            d = ZD(new[] { 35f, 60f }, new[] { 30f, 40f });
             ids = new IList<long>[] { new List<long> { 1, 2 }, new List<long> { 1001, 1002 } };
             z.Step(d, ids, false, false);
             Check(Letters(z.Order) == "BABA" && z.IsLocked(1, 1002) && z.IsLocked(1002, 2), "lock: newcomers join by distance behind the locked cars (" + Letters(z.Order) + ")");

@@ -35,9 +35,12 @@ namespace JunctionRules.Tests
             var d = LF(new[] { 30f }, new[] { 31.5f });
             var v = LF(new[] { 0f }, new[] { 14f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
-            Check(z.IsLocked(1001, 1) && !z.IsLocked(1, 1001) && z.ReversedThisStep == 1, "lock: only the reverse is feasible -> reverse lock (B before A)");
-            Check(Letters(z.Order) == "BA", "lock: the reverse lock orders B first (" + Letters(z.Order) + ")");
-            Check(z.LockNote().Contains("reversed 1 (car 1001 before 1)"), "lock: the turn log names the reversed lock (" + z.LockNote() + ")");
+            // JR-T-077 rule 4 (was: reverse lock B before A at once): a reverse lock needs the new leader clearly ahead, by more
+            // than a car length (ReverseHold); B 1.5 m behind A stays unlocked and is tried again every update
+            Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && z.LockNote() == "", "lock: B only 1.5 m behind the stopped car -> no reverse lock yet (" + z.LockNote() + ")");
+            d = LF(new[] { 30f }, new[] { 25f });
+            z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
+            Check(z.IsLocked(1001, 1) && !z.IsLocked(1, 1001) && Letters(z.Order) == "BA", "lock: B 5 m ahead -> locked B before A (" + Letters(z.Order) + ")");
             // 1.11.1 follow-up 1: a reverse lock the final order contradicts (the stopped timeout forces A's lane first) is
             // removed by RemoveContradicted in the same step and is NOT counted as reversed
             z = new ZipState();
@@ -54,9 +57,9 @@ namespace JunctionRules.Tests
             d = LF(new[] { 30f }, new[] { 45f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(z.LockedCount == 0 && z.ReversedThisStep == 0 && Letters(z.Order) == "AB", "lock: no reverse lock on a car more than 2 m back (" + Letters(z.Order) + ")");
-            d = LF(new[] { 30f }, new[] { 31f });
+            d = LF(new[] { 30f }, new[] { 25f });   // JR-T-077 rule 4: was level (31 m); now B must be clearly ahead
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
-            Check(z.IsLocked(1001, 1), "lock: ... it locks once the flowing car is level");
+            Check(z.IsLocked(1001, 1), "lock: ... it locks once the flowing car is clearly ahead");
 
             // neither: both at 14 m/s 2 m apart; no order lets the follower keep G at a = 1.2
             z = new ZipState();
@@ -78,23 +81,27 @@ namespace JunctionRules.Tests
             d = LF(new[] { 20f }, new[] { 18.1f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(z.IsLocked(1, 1001) && Letters(z.Order) == "AB", "lock: 1.9 m ahead still within BreakMetres");
-            // broken by more than 2 m: dropped on this update, the real order wins
+            // JR-T-077 rule 4: BreakMetres is a car length (4.5 m, was 2 m), so 3 m ahead still holds
             d = LF(new[] { 20f }, new[] { 17f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
-            Check(!z.IsLocked(1, 1001) && z.DroppedThisStep == 1 && Letters(z.Order) == "BA", "lock: follower 3 m ahead -> lock dropped, B first (" + Letters(z.Order) + ")");
-            Check(z.LockNote().StartsWith("; locks dropped 1 (car 1001 ahead of 1 by 3.0 m)"), "lock: the turn log names the dropped lock (" + z.LockNote() + ")");
+            Check(z.IsLocked(1, 1001) && Letters(z.Order) == "AB" && z.DroppedThisStep == 0, "lock: 3 m ahead still within BreakMetres (4.5 m)");
+            // broken by more than 4.5 m: dropped on this update, the real order wins
+            d = LF(new[] { 20f }, new[] { 15f });
+            z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
+            Check(!z.IsLocked(1, 1001) && z.DroppedThisStep == 1 && Letters(z.Order) == "BA", "lock: follower 5 m ahead -> lock dropped, B first (" + Letters(z.Order) + ")");
+            Check(z.LockNote().StartsWith("; locks dropped 1 (car 1001 ahead of 1 by 5.0 m)"), "lock: the turn log names the dropped lock (" + z.LockNote() + ")");
             // hysteresis: the old order (A first) never locks again; B pulling 20 m clear may lock B first
             d = LF(new[] { 30f }, new[] { 10f });
             z.Step(d, ZIds(d), v, LLen(d, len), ZG, ZA, false, false);
             Check(!z.IsLocked(1, 1001) && z.IsLocked(1001, 1) && Letters(z.Order) == "BA", "lock: a dropped lock re-locks only in the new order");
-            Check(ZipState.BreakMetres == 2f, "lock: BreakMetres = 2 m");
+            Check(ZipState.BreakMetres == 4.5f && ZipState.HoldMetres == 4.5f && ZipState.ReverseHold == -4.5f, "lock: BreakMetres = HoldMetres = 4.5 m, ReverseHold = -4.5 m (JR-T-077 rule 4: one car length)");
 
             // the long overload with braking + stock gap: same verdicts
             z = new ZipState();
-            d = LF(new[] { 30f }, new[] { 31.5f });
+            d = LF(new[] { 30f }, new[] { 25f });   // JR-T-077 rule 4: B clearly ahead (was 1.5 m behind, a reverse lock)
             v = LF(new[] { 0f }, new[] { 14f });
             z.Step(d, ZIds(d), v, LLen(d, len), LF(new[] { 15f }, new[] { 15f }), true, ZG, ZA, false, false);
-            Check(z.IsLocked(1001, 1), "lock (stock gap): reverse lock B before A");
+            Check(z.IsLocked(1001, 1), "lock (stock gap): B clearly ahead locks B before A");
 
             ZipQueuedFlowingTest();
         }
@@ -268,18 +275,20 @@ namespace JunctionRules.Tests
             var caps = new List<float>();
             FollowEase(ZG, t => t < 5f ? 8f : Math.Min(20f, 8f + 3f * (t - 5f)), 8f, 20f, 3f, 40f, ZG, false, vs, null, caps, out minG, out gapEnd, out vEnd);
             float maxRise = 0f, lastCap = N;
-            bool released = false, stepAtRelease = false;
+            bool released = false;
             for (int i = 0; i < caps.Count; i++)
             {
                 if (caps[i] != N && lastCap != N) maxRise = Math.Max(maxRise, (caps[i] - lastCap) / ZP);
-                if (caps[i] == N && lastCap != N) { released = true; if (lastCap < 20f - 0.5f && lastCap < vs[i - 1] + ZipPlanner.ReleaseMargin(ZP) - 1e-3f) stepAtRelease = true; }
+                if (caps[i] == N && lastCap != N) released = true;
                 lastCap = caps[i];
             }
             float maxAcc = 0f;
             for (int i = 1; i < vs.Count; i++) if (caps[i] != N) maxAcc = Math.Max(maxAcc, (vs[i] - vs[i - 1]) / ZP);
             Check(maxRise <= ZipEase.RiseRate + 1e-3f, "ease: the cap rises at most RiseRate (" + maxRise.ToString("0.000") + " m/s^2)");
             Check(maxAcc <= ZipEase.RiseRate + 1e-3f, "ease: a capped car accelerates at most RiseRate (" + maxAcc.ToString("0.000") + ")");
-            Check(released && !stepAtRelease, "ease: released only once v_e reached the limit or v + margin (no step)");
+            // JR-T-077 R2: the cap is also released once the target (the leader pulled clear) reaches the limit or v + margin, so
+            // v_e itself may still be below v + margin at release; the car then accelerates the game's way
+            Check(released, "ease: released once v_e or the target reached the limit or v + margin");
             Check(ZipEase.Approach(10f, 20f, 1.2f, 1f) == 11f && ZipEase.Approach(10f, 0f, 1.2f, 1f) == 8.8f && ZipEase.Approach(10f, 10.5f, 1.2f, 1f) == 10.5f,
                 "ease: Approach rises by RiseRate*dt, falls by a*dt, stops at the goal");
 
@@ -355,8 +364,9 @@ namespace JunctionRules.Tests
 
         private static void ZipStockTests()
         {
-            Check(Math.Abs(ZipStock.NavTimeStep - 4f / 15f) < 1e-6f && Math.Abs(ZipStock.FollowSafeTimeStep - (4f / 15f + 0.5f)) < 1e-6f && ZipStock.StockStopMargin == 0.9f,
-                "stock: timeStep 4/15 s, safeTimeStep 4/15 + 0.5 s, stop margin 0.9 m");
+            // JR-T-077 rule 2: safeTimeStep uses the least careful driver's safety time 0.1 s (GetDrivingStyle 0.3 - 0.2), was 0.5 s
+            Check(Math.Abs(ZipStock.NavTimeStep - 4f / 15f) < 1e-6f && Math.Abs(ZipStock.FollowSafeTimeStep - (4f / 15f + 0.1f)) < 1e-6f && ZipStock.StockStopMargin == 0.9f,
+                "stock: timeStep 4/15 s, safeTimeStep 4/15 + 0.1 s, stop margin 0.9 m");
             Check(Math.Abs(ZipStock.StockGap(0f, 15f, 15f) - ZipStock.StockStopMargin) < 1e-4f, "stock: equilibrium gap at standstill = the 0.9 m stop margin");
             float v50 = 50f / 3.6f;
             float g50 = ZipStock.StockGap(v50, 15f, 15f);
@@ -421,8 +431,8 @@ namespace JunctionRules.Tests
                 "stock repo: stop margin 0.9 m and v' = v - braking * timeStep * 2 still in the iterator copy");
             Check(set.Contains("public bool ZipperUseGameGap { get; set; } = true;") && set.Contains("ZipperUseGameGap = true;")
                 && set.Contains("nameof(ZipperMinGapDisabled)"), "settings: the toggle defaults ON and greys out the Minimum gap slider");
-            Check(sys.Contains("rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, stockGap, minGap, rate, passed, timedOut)")
-                && sys.Contains("rt.Ids, rt.Brakings, rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond"),
+            Check(sys.Contains("rt.Zip.Step(rt.Dist, rt.Ids, rt.Speeds, rt.Lengths, rt.Brakings, rt.Reach, stockGap, minGap, rate, passed, timedOut)") // JR-T-077 rule 1: Step also takes the zone (reach)
+                && sys.Contains("rt.Moved, rt.Ids, rt.Brakings,") && sys.Contains("rt.Ease, stockGap, kInterval / ZipPlanner.FramesPerSecond"), // JR-T-077: Plan call wraps after the moved slices
                 "planner system: locks and plan use the same G (stock or fixed) and the eased state");
             Check(sys.Contains("zipper: locks dropped {LocksDropped}, reversed {LocksReversed}"), "planner system: periodic lock counter log");
             string mg = File.ReadAllText(Path.Combine(root, "JunctionRules", "Zipper", "MergeGroups.cs"));

@@ -13,19 +13,19 @@ namespace JunctionRules.Zipper
     /// - otherwise: d += GetBrakingDistance(leader, v', safeTimeStep), max speed = GetMaxBrakingSpeed(follower, d, safeTimeStep).
     /// timeStep = <see cref="NavTimeStep"/> (the nav copy's <c>4f / 15f</c>), safeTimeStep = timeStep + the driver's
     /// safetyTime (VehicleUtils.GetDrivingStyle, per car, 0.1-0.5 s). The planner does not know a car's driving style, so it
-    /// uses <see cref="FollowSafeTimeStep"/>, the upper end (the most careful driver: the gap is never shorter than any
-    /// driver would keep). The equilibrium gap (<see cref="StockGap"/>) grows with speed: about the stop margin at
-    /// standstill, ~12 m at 50 km/h for two 15 m/s² cars. Same-lane following stays the game's own.
+    /// uses <see cref="FollowSafeTimeStep"/>, the lower end (JR-T-077 rule 2: the least careful driver, so the zipper is
+    /// never more cautious than any driver the game follows with). The equilibrium gap (<see cref="StockGap"/>) grows with
+    /// speed: about the stop margin at standstill. Same-lane following stays the game's own.
     /// </summary>
     public static class ZipStock
     {
         /// <summary>The navigation time step (s): JRCarNavigationSystem <c>float num = 4f / 15f;</c> (a repo test pins it).</summary>
         public const float NavTimeStep = 4f / 15f;
 
-        /// <summary>The largest driver safetyTime (s) the planner assumes (VehicleUtils.GetDrivingStyle: 0.1-0.5 s).</summary>
+        /// <summary>The driver safetyTime (s) the planner assumes: the smallest GetDrivingStyle gives (0.3 - 0.2; range 0.1-0.5 s).</summary>
         public const float FollowSafetyTime = 0.1f;
 
-        /// <summary>safeTimeStep (s): JRCarNavigationSystem <c>m_SafeTimeStep = num + safetyTime;</c> at the careful end.</summary>
+        /// <summary>safeTimeStep (s): JRCarNavigationSystem <c>m_SafeTimeStep = num + safetyTime;</c> at the least careful end.</summary>
         public const float FollowSafeTimeStep = NavTimeStep + FollowSafetyTime;
 
         /// <summary>The stock stop margin (m) in front of the car ahead: CheckCurrentLane <c>math.select(0.9f, 0.4f, m_IsBicycle)</c>.</summary>
