@@ -89,7 +89,7 @@ namespace JunctionRules.Tests.ZipSim
                 if (ok) evaluated++;
                 sb.AppendFormat(ci, "{0}{1}+: x {2} (n{3}) / s {4} (n{5}){6}", b == 0 ? "" : " | ", lo,
                     z.Count > 0 ? P10(z).ToString("0.00", ci) : "-", z.Count, st.Count > 0 ? P10(st).ToString("0.00", ci) : "-", st.Count,
-                    !ok ? " skip" : rule ? " / rule " + P10(RuleGaps(cur, lo, hi)).ToString("0.00", ci) : "");
+                    !ok ? " skip" : (rule ? " / rule " : " (rule ") + P10(RuleGaps(cur, lo, hi)).ToString("0.00", ci) + (rule ? "" : " info)"));
             }
             if (evaluated == 0) sb.Append(" | no bin evaluated");
             return sb.ToString();

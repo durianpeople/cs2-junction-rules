@@ -543,6 +543,7 @@ namespace JunctionRules.Zipper
             float g = m_StockGap ? ZipStock.StockGap(V(l), Brk(l), Brk(f)) : m_G;
             int lane = f >> 20;
             float zone = m_Zone == null || lane >= m_Zone.Length ? 0f : m_Zone[lane];
+            if (ZipPlanner.R3) g = ZipPlanner.ZoneGap(g, zone, V(f), Len(l), m_A);
             gap += ZipPlanner.Shift(D(f), zone, g, Len(l)) + LevelBand;
             return V(f) <= ZipPlanner.Target(gap, V(l), g, m_A) + FeasibleEps;
         }

@@ -186,6 +186,7 @@ namespace JunctionRules.Zipper
                 if (ease == null)
                 {
                     float g = stockGap ? ZipStock.StockGap(vLead, bL, bF) : minGap;
+                    if (R3) g = ZoneGap(g, z, v, lenL, rate);
                     cap = Cap(gap + Shift(dF, z, g, lenL), vLead, v, limit[lane], g, rate, period);
                 }
                 else
@@ -255,6 +256,7 @@ namespace JunctionRules.Zipper
             bool stockGap, float dt, float minGap, float rate, float period, float d, float zone, float leaderLength)
         {
             float g = stockGap ? ZipStock.StockGap(vLeadSmoothed, bLeader, bFollower) : minGap;
+            if (R3) g = ZoneGap(g, zone, v, leaderLength, rate);
             gap += Shift(d, zone, g, leaderLength);
             // the virtual leader drifts back as the ramp grows: at v the requirement grows by v * slope per second
             float drift = FeedForward * Math.Max(0f, v) * RampSlope(d, zone, g, leaderLength);
@@ -310,6 +312,24 @@ namespace JunctionRules.Zipper
         /// </summary>
         public static Func<long, long, float, float> SeenAdj;
         static readonly long DbgId = long.Parse(Environment.GetEnvironmentVariable("JR_DBGID") ?? "0");
+        /// <summary>
+        /// JR-T-077 R3 (main 29 Nov, short zones): the full gap at the merge point, limited to what a follower at
+        /// <paramref name="v"/> m/s can open from level over the zone at the easing rate <paramref name="rate"/> and be back
+        /// at its speed at the merge (slow down at rate for half the zone time, speed up for the other half: opening =
+        /// rate * (zone / v)² / 4), less the leader's length (level = -leaderLength). zone &lt;= 0: <paramref name="full"/>.
+        /// </summary>
+        public static float ZoneGap(float full, float zone, float v, float leaderLength, float rate)
+        {
+            if (zone <= 0f) return full;
+            float t = zone / Math.Max(1f, v);
+            float open = Math.Max(0f, rate) * t * t * R3K - Math.Max(0f, leaderLength);
+            float r = Math.Min(full, open);
+            return R3Floor ? Math.Max(r, Math.Min(full, 0f)) : r;
+        }
+        public static bool R3 = Environment.GetEnvironmentVariable("JR_R3") == "1";
+        static readonly float R3K = float.Parse(Environment.GetEnvironmentVariable("JR_R3K") ?? "0.25", System.Globalization.CultureInfo.InvariantCulture);
+        public static bool R3Floor = Environment.GetEnvironmentVariable("JR_R3F") == "1";
+
         public static float Required(float d, float zone, float full, float leaderLength)
         {
             if (zone <= 0f) return full;
