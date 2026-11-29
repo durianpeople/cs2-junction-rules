@@ -54,9 +54,10 @@ namespace JunctionRules.Tests
                 if (rel.StartsWith("obj/") || rel.StartsWith("bin/") || rel.StartsWith("Paint/")) continue;
                 string code = StripComments(File.ReadAllText(f));
                 if (code.Contains("YellowBoxPaintSystem") || code.Contains("PaintGpu")) named.Add(rel);
-                if ((code.Contains("PaintRegistration") || code.Contains("PaintControl")) && rel != "Mod.cs" && rel != "Settings/JunctionRulesSettings.cs") named.Add(rel);
+                if ((code.Contains("PaintRegistration") || code.Contains("PaintControl")) && rel != "Mod.cs" && rel != "Settings/JunctionRulesSettings.cs"
+                    && rel != "Zipper/ZipperMarkingSystem.cs") named.Add(rel);   // JR-T-080: the zipper's lane-line hide request
             }
-            Check(named.Count == 0, "paint types named only through PaintRegistration (Mod.cs) / PaintControl (settings): " + string.Join(", ", named));
+            Check(named.Count == 0, "paint types named only through PaintRegistration (Mod.cs) / PaintControl (settings, zipper markings): " + string.Join(", ", named));
             string mod = StripComments(File.ReadAllText(Path.Combine(src, "Mod.cs")));
             Check(Regex.IsMatch(mod, @"try\s*\{\s*PaintRegistration\.Register\(updateSystem\);\s*\}\s*catch"), "Mod.cs registers the paint test inside its own try/catch");
             Check(mod.IndexOf("PaintRegistration.Register", StringComparison.Ordinal) > mod.IndexOf("UpdateBefore<CarDrivingSwitchSystem", StringComparison.Ordinal), "paint test registered after the driving systems");

@@ -205,7 +205,7 @@ namespace JunctionRules.Tests
             string sys = StripComments(File.ReadAllText(Path.Combine(src, "Zipper", "ZipperMarkingSystem.cs")));
             var writes = new Regex(@"\b(AddComponent|RemoveComponent|AddBuffer|SetComponentData|SetBuffer|CreateEntity|DestroyEntity|EntityCommandBuffer|GetBuffer<[^>]+>\([^)]*\bfalse\b)");
             Check(!writes.IsMatch(sys), "zipper marking system writes no entity (the hider writes the render-side cut)");
-            Check(sys.Contains("YellowBoxPaintSystem.RequestZipperMarkings(") && Regex.IsMatch(sys, @"ZipperOptions\.On && Mod\.Settings != null && Mod\.Settings\.ZipperHideMergeLine"), "goes through the shared hider; only while the zipper switch and the setting are on");
+            Check(sys.Contains("PaintControl.RequestZipperMarkings(") && Regex.IsMatch(sys, @"ZipperOptions\.On && Mod\.Settings != null && Mod\.Settings\.ZipperHideMergeLine"), "goes through the shared hider; only while the zipper switch and the setting are on");
             Check(sys.Contains("ZipperStore.Changed += OnStoreChanged") && sys.Contains("ComponentType.ReadOnly<Updated>()") && sys.Contains("kRecheckFrames"), "updates on link change, zipper node edit and a slow recheck");
             Check(sys.Contains("em.GetBuffer<SubLane>(node, true)") && !sys.Contains("GetBuffer<SubLane>(edge"), "only the zipper node's own lanes (never the road segments)");
             Check(sys.Contains("ZipDivider.Ranges("), "selection by geometry (Zipper/Core/ZipDivider.cs)");

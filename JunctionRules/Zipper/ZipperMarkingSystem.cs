@@ -20,7 +20,7 @@ namespace JunctionRules.Zipper
     /// two neighbouring car lanes, also at nodes, SecondaryLaneSystem.cs 336 / 818-826) where they run between two source
     /// lanes of the same zipper (Zipper/Core/ZipDivider.cs, by geometry: lateral position between the source lane curves).
     /// Road segments are never touched; edge, centre and kerb lines and the line next to a lane that does not merge stay.
-    /// How: the yellow boxes' marking hide (Paint/MarkingHider.cs, owner MarkingOwner.Zipper): the stock CutRange on the
+    /// How: the yellow boxes' marking hide (Paint/MarkingHider.cs, owner MarkingOwner.Zipper, reached through PaintControl): the stock CutRange on the
     /// decal-only marking lane, render only, taken off before every save by the save guard and put back after.
     /// - rebuilt when zipper links change (ZipperStore.Changed), when a zipper node is updated (road edit), when the
     ///   settings change, on load, and on a slow recheck (lanes re-created by an edit nearby); never per frame.
@@ -114,7 +114,7 @@ namespace JunctionRules.Zipper
 
         private void Post(Dictionary<Entity, List<MarkingMask.Range>> lanes)
         {
-            bool ok = YellowBoxPaintSystem.RequestZipperMarkings(lanes);
+            bool ok = PaintControl.RequestZipperMarkings(lanes);
             if (!ok && lanes != null && lanes.Count > 0 && !m_NoHiderLogged)
             {
                 m_NoHiderLogged = true;

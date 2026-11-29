@@ -59,6 +59,14 @@ namespace JunctionRules.Paint
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void LogCost() { try { YellowBoxPaintSystem.RequestCostLog(); } catch (Exception e) { Log(e); } }
 
+        /// <summary>JR-T-080: the zipper merges' lane-line hide request (Zipper/ZipperMarkingSystem.cs); false when unavailable.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool RequestZipperMarkings(System.Collections.Generic.IDictionary<Unity.Entities.Entity, System.Collections.Generic.List<JunctionRules.Core.MarkingMask.Range>> lanes)
+        {
+            try { return YellowBoxPaintSystem.RequestZipperMarkings(lanes); }
+            catch (Exception e) { Log(e); return false; }
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static string Status()
         {
