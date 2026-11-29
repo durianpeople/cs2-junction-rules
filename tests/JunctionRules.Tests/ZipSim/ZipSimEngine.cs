@@ -264,9 +264,13 @@ namespace JunctionRules.Tests.ZipSim
         public const float StallSpeed = 1f, StallBeyond = 0f;
         /// <summary>Criterion change 13: "late" = within this many metres before the merge point (main decision 29 Nov).</summary>
         public const float LateMetres = 20f;
-        /// <summary>Criterion change 13: a car counts for the late-braking share only with at least this total speed reduction
-        /// (m/s) in the zone; below it the share is noise (a car that never slows has no share). The flip deadband scale.</summary>
-        public const float LateMinDrop = 0.3f;
+        /// <summary>Criterion change 14 (main decision 29 Nov, was 0.3 in change 13): a car counts for the late-braking share
+        /// only with at least this total speed reduction (m/s) in the zone, i.e. a real slowdown. Under N1 most cars lose ~0.01 m/s,
+        /// so a lower threshold measured stock give-way dips instead of the zipper's braking.</summary>
+        public const float LateMinDrop = 1.0f;
+        /// <summary>Criterion change 14: the late-braking share is gated only when at least this many cars count, pooled over the
+        /// gap seed offsets, on both sides (zipper and zipper-off); otherwise it is reported only.</summary>
+        public const int LateMinCars = 20;
         public const float HardDecel = 3f;
         public const float FlipDeadband = 0.3f;        // m/s^2
 

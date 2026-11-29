@@ -117,12 +117,30 @@ namespace JunctionRules.Tests.ZipSim
             Mean(cur.SpeedLoss), Quantile(cur.SpeedLoss, 0.9), Mean(off.SpeedLoss), Quantile(off.SpeedLoss, 0.9),
             Quantile(cur.MergeSpeeds, 0.5), Quantile(cur.MergeSpeeds, 0.1), Quantile(off.MergeSpeeds, 0.5), Quantile(off.MergeSpeeds, 0.1));
 
-        /// <summary>Report line (criterion change 13): late-braking share (share of a car's zone speed reduction made in the last
-        /// 20 m) mean/p90 and cars counted, zipper vs zipper-off.</summary>
-        public static string LateTable(Metrics cur, Metrics off) => string.Format(CultureInfo.InvariantCulture,
-            "late braking share (last {0:0} m) mean/p90 cur {1:0.00}/{2:0.00} (n{3}) off {4:0.00}/{5:0.00} (n{6}) (gated: cur mean <= off mean, criterion change 13)",
-            ZipSimulator.LateMetres, Mean(cur.LateBrakeShare), Quantile(cur.LateBrakeShare, 0.9), cur.LateBrakeShare.Count,
-            Mean(off.LateBrakeShare), Quantile(off.LateBrakeShare, 0.9), off.LateBrakeShare.Count);
+        /// <summary>Report line (criterion changes 13 + 14): late-braking share (share of a car's zone speed reduction made in the
+        /// last 20 m; cars with a zone reduction >= 1.0 m/s only) mean/p90 and cars counted, zipper vs zipper-off, pooled over
+        /// <see cref="GapSeedOffsets"/> when the pooled runs are given; says whether it is gated (>= 20 cars on both sides).</summary>
+        public static string LateTable(Metrics cur, Metrics off, IList<Metrics> curGap = null, IList<Metrics> offGap = null)
+        {
+            List<float> c = PooledLate(cur, curGap), o = PooledLate(off, offGap);
+            return string.Format(CultureInfo.InvariantCulture,
+                "late braking share (last {0:0} m, zone reduction >= {7:0.0} m/s, seeds pooled) mean/p90 cur {1:0.00}/{2:0.00} (n{3}) off {4:0.00}/{5:0.00} (n{6}) ({8})",
+                ZipSimulator.LateMetres, Mean(c), Quantile(c, 0.9), c.Count, Mean(o), Quantile(o, 0.9), o.Count, ZipSimulator.LateMinDrop,
+                LateGated(c, o) ? "gated: cur mean <= off mean, criterion changes 13/14" : "report only: < " + ZipSimulator.LateMinCars + " cars counted, criterion change 14");
+        }
+
+        /// <summary>Criterion change 14: late-braking shares of the base run, or of all pooled runs when given.</summary>
+        public static List<float> PooledLate(Metrics run, IList<Metrics> pooled)
+        {
+            var all = new List<float>();
+            if (pooled == null || pooled.Count == 0) all.AddRange(run.LateBrakeShare);
+            else foreach (Metrics m in pooled) all.AddRange(m.LateBrakeShare);
+            return all;
+        }
+
+        /// <summary>Criterion change 14: gated only with >= <see cref="ZipSimulator.LateMinCars"/> counted cars on both sides.</summary>
+        public static bool LateGated(List<float> cur, List<float> off) =>
+            cur.Count >= ZipSimulator.LateMinCars && off.Count >= ZipSimulator.LateMinCars;
 
         /// <summary>Report line (JR-T-077d, main 29 Nov): per-car peak deceleration in the zone, p50/p90 (m/s^2), zipper vs
         /// zipper-off. Report only.</summary>
@@ -319,10 +337,13 @@ namespace JunctionRules.Tests.ZipSim
                 f.Add(string.Format(ci, "fast-lane stops while the ordered leader moves > 2 m/s: {0} > 0", cur.FastStopsBehindMoving));
             // criterion change 13 (main decision 29 Nov, owner N1 "shed speed sooner"): per car, the share of its zone speed
             // reduction made in the last 20 m before the merge point; zipper mean <= zipper-off mean in every scenario (p90
-            // reported). A side with no counted car (nobody slowed by 0.3 m/s or more) has nothing to compare: no fail.
-            if (cur.LateBrakeShare.Count > 0 && off.LateBrakeShare.Count > 0 && Mean(cur.LateBrakeShare) > Mean(off.LateBrakeShare))
-                f.Add(string.Format(ci, "late braking share mean {0:0.00} > baseline {1:0.00} (share of zone speed reduction in the last {2:0} m)",
-                    Mean(cur.LateBrakeShare), Mean(off.LateBrakeShare), ZipSimulator.LateMetres));
+            // reported). Criterion change 14 (main decision 29 Nov): only real slowdowns count (zone reduction >= 1.0 m/s), the
+            // shares are pooled over the gap seed offsets, and the comparison is gated only with >= 20 counted cars on both
+            // sides (fewer = report only: under N1 the few counted cars were stock give-way dips, not zipper braking).
+            List<float> lateCur = PooledLate(cur, curGap), lateOff = PooledLate(off, offGap);
+            if (LateGated(lateCur, lateOff) && Mean(lateCur) > Mean(lateOff))
+                f.Add(string.Format(ci, "late braking share mean {0:0.00} > baseline {1:0.00} (share of zone speed reduction in the last {2:0} m, n{3}/n{4} pooled)",
+                    Mean(lateCur), Mean(lateOff), ZipSimulator.LateMetres, lateCur.Count, lateOff.Count));
             if (cur.Backlog > off.Backlog + 2)
                 f.Add(string.Format(ci, "spawn backlog {0} > baseline {1} + 2 (queue reached the lane start)", cur.Backlog, off.Backlog));
             return f;
