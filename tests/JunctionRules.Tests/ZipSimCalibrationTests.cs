@@ -116,6 +116,9 @@ namespace JunctionRules.Tests
             Console.WriteLine("zipsim calib matched: recording " + rg.Row());
             Console.WriteLine("zipsim calib matched: simulator " + sg.Row());
             Console.WriteLine($"zipsim calib matched: worst {ZipSimCalibration.Compare(rg, sg, out string d2):0%}: {d2}");
+            Console.WriteLine("zipsim calib profile (speed by distance to the merge, m/s mean/p10): recording " + ZipSimCalibration.Profile(group));
+            Console.WriteLine("zipsim calib profile (speed by distance to the merge, m/s mean/p10): simulator " + ZipSimCalibration.Profile(simSamples));
+            Console.WriteLine($"zipsim calib matched: peak decel per car p50/p90 {ZipSimCriteria.Quantile(sim.M.PeakDecel, 0.5):0.00}/{ZipSimCriteria.Quantile(sim.M.PeakDecel, 0.9):0.00} m/s2, speed loss mean/p90 {ZipSimCriteria.Mean(sim.M.SpeedLoss):0.00}/{ZipSimCriteria.Quantile(sim.M.SpeedLoss, 0.9):0.00}, merge speed p10 {ZipSimCriteria.Quantile(sim.M.MergeSpeeds, 0.1):0.00}");
             Console.WriteLine($"zipsim calib matched: sim metrics {sim.M.Row()}");
             Console.WriteLine($"zipsim calib matched: starvation (longest wait s / most other-lane passes per wait, run = most other-lane cars in a row while waiting, crawl = mean front speed while waiting) {sim.M.StarveRow()}");
         }

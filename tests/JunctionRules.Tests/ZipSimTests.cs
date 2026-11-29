@@ -46,6 +46,7 @@ namespace JunctionRules.Tests
                 Console.WriteLine($"zipsim: {s.Name,-20} | fast-lane stops while the ordered leader moves > 2 m/s (gated in b, criterion change 10) | cur {cur.FastStopsBehindMoving}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.SpeedTable(cur, off)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.LateTable(cur, off)}");
+                Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.DecelTable(cur, off)}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | (info) flips/car past the merge point: off {off.FlipsAfterMean:0.00} of {off.FlipsMean:0.00} | cur {cur.FlipsAfterMean:0.00} of {cur.FlipsMean:0.00}");
                 Console.WriteLine($"zipsim: {s.Name,-20} | {ZipSimCriteria.CrashFreeTable(curGap)} (gated, criterion change 9)");
                 Console.WriteLine($"zipsim: {s.Name,-20} | (info, not gated since change 9) merge-gap p10 by speed (x = zipper cross-lane, s = stock same-lane; seeds pooled) | {ZipSimCriteria.MergeGapTable(curGap, offGap)}");

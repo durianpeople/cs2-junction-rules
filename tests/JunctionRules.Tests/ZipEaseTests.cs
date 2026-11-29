@@ -430,7 +430,7 @@ namespace JunctionRules.Tests
             Check(Math.Abs(gapEnd - 0.5f) < 0.5f && minG > 0f, "stock OFF: eased follower settles at the fixed G = 0.5 (end " + gapEnd.ToString("0.00") + ")");
 
             // migration: saves from before the toggle get it ON; a stored choice is kept
-            Check(ZipperSettingsMigration.Current == 2 && ZipperSettingsMigration.UseGameGapSince == 2, "migration: settings version 2 adds the toggle");
+            Check(ZipperSettingsMigration.Current == 3 && ZipperSettingsMigration.UseGameGapSince == 2, "migration: settings version 2 adds the toggle (current schema 3, JR-T-077d)");
             Check(ZipperSettingsMigration.UseGameGap(0, false) && ZipperSettingsMigration.UseGameGap(1, false), "migration: existing saves (version 0/1) get the toggle ON");
             Check(!ZipperSettingsMigration.UseGameGap(2, false) && ZipperSettingsMigration.UseGameGap(2, true), "migration: a version-2 save keeps its own choice");
         }

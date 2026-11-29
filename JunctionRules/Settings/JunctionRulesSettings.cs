@@ -368,8 +368,9 @@ namespace JunctionRules.Settings
             set => m_ZipperMinGapMetres = ZipperLimits.MinGap(value);
         }
 
-        /// <summary>1.10.1 (JR-T-068): largest planned slow-down (m/s²) while a merging car is eased to its gap (default 1.2,
-        /// 0.5-3.0).</summary>
+        /// <summary>1.10.1 (JR-T-068): largest planned slow-down (m/s²) while a merging car is eased to its gap. 1.11.4
+        /// (JR-T-077d, owner N1): "Strongest braking for merging", the ceiling of the necessary-speed planner (default 2.5,
+        /// 1-3); the key stays ZipperEasingRate (schema 3 migrates an old default 1.2).</summary>
         [SettingsUISlider(min = ZipperLimits.EasingRateMin, max = ZipperLimits.EasingRateMax, step = ZipperLimits.EasingRateStep, unit = "floatSingleFraction")]
         [SettingsUISection(kSection, kZipperGroup)]
         public float ZipperEasingRate
@@ -613,6 +614,8 @@ namespace JunctionRules.Settings
         /// (ZipperSettingsMigration.RemovedKeys) is no longer a setting, so the load ignores its saved value; this saves
         /// once so the settings file is rewritten without it. "Minimum gap" and "Easing rate" keep their defaults when
         /// the file has none. 1.11.1 (JR-T-073 addendum C, schema 2): "Use the game's following distance" is set on.
+        /// 1.11.4 (JR-T-077d, schema 3): a saved old default "Easing rate" 1.2 becomes the new "Strongest braking for
+        /// merging" default 2.5.
         /// Returns a log line, or null when nothing was due.
         /// </summary>
         public string MigrateZipper()
@@ -620,9 +623,11 @@ namespace JunctionRules.Settings
             if (!ZipperSettingsMigration.Due(ZipperSettingsVersion)) return null;
             int from = ZipperSettingsVersion;
             ZipperUseGameGap = ZipperSettingsMigration.UseGameGap(from, ZipperUseGameGap);   // JR-T-073 C: on for older saves
+            float ceilingBefore = ZipperEasingRate;
+            ZipperEasingRate = ZipperSettingsMigration.BrakingCeiling(from, ceilingBefore, ZipperLimits.EasingRateOldDefault, ZipperLimits.EasingRateDefault);   // JR-T-077d: old default 1.2 -> 2.5
             ZipperSettingsVersion = ZipperSettingsMigration.Current;
             ApplyAndSave();
-            return $"settings: zipper schema {from} -> {ZipperSettingsMigration.Current}: dropped {string.Join(", ", ZipperSettingsMigration.RemovedKeys)} (1.10.0 time gap); game following distance {(ZipperUseGameGap ? "on" : "off")}; minimum gap {ZipperMinGapMetres.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, easing rate {ZipperEasingRate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m/s2";
+            return $"settings: zipper schema {from} -> {ZipperSettingsMigration.Current}: dropped {string.Join(", ", ZipperSettingsMigration.RemovedKeys)} (1.10.0 time gap); game following distance {(ZipperUseGameGap ? "on" : "off")}; minimum gap {ZipperMinGapMetres.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m, strongest braking for merging {ceilingBefore.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} -> {ZipperEasingRate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} m/s2";
         }
 
         public static string StatusText()
@@ -749,11 +754,11 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "Plan the zip from (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperPlanFromMetres)), "How far before the merge point the zipper looks at the cars and plans their turns, along the merging lanes and the lanes leading into them. Default 120 m. Longer: cars are eased off earlier and more gently; shorter: the zipper only acts close to the merge." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "Use the game's following distance" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "On: a merging car eases to the distance behind the car in front of it in the merge order that the game's closest-following drivers keep behind each other in one lane: close when queuing, longer at speed. Default on. Off: it keeps the fixed Minimum gap below instead. Either way it slows down gently, at the Easing rate." },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperUseGameGap)), "On (default): a merging car makes room behind the car in front of it in the merge order, nearest the merge first, one car from each lane in turn: it aims for the distance the game's closest-following drivers keep in one lane (close when queuing, longer at speed) where there is room to open it gently, and never less than the distance from which it could still stop without hitting that car. Off: it aims for the fixed Minimum gap below instead. Either way each car slows only as much as it needs to, starting early and gently, never harder than Strongest braking for merging, and speeds up again as soon as it can; it stops only when the merge is blocked." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "Minimum gap (m)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperMinGapMetres)), "The space, bumper to bumper, that a merging car keeps behind the car in front of it in the merge order, also when that car is in the other lane. Default 5 m (0.5 to 15 m). Used only when \"Use the game's following distance\" is off. Larger: calmer merges, fewer cars per minute; smaller: tighter merges. Cars following on the same lane keep their own distance." },
-                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "Easing rate (m/s²)" },
-                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "How gently a merging car slows down to drop in behind the car in front of it: it never slows faster than this. Default 1.2 m/s². Lower: cars start easing off earlier and more softly; higher: later and firmer." },
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "Strongest braking for merging (m/s²)" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperEasingRate)), "Each merging car works out the highest speed at which it still drops in behind the car in front of it with room to spare, and eases to it over about a second: a small correction is soft, a bigger one firmer, but never harder than this. Default 2.5 m/s² (1 to 3), below what counts as hard braking. Lower: softer, but cars that meet late may have to stop more often; higher: firmer late corrections. Settings saved with the old default Easing rate of 1.2 move to the new default once." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "Turn timeout (s)" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ZipperTurnTimeoutSeconds)), "How long a lane keeps its turn while its next car does not come (stopped, or far away); then the turn passes on. Default 8 s." },
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ZipperLogTurns)), "Log every turn change" },

@@ -145,6 +145,7 @@ namespace JunctionRules.Tests.ZipSim
         public float MinV = float.MaxValue;   // lowest speed inside the zone
         public float ZoneDrop;   // criterion change 13: total speed reduction inside the zone (m/s, sum of per-step drops)
         public float LateDrop;   // criterion change 13: the part of ZoneDrop in the last LateMetres before the merge point
+        public float PeakDecel;  // JR-T-077d report: strongest deceleration inside the zone (m/s^2)
         public bool Crossed;     // passed d = 0
         public int LastSign;     // accel sign (deadband) for flip counting
         public int Flips;
@@ -184,6 +185,8 @@ namespace JunctionRules.Tests.ZipSim
         /// speed reduction in the zone is at least <see cref="ZipSimulator.LateMinDrop"/>, the share of that reduction made in the
         /// last <see cref="ZipSimulator.LateMetres"/> before the merge point (0..1).</summary>
         public readonly List<float> LateBrakeShare = new List<float>();
+        /// <summary>JR-T-077d (report only): per car through the merge, its strongest deceleration inside the zone (m/s^2).</summary>
+        public readonly List<float> PeakDecel = new List<float>();
         /// <summary>Criterion change 8 (owner O2): per car, its speed when crossing the merge point (m/s).</summary>
         public readonly List<float> MergeSpeeds = new List<float>();
         public int HardBrakes;
@@ -822,6 +825,7 @@ namespace JunctionRules.Tests.ZipSim
                     float drop = Math.Max(0f, c.V - vNew);
                     c.ZoneDrop += drop;
                     if (c.D <= LateMetres) c.LateDrop += drop;
+                    c.PeakDecel = Math.Max(c.PeakDecel, -a);
                 }
                 TrackStarve(c, vNew);
                 // criterion change 10: a fast-lane car stopping while its ordered leader still moves
@@ -843,6 +847,7 @@ namespace JunctionRules.Tests.ZipSim
                     M.MergeSpeeds.Add(vNew);
                     if (c.EntryV >= 0f) M.SpeedLoss.Add(Math.Max(0f, c.EntryV - c.MinV));
                     if (c.ZoneDrop >= LateMinDrop) M.LateBrakeShare.Add(c.LateDrop / c.ZoneDrop);
+                    if (c.EntryV >= 0f) M.PeakDecel.Add(c.PeakDecel);
                     for (int l = 0; l < m_WaitCar.Length; l++)
                     {
                         if (l == c.Lane) { m_Run[l] = 0; continue; }

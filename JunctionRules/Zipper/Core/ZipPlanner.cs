@@ -361,15 +361,20 @@ namespace JunctionRules.Zipper
         }
 
         /// <summary>
-        /// JR-T-077d (N1, design point 1): the HIGHEST speed (m/s, at most <paramref name="limit"/>) that, held from now until
-        /// the merge point, still arrives with the required gap behind the leader's predicted motion <paramref name="lead"/>:
-        /// arriving at t = d / v, the leader's rear is lead.Travel(t) - lead.D - leaderLength past the merge point, which must
-        /// be at least the required gap for that pair. Required gap = the game's following gap (<see cref="EaseGap"/>) where
-        /// gentle easing reaches it over the zone (<see cref="ZoneGap"/> at <see cref="GentleRate"/>, owner ruling G), floored
-        /// at the crash-free gap (owner O3; a firm follower, F1, only the crash-free gap), both judged at the candidate speed
-        /// and the leader's predicted speed at that moment. A car already slow enough gets &gt;= its speed (no reduction: merge
-        /// fast). A leader that never moves (held at 0): the speed from which the car still stops at the merge point at
-        /// <see cref="GentleRate"/> (stop only where the merge is blocked).
+        /// JR-T-077d (N1, design point 1): the HIGHEST speed (m/s, at most <paramref name="limit"/>) that, held until the
+        /// merge point, still arrives with the required gap behind the leader's predicted motion <paramref name="lead"/>. The
+        /// car's own way there is modelled: from <paramref name="v"/> down to the candidate over the reach time (Reach:
+        /// (v - target) / <see cref="Horizon"/>, at most <paramref name="ceiling"/>), then holding it; a rise is credited at
+        /// once. The gap (measured along the merged lane, d - leaderD - leaderLength) is judged where the car reaches the merge
+        /// point, where it ends slowing (if later) and one horizon ahead (if later; a car already past the merge point: one
+        /// horizon ahead), so the rule runs on continuously as car following past the merge point. Required gap = the game's
+        /// following gap (<see cref="EaseGap"/>) where gentle easing reaches it over the zone (<see cref="ZoneGap"/> at
+        /// <see cref="GentleRate"/>, owner ruling G), floored at the crash-free gap (owner O3; a firm follower, F1, only the
+        /// crash-free gap), at the follower's and the leader's predicted speeds at that moment; with the fixed gap G (setting
+        /// off), G plus the crash-free closing term. A car already slow enough gets &gt;= its speed (no reduction: merge fast).
+        /// A leader that never moves (held at 0): the speed from which the car still stops at <see cref="GentleRate"/> the
+        /// standstill gap behind it (before the merge point when the leader has not reached it: stop only where the merge is
+        /// blocked), less one horizon of travel.
         /// </summary>
         public static float Necessary(float d, float v, Lead lead, float leaderLength, float limit, bool stockGap, float minGap,
             float bLeader, float bFollower, float zone, bool firm, float ceiling = 0f)

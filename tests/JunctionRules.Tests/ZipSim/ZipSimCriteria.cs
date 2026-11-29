@@ -33,12 +33,12 @@ namespace JunctionRules.Tests.ZipSim
         public const int MinBinSamples = 20;
         /// <summary>The zipper's cross-lane p10 may sit this far below stock same-lane p10.</summary>
         public const float MergeGapTolerance = 0.5f;
-        /// <summary>Seed offsets whose merge events are pooled for the merge-gap criterion (base seed + 3 extra; the same
-        /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
         /// <summary>Criterion change 11 (main decision 29 Nov, owner ruling G): speed loss p90 allowance (m/s) for the gentle
         /// drop-back that opens the game's following gap.</summary>
         public const float SpeedLossAllowance = 1.0f;
 
+        /// <summary>Seed offsets whose merge events are pooled for the merge-gap criterion (base seed + 3 extra; the same
+        /// offsets for the zipper and the zipper-off runs). Main decision 29 Nov (2).</summary>
         public static readonly int[] GapSeedOffsets = { 0, 100, 200, 300 };
 
         /// <summary>Criterion change 9 (owner O3): a zipper cross-lane merge sample may sit this far (m) below the crash-free
@@ -123,6 +123,12 @@ namespace JunctionRules.Tests.ZipSim
             "late braking share (last {0:0} m) mean/p90 cur {1:0.00}/{2:0.00} (n{3}) off {4:0.00}/{5:0.00} (n{6}) (gated: cur mean <= off mean, criterion change 13)",
             ZipSimulator.LateMetres, Mean(cur.LateBrakeShare), Quantile(cur.LateBrakeShare, 0.9), cur.LateBrakeShare.Count,
             Mean(off.LateBrakeShare), Quantile(off.LateBrakeShare, 0.9), off.LateBrakeShare.Count);
+
+        /// <summary>Report line (JR-T-077d, main 29 Nov): per-car peak deceleration in the zone, p50/p90 (m/s^2), zipper vs
+        /// zipper-off. Report only.</summary>
+        public static string DecelTable(Metrics cur, Metrics off) => string.Format(CultureInfo.InvariantCulture,
+            "peak decel per car p50/p90 cur {0:0.00}/{1:0.00} off {2:0.00}/{3:0.00} m/s2 (report only)",
+            Quantile(cur.PeakDecel, 0.5), Quantile(cur.PeakDecel, 0.9), Quantile(off.PeakDecel, 0.5), Quantile(off.PeakDecel, 0.9));
 
         /// <summary>Dense scenarios, where at least one speed bin must be evaluated (no vacuous pass).</summary>
         public static bool NeedsGapBin(ScenarioSpec s) =>

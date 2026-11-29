@@ -96,6 +96,29 @@ namespace JunctionRules.Tests.ZipSim
         }
 
         /// <summary>Only the cars that reach the merge point (d &lt;= 5 m): the cars of the zipper group, as the planner sees them.</summary>
+        /// <summary>JR-T-077d (main 29 Nov): speed by distance to the merge point in <paramref name="band"/> m bands up to
+        /// <paramref name="max"/> m: per band "lo-hi mean/p10 (n)" (m/s), nearest band first.</summary>
+        public static string Profile(List<TrajSample> samples, float band = 10f, float max = 150f)
+        {
+            int nb = (int)Math.Ceiling(max / band);
+            var bins = new List<float>[nb];
+            for (int i = 0; i < nb; i++) bins[i] = new List<float>();
+            foreach (TrajSample x in samples)
+                if (x.D >= 0f && x.D < max) bins[Math.Min(nb - 1, (int)(x.D / band))].Add(x.V);
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < nb; i++)
+            {
+                List<float> b = bins[i];
+                b.Sort();
+                double mean = 0; foreach (float v in b) mean += v;
+                mean = b.Count > 0 ? mean / b.Count : double.NaN;
+                float p10 = b.Count > 0 ? b[Math.Min(b.Count - 1, (int)(0.1 * b.Count))] : float.NaN;
+                sb.Append(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}{1:0}-{2:0} {3:0.0}/{4:0.0} (n{5})",
+                    i == 0 ? "" : " | ", i * band, (i + 1) * band, mean, p10, b.Count));
+            }
+            return sb.ToString();
+        }
+
         public static List<TrajSample> GroupCars(List<TrajSample> samples)
         {
             var last = new Dictionary<string, TrajSample>();

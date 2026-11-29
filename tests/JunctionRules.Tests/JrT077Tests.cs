@@ -263,6 +263,51 @@ namespace JunctionRules.Tests
                 Check(on.GapMin == float.MaxValue || on.GapMin >= 0f, $"JR-T-077 {s.Name}: never side by side at the merge (min gap {on.GapMin:0.00})");
             }
 
+            // JR-T-077d (owner N1): necessary speed + reach under the braking ceiling
+            {
+                const float len = 4.5f, G = 5f, c = 2.5f, dt = 16f / 60f;
+                Check(ZipPlanner.GentleRate == 1.2f && ZipPlanner.Horizon == 1f && ZipPlanner.LaunchAccel == ZipState.WaitLaunch,
+                    "JR-T-077d: gentle reference 1.2 m/s2 (reach only), horizon 1 s, launch credit <= the F1 launch 1.5 m/s2");
+                // already slow enough: never reduced (merge fast)
+                float slow = ZipPlanner.Necessary(100f, 8f, ZipPlanner.Lead.Hold(20f, 10f), len, 20f, false, G, 15f, 15f, 0f, false, c);
+                Check(slow >= 8f, $"JR-T-077d: a car slow enough is not reduced (need {slow:0.00} >= 8)");
+                // hold-speed solution: a car that need not slow (v 0, a rise is credited at once) gets the highest v whose
+                // arrival at t = d / v leaves exactly the required gap G + (v² - vL²) / (2 * 2.5) behind a 10 m/s leader at the merge point
+                float need = ZipPlanner.Necessary(100f, 0f, ZipPlanner.Lead.Hold(0f, 10f), len, 20f, false, G, 15f, 15f, 0f, false, c);
+                float tArr = 100f / need, gapArr = 10f * tArr - len, req = G + Math.Max(0f, need * need - 100f) / (2f * 2.5f);
+                Check(need > 10f && need < 20f && Math.Abs(gapArr - req) < 0.05f, $"JR-T-077d: necessary speed = highest hold speed arriving with the required gap ({need:0.00} m/s, gap {gapArr:0.00} vs {req:0.00})");
+                // a faster car slows over the horizon: its own slowing is part of the check, so it must aim lower than the hold solution
+                float needFast = ZipPlanner.Necessary(100f, 20f, ZipPlanner.Lead.Hold(0f, 10f), len, 20f, false, G, 15f, 15f, 0f, false, c);
+                Check(needFast < need, $"JR-T-077d: a faster car's own slowing is counted (need {needFast:0.00} < {need:0.00})");
+                // a leader that never moves: stop the standstill gap behind it, along the merged lane, at the gentle rate
+                float stop = ZipPlanner.Necessary(10f, 0f, ZipPlanner.Lead.Hold(-20f, 0f), len, 20f, false, G, 15f, 15f, 0f, false, c);
+                Check(Math.Abs(stop - (float)Math.Sqrt(2f * 1.2f * (10f + 20f - len - G))) < 0.01f, $"JR-T-077d: stopped leader -> stop profile to the standstill gap ({stop:0.00} m/s)");
+                // firm (F1): the crash-free gap only, so never lower than the eased follower's need
+                float soft = ZipPlanner.Necessary(60f, 12f, ZipPlanner.Lead.Hold(30f, 12f), len, 20f, true, G, 15f, 15f, 0f, false, c);
+                float firm = ZipPlanner.Necessary(60f, 12f, ZipPlanner.Lead.Hold(30f, 12f), len, 20f, true, G, 15f, 15f, 0f, true, c);
+                Check(firm >= soft, $"JR-T-077d: a firm follower aims for the crash-free gap only (need {firm:0.00} >= eased {soft:0.00})");
+                // reach: rise at once; fall at (v_e - need) / horizon, at most the ceiling
+                Check(ZipPlanner.Approach(10f, 12f, c, dt) == 12f, "JR-T-077d: the eased speed rises at once with the necessary speed");
+                Check(Math.Abs(ZipPlanner.Approach(10f, 9.5f, c, dt) - (10f - 0.5f * dt)) < 1e-4f, "JR-T-077d: a small reduction is soft ((v_e - need) / 1 s)");
+                Check(Math.Abs(ZipPlanner.Approach(10f, 0f, c, dt) - (10f - c * dt)) < 1e-4f, "JR-T-077d: a big reduction is capped at the ceiling");
+                // leader prediction: an uncapped first car is credited only the acceleration it is seen making, for one horizon
+                var fr = ZipPlanner.Lead.Free(50f, 5f, 6f, 20f);
+                Check(Math.Abs(fr.A - 1f) < 1e-4f && Math.Abs(fr.VMax - 7f) < 1e-4f && Math.Abs(fr.Travel(1f) - 5.5f) < 1e-4f && Math.Abs(fr.Travel(10f) - 68f) < 1e-3f,
+                    "JR-T-077d: seen acceleration (6 - 5) / 1 s credited up to 7 m/s, travel 5.5 m in 1 s, 68 m in 10 s");
+                var cruise = ZipPlanner.Lead.Free(50f, 10f, 10f, 20f);
+                Check(cruise.A == 0f && cruise.Travel(4f) == 40f && ZipPlanner.Lead.Hold(0f, 0f).Stationary, "JR-T-077d: a cruising first car is credited no acceleration; a stopped hold never moves");
+                // the setting: same key, new meaning, migration of the old default
+                Check(ZipperLimits.EasingRateDefault == 2.5f && ZipperLimits.EasingRateMin == 1f && ZipperLimits.EasingRateMax == 3f && ZipperLimits.EasingRateOldDefault == 1.2f,
+                    "JR-T-077d: Strongest braking for merging 2.5 m/s2 (1-3); the old default 1.2 recorded for the migration");
+                Check(JunctionRules.Core.ZipperSettingsMigration.Current == 3 && JunctionRules.Core.ZipperSettingsMigration.BrakingCeilingSince == 3
+                    && JunctionRules.Core.ZipperSettingsMigration.BrakingCeiling(2, 1.2f, 1.2f, 2.5f) == 2.5f
+                    && JunctionRules.Core.ZipperSettingsMigration.BrakingCeiling(0, 1.21f, 1.2f, 2.5f) == 2.5f
+                    && JunctionRules.Core.ZipperSettingsMigration.BrakingCeiling(2, 1.5f, 1.2f, 2.5f) == 1.5f
+                    && JunctionRules.Core.ZipperSettingsMigration.BrakingCeiling(3, 1.2f, 1.2f, 2.5f) == 1.2f
+                    && JunctionRules.Core.ZipperSettingsMigration.BrakingCeiling(1, float.NaN, 1.2f, 2.5f) == 2.5f,
+                    "JR-T-077d: schema 3: an older save's 1.2 counts as unset (-> 2.5); another value or a schema-3 save keeps its own");
+            }
+
             // game side mirrors the simulator's planner inputs (and no temporary switches remain)
             {
                 string root = RepoRoot();
@@ -277,6 +322,13 @@ namespace JunctionRules.Tests
                 Check(ps.Contains("rt.ScanTo[i] = lookAhead + ZipPlanner.PreZone(rt.Limit[i], ZipPlanner.GentleRate);") && ps.Contains("rt.Reach[i] = Math.Min(walked, lookAhead);")
                     && ps.Contains("if (d > rt.ScanTo[i] || !HeadsInto(em, car, lane)) continue;"),
                     "JR-T-077b game: cars scanned over the lead-in (plan from + PreZone, walk stops at the junction), zone = walk cut at plan from");
+                // JR-T-077c review F1: game twins pinned
+                Check(ps.Contains("rt.Zip.FreeSpeed = rt.Limit;"), "JR-T-077c game: the F1 free speed is the lane limit (twin of the simulator's FreeSpeed)");
+                Check(ps.Contains("m_StartNode.Equals(em.GetComponentData<Game.Net.Lane>(source).m_EndNode)"),
+                    "JR-T-077b game: a car past the merge point counts only on the lane continuing from the source's end (PastMerge)");
+                string set = File.ReadAllText(Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));
+                Check(set.Contains("ZipperSettingsMigration.BrakingCeiling(from, ceilingBefore, ZipperLimits.EasingRateOldDefault, ZipperLimits.EasingRateDefault)")
+                    && set.Contains("\"Strongest braking for merging (m/s²)\""), "JR-T-077d game: the setting is labelled Strongest braking for merging and migrated once (schema 3)");
                 bool clean = true;
                 foreach (string f in Directory.GetFiles(Path.Combine(root, "JunctionRules", "Zipper"), "*.cs", SearchOption.AllDirectories))
                     if (File.ReadAllText(f).Contains("GetEnvironmentVariable(\"JR_")) clean = false;
