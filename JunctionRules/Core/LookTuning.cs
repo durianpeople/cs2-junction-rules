@@ -13,6 +13,7 @@ namespace JunctionRules.Core
     /// Bits 16-19: give-way look-ahead time in half seconds + 1 (0 = <see cref="ArrivalProjection.StockLookAhead"/>, 2 s).
     /// Bit 20: who blocks the view: 0 = large vehicles only (default), 1 = all vehicles.
     /// Bits 21-24 (JR-T-049, owner ruling 23 Nov 2026): building shadow inset in half metres + 1 (0 = <see cref="DefaultInset"/>, 2 m).
+    /// Bit 25 (JR-T-087, owner fix request 30 Nov 2026): 1 = the roundabout entry rule is OFF (default 0 = on).
     /// Pure arithmetic: Burst-safe.
     /// </summary>
     public static class LookTuning
@@ -27,6 +28,8 @@ namespace JunctionRules.Core
         private const int AheadShift = 16, AheadMask = 0xF << AheadShift;
         public const int AllVehiclesBit = 1 << 20;
         private const int InsetShift = 21, InsetMask = 0xF << InsetShift;
+        /// <summary>JR-T-087: set = "Roundabout entry rule" off.</summary>
+        public const int RoundaboutEntryOffBit = 1 << 25;
 
         /// <summary>As below with the default building shadow inset (2 m).</summary>
         public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock)
@@ -36,8 +39,12 @@ namespace JunctionRules.Core
         public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres)
             => Pack(sightMetres, lookAheadSeconds, allVehiclesBlock, buildingInsetMetres, StopPoint.DefaultWalkingPaceKmh);
 
-        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        /// <summary>As below with the roundabout entry rule on (default).</summary>
         public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres, float walkingPaceKmh)
+            => Pack(sightMetres, lookAheadSeconds, allVehiclesBlock, buildingInsetMetres, walkingPaceKmh, true);
+
+        /// <summary>The settings as one int (values snapped to the slider steps and clamped to the ranges; defaults = 0).</summary>
+        public static int Pack(float sightMetres, float lookAheadSeconds, bool allVehiclesBlock, float buildingInsetMetres, float walkingPaceKmh, bool roundaboutEntryRule)
         {
             int t = 0;
             float w = Clamp(walkingPaceKmh, StopPoint.WalkingPaceKmhMin, StopPoint.WalkingPaceKmhMax);
@@ -53,6 +60,7 @@ namespace JunctionRules.Core
             float bi = Clamp(buildingInsetMetres, InsetMin, InsetMax);
             int hm = (int)System.Math.Round(bi * 2f);
             if (hm * 0.5f != DefaultInset) t |= ((hm + 1) << InsetShift) & InsetMask;
+            if (!roundaboutEntryRule) t |= RoundaboutEntryOffBit;
             return t;
         }
 
@@ -83,6 +91,9 @@ namespace JunctionRules.Core
             return hm == 0 ? DefaultInset : (hm - 1) * 0.5f;
         }
 
+        /// <summary>JR-T-087: the roundabout entry rule is off.</summary>
+        public static bool RoundaboutEntryOff(int tuning) => (tuning & RoundaboutEntryOffBit) != 0;
+
         /// <summary>A4: the give-way look-ahead time (s).</summary>
         public static float LookAhead(int tuning)
         {
@@ -98,7 +109,8 @@ namespace JunctionRules.Core
                 + (wk > 0 ? " (walking pace " + wk.ToString(ci) + " km/h or slower = standing)" : " (walking pace off)")
                 + ", view blocked by " + (AllVehiclesBlock(tuning) ? "all vehicles" : "large vehicles only")
                 + ", give-way look-ahead " + LookAhead(tuning).ToString("0.0", ci) + " s"
-                + ", building shadow inset " + BuildingInset(tuning).ToString("0.0", ci) + " m";
+                + ", building shadow inset " + BuildingInset(tuning).ToString("0.0", ci) + " m"
+                + ", roundabout entry rule " + (RoundaboutEntryOff(tuning) ? "off" : "on");
         }
 
         private static float Clamp(float v, float lo, float hi) => !(v >= lo) ? lo : v > hi ? hi : v;

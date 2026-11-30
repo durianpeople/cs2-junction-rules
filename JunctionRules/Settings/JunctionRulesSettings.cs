@@ -155,7 +155,7 @@ namespace JunctionRules.Settings
         public float GiveWayLookAheadSeconds { get; set; }
 
         /// <summary>JR-T-040: the four look-ahead settings as the job's tuning int (Core LookTuning; defaults = 0).</summary>
-        public int LookTuningValue() => LookTuning.Pack(BoxLookAheadMetres, GiveWayLookAheadSeconds, BoxViewBlockers == BoxViewBlockers.AllVehicles, BuildingShadowInset, BoxWalkingPaceKmh);
+        public int LookTuningValue() => LookTuning.Pack(BoxLookAheadMetres, GiveWayLookAheadSeconds, BoxViewBlockers == BoxViewBlockers.AllVehicles, BuildingShadowInset, BoxWalkingPaceKmh, RoundaboutEntryRule);
 
         /// <summary>
         /// 0.4.4 (JR-T-012, owner rule 16 Nov 2026): "Cars coming out of ANY building must give way, and when that building
@@ -166,6 +166,16 @@ namespace JunctionRules.Settings
         /// </summary>
         [SettingsUISection(kSection, kDrivingGroup)]
         public bool ExitGiveWay { get; set; }
+
+        /// <summary>
+        /// 1.13.0 (JR-T-087, owner fix request 30 Nov 2026): a car entering a roundabout waits at its give-way spot until no
+        /// ring car is approaching the merge (Whole junction gap judgement, in place of the game's ease-off) and the ring
+        /// lane just past the merge has room for its whole length (Core/RoundaboutEntry.cs). Circulating cars are not held.
+        /// Safety release after 60 s of waiting; on-duty emergency vehicles: stock. Default on; off = 1.12.1. Packed into
+        /// the look tuning (bit 25); next simulation step.
+        /// </summary>
+        [SettingsUISection(kSection, kDrivingGroup)]
+        public bool RoundaboutEntryRule { get; set; }
 
         // JR-T-014d (G11) BEGIN
         /// <summary>
@@ -558,6 +568,7 @@ namespace JunctionRules.Settings
             ZebraNonBlocking = true;
             ZebraRoomMargin = RoomScan.DefaultMargin;
             ExitGiveWay = true;
+            RoundaboutEntryRule = true;   // JR-T-087
             PeopleGiveWayUnmarked = true; // JR-T-014d (G11)
             PeopleKeepAccessesClear = AccessClear.DefaultOn; // JR-T-047 (B2)
             BoxObey = true;
@@ -709,6 +720,10 @@ namespace JunctionRules.Settings
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.ExitGiveWay)), "Vehicles leaving buildings give way" },
                 { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.ExitGiveWay)),
                     "On (default): a car, van, truck or bus leaving any building (a drive, a car park or a depot gate) waits at the exit until every road lane it crosses or merges into is clear: no vehicle on that lane, in the junction before it or on the road before that junction would reach the exit before it is out of the way, judged from the approaching vehicles' speed as with the Whole junction gap rule (a vehicle stopped by a red light, or by amber when it can stop, does not count). This works at every exit, boxed or not. At an exit you gave a yellow box, the car must also have room past the box (Cars obey yellow boxes): both must hold. Vehicles on the road are not held for it (apart from the yellow box rules). On-duty emergency vehicles leave as in the game. There is no time limit: an exit onto a road that never clears waits until it does. A vehicle turning into a building across traffic (a right turn in where cars drive on the left) also gives way, judged the same way with its whole length: it waits in its own lane before the yellow box (or, without a box, where it would leave its lane), never across the oncoming lane; a turn in that crosses no other lane does not wait. Off: vehicles leave and turn in as in the game. Works with either junction gap rule, only while Car driving is Junction Rules. Changes take effect at the next simulation step." },
+
+                { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.RoundaboutEntryRule)), "Roundabout entries give way and need room" },
+                { m_Setting.GetOptionDescLocaleID(nameof(JunctionRulesSettings.RoundaboutEntryRule)),
+                    "On (default): a car entering a roundabout waits at its give-way line until (1) no car on the roundabout would reach the point where it joins before it is in, judged as with the Whole junction gap rule, and (2) the roundabout lane just past that point has room for the whole car, as at a yellow box. Only cars entering wait: cars already on the roundabout are never held for them. The check looks only at the lane piece just past the join, not round the roundabout. A car that has waited 60 s in a row at one entry goes in as in the game, so a roundabout never locks on this rule. On-duty emergency vehicles enter as in the game. Off: roundabout entries as in the game. Only while Car driving is Junction Rules. Changes take effect at the next simulation step." },
 
                 // JR-T-014d (G11) BEGIN
                 { m_Setting.GetOptionLabelLocaleID(nameof(JunctionRulesSettings.PeopleGiveWayUnmarked)), "People give way at unmarked crossings" },

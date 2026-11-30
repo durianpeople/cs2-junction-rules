@@ -95,6 +95,10 @@ namespace JunctionRules.Core
         JrBoxSpotRoom = 58,
         /// <summary>Junction Rules 1.8.0 (JR-T-063, owner 27 Nov 2026) yellow box: eases off before the box: no visible reason for the vehicle ahead (blocker) to keep going, so it could stop within its own braking distance; limit = the comfortable-stop cap, extra = that vehicle's braking credit (m).</summary>
         JrBoxEased = 59,
+        /// <summary>Junction Rules 1.13.0 (JR-T-087, owner fix request 30 Nov 2026) roundabout entry: waits at its spot on the entry lane; the ring lane piece just past its merge has no room for its whole length; extra = room short by (m).</summary>
+        JrRbEntryRoom = 60,
+        /// <summary>Junction Rules 1.13.0 (JR-T-087, owner fix request 30 Nov 2026) roundabout entry: waits at its spot on the entry lane and gives way to a ring car approaching the merge (whole-junction gap).</summary>
+        JrRbEntryGiveway = 61,
     }
 
     /// <summary>JR-T-025: what the blocker is (main thread, from the entity's components). JR-T-052b: Animal = an animal (pet,
@@ -195,6 +199,8 @@ namespace JunctionRules.Core
                 case WhyRule.JrAccessPersonInWay: return "jr_access_person_in_way";
                 case WhyRule.JrBoxSpotRoom: return "jr_box_spot_room";
                 case WhyRule.JrBoxEased: return "jr_box_eased";
+                case WhyRule.JrRbEntryRoom: return "jr_rb_entry_room";
+                case WhyRule.JrRbEntryGiveway: return "jr_rb_entry_giveway";
                 default: return "rule_" + ((int)r).ToString(CultureInfo.InvariantCulture);
             }
         }
@@ -242,6 +248,8 @@ namespace JunctionRules.Core
                 case WhyRule.JrAccessPersonInWay: return "Junction Rules: person in the way at a building access (full stop)";
                 case WhyRule.JrBoxSpotRoom: return "Junction Rules: yellow box, waits at its spot in the box, no room on its exit";
                 case WhyRule.JrBoxEased: return "Junction Rules: yellow box, eases off: no visible reason for the vehicle ahead to keep going (it could stop)";
+                case WhyRule.JrRbEntryRoom: return "Junction Rules: roundabout entry, no room on the ring past its merge";
+                case WhyRule.JrRbEntryGiveway: return "Junction Rules: roundabout entry, gives way to the ring";
                 default: return Id(r);
             }
         }
@@ -776,6 +784,7 @@ namespace JunctionRules.Core
                 case WhyRule.JrBoxSpotRoom:
                 case WhyRule.JrZebraSection:
                 case WhyRule.JrSoftZebra:
+                case WhyRule.JrRbEntryRoom:
                 case WhyRule.JrExitBoxRoom: return "room short by " + extra.ToString("0.0", CultureInfo.InvariantCulture) + " m";
                 case WhyRule.StockGiveWay:
                 case WhyRule.StockGiveWaySlow:

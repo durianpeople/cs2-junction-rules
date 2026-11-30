@@ -16,7 +16,7 @@ namespace JunctionRules.Tests
             Check(LookTuning.SightMetres(0) == RoomScan.LookPastSightMetres && RoomScan.LookPastSightMetres == 100f, "tuning 0: look-ahead distance 100 m");
             Check(!LookTuning.AllVehiclesBlock(0), "tuning 0: large vehicles only block the view");
             Check(LookTuning.LookAhead(0) == ArrivalProjection.StockLookAhead && ArrivalProjection.StockLookAhead == 2f, "tuning 0: give-way look-ahead 2 s");
-            Check(LookTuning.Describe(0) == "driver's sight 100 m, seen vehicles count at their stop point (walking pace 5 km/h or slower = standing), view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m",
+            Check(LookTuning.Describe(0) == "driver's sight 100 m, seen vehicles count at their stop point (walking pace 5 km/h or slower = standing), view blocked by large vehicles only, give-way look-ahead 2.0 s, building shadow inset 2.0 m, roundabout entry rule on",
                 $"tuning 0 described for the log ({LookTuning.Describe(0)})");
 
             // ---- round trips over the slider ranges
@@ -46,7 +46,7 @@ namespace JunctionRules.Tests
             int low = LookTuning.Pack(float.NaN, -1f, true);
             Check(LookTuning.SightMetres(low) == 25f && LookTuning.LookAhead(low) == 0f && LookTuning.AllVehiclesBlock(low), "tuning: NaN / negative values clamp to the low ends");
             Check(LookTuning.Pack(102f, 2.2f, false) == 0, "tuning: values snap to the slider steps (102 m -> 100, 2.2 s -> 2)");
-            Check(LookTuning.Describe(LookTuning.Pack(50f, 0f, true, 2f, 0f)) == "driver's sight 50 m, seen vehicles count at their stop point (walking pace off), view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m", "tuning described (non-default)");
+            Check(LookTuning.Describe(LookTuning.Pack(50f, 0f, true, 2f, 0f)) == "driver's sight 50 m, seen vehicles count at their stop point (walking pace off), view blocked by all vehicles, give-way look-ahead 0.0 s, building shadow inset 2.0 m, roundabout entry rule on", "tuning described (non-default)");
             // JR-T-056: bits 8-15 now carry the walking pace; the other fields read the same whatever is in them (the int is
             // built from the settings each run, never saved, so no 1.6.4 moving speed can arrive in it)
             int old = LookTuning.Pack(50f, 0f, true) | (30 << 8);
