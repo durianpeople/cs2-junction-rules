@@ -17,3 +17,34 @@ Base: 3cc0863 (1.12.1). No mod code edits in this job.
 - Hypothesis H1: once front passes W, ALL ring conflicts become Crossing (same u) -> reservation give-way (S2-06 Yield / S2-07 SpaceYield) suppressed and S2-10 undoes look-ahead; only physical-collision braking remains. Stock re-clamps to next start still ahead (curveOffset moves) and keeps yielding.
 - docs/STAGE2-ANALYSIS.md:11-12,145 ruling: one decision per roundabout node lane, no ring look-ahead; line 145 claims "no stage 2 block touches the roundabout code" -- true for the clamp itself, but jrStart inherits the clamp.
 - bridge cs2_junction_lanes 642966:1: entries 12-20 m, ring pieces 1.5-11.8 m, exits 11-18 m; each connection = entry + ring pieces + exit sublanes, all signed "yield".
+
+## F2 (30 Nov, ~21:45 wall, game 2033-01-04 16:04-17:01, speed 1 not changed): stock committed skip + live Dean readings
+- Code: JRCarLaneSpeedIterator.cs ~1366: when the clamped start @float.x <= origMinOffset (curveOffset.y) on a roundabout lane,
+  stock adds the ring lane to m_TempBuffer and from then on skips the reservation give-way for it (goto IL_051f, lane objects only).
+  So VANILLA also stops yielding to the ring once committed; H1 (JR suppresses where stock yields) is weakened.
+- Live Dean x Sunset 642966:1, poller /tmp/claude-1000/cs2-scripts/jr087_poll.py -> jr087_dean.jsonl, 27 entrant histories:
+  every binding rule is stock_*; ZERO jr_* bindings. Typical entrant (north arm, Dean St):
+  stock_car_ahead -> stock_give_way_slow (11-20 m, ease-off only) -> free -> stock_conflict_vehicle (ring car 9-16 m) -> free, enters at 12-14 m/s.
+  e.g. 231625:1 stock_conflict_vehicle blocker 234231:1 lane 222206:1 dist 8.87 limit 11.5; then stock_give_way lane 222240:1 dist 14.14 (priority delta 1) -> free.
+  Only 2/27 ever bound stock_give_way (the reservation give-way); none stopped at the line. No lock in this window (light traffic, ring emptied by 16:44).
+- A/B GapRule=Stock NOT done (no bridge tool for settings; Dean emptied). No setting changed. Nothing saved.
+
+## F3: live lock caught at North Gate Rd x Lapwing Way roundabout 642967:1 (-1742.2, 807.2, r15.5), 21:47 wall, 28/28 vehicles stopped
+- Chain (cs2_jr_why per car): 233899:1 (circulating, lane 222471:1) stock_conflict_vehicle dist -0.91 blocker 232419:1 (Crossing)
+  <- 232419:1 (ENTRANT from north arm, now on 222471:1 in front of the circulating car) stock_car_ahead 233359:1
+  <- 233359:1 / 233034:1 (lane 222568:1) <- 233154:1 / 170316:1 / 233655:1 (lane 221605:1) <- 233937:1 <- 233786:1 (west exit 821137:1)
+  <- 234264:1 <- 232977:1 jr_box_room (jr=true, dist -0.17, lane 1137851:1, box beyond the exit, downstream full)
+  <- queue 234323:1 .. 170368:1 on 821506:1/821538:1 westward to x=-1851 (all stock_car_ahead).
+- 233826:1 (ring, lane 222568:1) stock_conflict_vehicle extra 1 blocker 233034:1. Bus 1046520:1 behind 233899:1.
+- Reading: the west exit spills back onto the ring; ring cars for OTHER exits are stuck behind cars queued for the west exit;
+  entrants (232419:1) still merge into the ring in front of circulating cars although there is no room past the merge -> ring locked.
+  The only JR rule in the chain is jr_box_room DOWNSTREAM (correct: no room past the box). No jr_* hold on any ring or entry car.
+
+## Conclusion (step 1)
+- Cause: entry to the ring has no "room past the merge" test and only a weak give-way. Stock (and JR, which does not touch roundabout
+  code per the 14 Nov ruling) (1) clamps all ring overlaps to the first start ahead (:1350), (2) once committed drops ring reservation
+  give-way (:1366 TempBuffer skip), (3) brakes for ring cars only as physical conflicts (stock_conflict_vehicle / ease-off
+  stock_give_way_slow, which only applies if maxBrakingSpeed >= 0.5*limit). Entrants therefore merge in front of / alongside
+  circulating cars and onto a ring segment with no room; with exit spillback the ring closes into a loop of stock holds.
+- JR deviation: none found binding (0 jr_* among 27 Dean entrant histories and the 12-car North Gate chain). Stock driving would
+  behave the same on these lanes from code; GapRule=Stock A/B still open (owner UI setting; not done).
