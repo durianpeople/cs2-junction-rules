@@ -3,7 +3,7 @@
 A Cities: Skylines II mod that makes traffic behave more like real (UK-style) traffic at junctions, crossings and
 building driveways, and adds painted **yellow box junctions** that drivers actually obey.
 
-Status: 1.12.1, pending install and pending publish (the version on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows) is 1.6.6), tested on a left-hand-traffic city. Expect rough edges.
+Status: 1.13.0, pending install and pending publish (the version on [Paradox Mods](https://mods.paradoxplaza.com/mods/168032/Windows) is 1.6.6), tested on a left-hand-traffic city. Expect rough edges.
 
 **Getting started:** Options → Junction Rules → set **Car driving** to **Junction Rules** (it starts on the game's own
 driving, so nothing changes until you switch); for the whole-junction gap rule also set **Junction gap rule** to
@@ -37,6 +37,12 @@ gardens and forecourts near the road are seen across; a plot no wider or deeper 
 
 **Turning across oncoming traffic gives way.** Straight-ahead traffic has priority over vehicles turning across it
 (right turns in left-hand traffic, left turns in right-hand traffic).
+
+**Roundabout entries give way and need room (1.13.0).** A car entering a roundabout waits at its entry line for cars
+already on the ring that are coming up to its merge (the whole-junction gap), and pulls out only when the ring just past
+its merge has room for its whole length, so entering cars do not fill the ring and lock it. Cars on the ring and cars
+leaving it are not changed, emergency vehicles on duty are exempt, and a car that has waited 60 seconds at one entry goes
+as before. Setting: Roundabout entries give way and need room (Car driving, on by default).
 
 **Pedestrians and zebras.**
 - At a zebra, people have priority: cars never push through people on the crossing.
@@ -150,7 +156,7 @@ that, `{"history":"index:version"}` reads a recently tracked car's changes.
 Options → Junction Rules. The main groups:
 - **Car driving:** the game's own or Junction Rules; the junction gap rule; turning across oncoming traffic; crossing
   and zebra rules; building exits give way; people give way at unmarked crossings; people keep building accesses
-  clear (default on); the driver's sight distance (default 100 m), the building shadow inset (default 2 m) and what
+  clear (default on); roundabout entries give way and need room (default on); the driver's sight distance (default 100 m), the building shadow inset (default 2 m) and what
   blocks the view (buses and big trucks only, or all vehicles; only a vehicle at least as big as the driver's own and as
   the one behind it hides it; bicycles and motorbikes never hide anything),
   used when giving way and at boxes.

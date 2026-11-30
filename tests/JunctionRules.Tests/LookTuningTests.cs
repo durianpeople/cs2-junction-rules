@@ -119,7 +119,7 @@ namespace JunctionRules.Tests
                 && StopPoint.WalkingPaceKmhMin == 0 && StopPoint.WalkingPaceKmhMax == 15 && StopPoint.WalkingPaceKmhStep == 1
                 && set.Contains("GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BoxWalkingPaceKmh)), \"Walking pace (km/h)\"")
                 && set.Contains("A seen vehicle this slow or slower counts as standing")
-                && set.Contains("BuildingShadowInset, BoxWalkingPaceKmh)") && !set.Contains("public int BoxMovingSpeedKmh"),
+                && set.Contains("BuildingShadowInset, BoxWalkingPaceKmh, RoundaboutEntryRule)") && !set.Contains("public int BoxMovingSpeedKmh"),
                 "JR-T-056 settings: Walking pace slider 0-15 km/h step 1, default 5, new key, label + description, packed into the tuning");
             Check(set.IndexOf("SetDefaults();", StringComparison.Ordinal) > 0 && set.IndexOf("SetDefaults();", StringComparison.Ordinal) < set.IndexOf("public override void SetDefaults()", StringComparison.Ordinal),
                 "JR-T-056 settings: the constructor runs SetDefaults (a saved file without the walking pace key loads 5)");

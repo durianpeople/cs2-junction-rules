@@ -56,7 +56,7 @@ namespace JunctionRules.Tests
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             int named = 0, idx = 0;
             while ((idx = it.IndexOf("m_Blocker = m_JR.HoldBlocker;", idx, StringComparison.Ordinal)) >= 0) { named++; idx++; }
-            Check(named == 5, $"iterator holds S2-25, S2-28, S2-28b, S2-37, S2-29 name the blocker ({named})");
+            Check(named == 6, $"iterator holds S2-25, S2-28, S2-28b, S2-37, S2-29, S2-64 (JR-T-087) name the blocker ({named})");
             int navNamed = 0; idx = 0;
             while ((idx = nav.IndexOf("m_JR.HoldBlocker;", idx, StringComparison.Ordinal)) >= 0) { navNamed++; idx++; }
             Check(navNamed == 4 && nav.Contains("blocker.m_MaxSpeed = (byte)math.clamp(Mathf.RoundToInt(jrAreaExit * 2.2949998f), 0, 255);")

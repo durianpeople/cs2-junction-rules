@@ -222,7 +222,7 @@ namespace JunctionRules.Tests
             Check(body.IndexOf("ExitGiveWay.CanHold(", StringComparison.Ordinal) < body.IndexOf("ConflictBusy(", StringComparison.Ordinal), "the decision is taken only while it can still stop before the spot");
             Check(body.Contains("wait + ExitGiveWay.SpotSlack") && body.Contains("wait = origDistance + length * (firstRoad - start);") && body.Contains("m_DriveJudged = hasJoin;"),
                 "review F4/F1: slack at the spot, fallback judgement at the first road lane, no full judgement without the joined lane");
-            Check(nav.Contains("m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule)"), "review F1: the path and vehicle length are handed in with only the exit rule on");
+            Check(nav.Contains("m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)"), "review F1: the path and vehicle length are handed in with only the exit rule on");
             Check(glue.Contains("deltaClear > delta ? deltaClear : delta"), "review F5: lot / spawn / parking / building-road exits use the clear time on crossed lanes");
             Check(wj.Contains("elements.m_AccessLane = m_LaneAccess;") && wj.Contains("kind = AccessCrossing.SectionKind(m_AccessLane, (int)ped.m_Flags, ZebraSections.ZebraKind("), "zebra sections: JR-T-033 (B1) a building access's pavement is no zebra (was the G7 Z)");
             Check(it.Contains("ref m_LaneOverlapData, ref m_PedestrianLaneData);\n\t\t\tif (jrExitHold < m_MaxSpeed)"), "S2-29 hands the overlap and pedestrian lookups");

@@ -105,7 +105,7 @@ namespace JunctionRules.Tests
                 && core.Contains("if (!buildings.LineClear(m_EyeX, m_EyeZ, tx, tz, BuildingInset)) return HiddenByBuilding;"),
                 "wiring: box and give-way views both from SightView.Begin(tuning); the job's building walk applies the module's inset rule");
             Check(set.Contains("public float BuildingShadowInset { get; set; }") && set.Contains("[SettingsUISlider(min = LookTuning.InsetMin, max = LookTuning.InsetMax, step = LookTuning.InsetStep, unit = \"floatSingleFraction\")]")
-                && set.Contains("BuildingShadowInset = LookTuning.DefaultInset;") && set.Contains("BoxViewBlockers == BoxViewBlockers.AllVehicles, BuildingShadowInset, BoxWalkingPaceKmh)")
+                && set.Contains("BuildingShadowInset = LookTuning.DefaultInset;") && set.Contains("BoxViewBlockers == BoxViewBlockers.AllVehicles, BuildingShadowInset, BoxWalkingPaceKmh, RoundaboutEntryRule)")
                 && set.Contains("GetOptionLabelLocaleID(nameof(JunctionRulesSettings.BuildingShadowInset)), \"Building shadow inset (m)\"")
                 && set.Contains("GetOptionDescLocaleID(nameof(JunctionRulesSettings.BuildingShadowInset))")
                 && LookTuning.InsetMin == 0f && LookTuning.InsetMax == 5f && LookTuning.InsetStep == 0.5f && LookTuning.DefaultInset == 2f,
