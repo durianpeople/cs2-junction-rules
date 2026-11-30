@@ -10,6 +10,9 @@ all remaining conflicts; no more give-way stops inside; vanilla collision brakin
 at the line, then may roll up; default = this rule, a "wait at the line" variant allowed but not default).
 Further owner rulings of 14 Nov 2026 (JR-T-002b): amber = live; one decision per roundabout node; the decision is taken
 only at the waiting spot (first in line), exit queues stay stock; no starvation safeguard ever. See "Owner choices".
+JR-T-087 adds the entry hold on roundabout entries (owner fix request 30 Nov): at the entry waiting spot an entrant gives way to ring cars (Whole junction gap) and needs room
+for its whole length on the ring piece past its merge; 60 s safety release (an exception to "no starvation safeguard"
+for this hold only). Ring cars get no new hold. See DEVIATIONS.md S2-64 / S2-65.
 
 ## 1. Where vanilla decides conflict by conflict
 
@@ -142,7 +145,7 @@ Code: `JunctionRules/Core/WholePathRule.cs` (pure arithmetic, unit-tested), `Jun
 | Priority (major-road) turn across oncoming | Yes | W = start of the first oncoming lane; waits there (inside the junction, as stock already does for the first lane) and crosses all oncoming lanes in one go. A second turner queued behind follows to W and decides there itself (never through on the first turner's gap). |
 | Signalised, turn across oncoming on green | Yes (owner ruling) | Red side-road lanes do not place W, so W = before the first oncoming lane; one decision for all oncoming lanes. Amber side-road lanes are live: while a side road is on amber its lanes place W, so the turner waits before them. If the signal changes while the car waits (reviewer advisory a): the lanes that become live place a new W. Depending on the geometry it is behind the car's front (then the car is inside a now-live path, is committed and clears; stock `yieldOverride = -1` also tells others to wait for it) or ahead of it (then the car is not committed, rolls up to the new W and decides again there). |
 | Signalised, straight on green | Yes, mostly inert | Conflicting lanes are red, so W often has no live conflict and nothing changes; a car that is past W when they turn live is committed and clears. |
-| Roundabouts | Yes, per node (RULED 14 Nov) | Each roundabout node is its own junction lane, so the rule decides per node lane (entry: one decision for the ring lanes crossing or joining the entry lane at that node). Stock already clamps all priority overlaps of a roundabout lane to the first one (I 1229-1232; untouched, no stage 2 block touches the roundabout code). The ring is several node lanes in a row: a car decides again at the next node's W. Owner ruling: keep one decision per roundabout node, as built. |
+| Roundabouts | Yes, per node (RULED 14 Nov) | Each roundabout node is its own junction lane, so the rule decides per node lane (entry: one decision for the ring lanes crossing or joining the entry lane at that node). Stock already clamps all priority overlaps of a roundabout lane to the first one (I 1229-1232; untouched). The ring is several node lanes in a row: a car decides again at the next node's W. Owner ruling: keep one decision per roundabout node, as built. JR-T-087 adds the entry hold on roundabout entries (owner fix request 30 Nov) (1.13.0, S2-64 / S2-65): on the ENTRY node lane only, the one decision at the waiting spot is JR's give-way to ring cars (replacing the stock ease-off there) plus room for the whole car on the ring piece just past the merge (no look round the ring); the stock committed skip after the spot stays. |
 | Merges (two lanes into one exit) | Yes for priority; queues stock (RULED 14 Nov) | A merge overlap is a conflict: a projected priority car on the other lane stops the car at W. A car physically ahead on the merge is followed as stock (following distance), before and after commit: a queue on the exit can still stop a committed car inside, as in stock. Owner ruling: exit queues stay stock; yellow boxes (stage 3) handle them where painted. |
 | Multi-lane overlaps (path crosses several lanes of one approach, or overlaps that start at the same point) | Yes | All conflicts at or after W are in one decision; equal starts (within 1e-4 of the offset) count as the first conflict. W is the minimum start of all live ones, so it is never inside a live path. FLAGGED: a red-held lane is excluded from W; if its path physically still holds a car (one that ran the end of amber and clears on red), the car at W can stand inside that lane's path; it still brakes for that car (collision braking), and stock `yieldOverride = -1` gives the clearing car priority. Amber lanes are live, so this is limited to the red phase. |
 | Driveway / parking exit onto a road | Partly | Parking lanes (edge lanes, never in a lane's overlap list: `LaneOverlapSystem` skips them) and any exit that is not a `NodeLane` stay stock. But a sub-network exit built as a side connection (service road or parking-lot road ending on a road edge) IS a `NodeLane` (`full/Game.Net/LaneSystem.cs` `CreateNodeConnectionLane` ~3339, flags `Unsafe`, `SideConnection`, and `Yield` for the source side, ~3460), so the rule is active there: such a car waits before the first lane it crosses and then makes one decision. Where a driveway is a real node it is a T-junction and the rule applies. (Corrected in review JR-T-002r: the first version said side connections are edge lanes. Building spawn/connection lanes were not checked.) |
@@ -150,7 +153,8 @@ Code: `JunctionRules/Core/WholePathRule.cs` (pure arithmetic, unit-tested), `Jun
 | Bicycles | Yes | Same code path with the stock bicycle margin (0.4 m). |
 | Emergency vehicles, priority >= 108 | Stock judgement | Their priorities make most conflicts yield to them anyway; the rule changes only where they would yield. |
 
-Unsafe or impossible with stock data (flagged): (a) the ring of a roundabout as a whole (ruled: per node); (b) exit
+Unsafe or impossible with stock data (flagged): (a) the ring of a roundabout as a whole (ruled: per node;
+JR-T-087 adds the entry hold on roundabout entries (owner fix request 30 Nov): room just past the merge only); (b) exit
 queues (ruled: stock following, stage 3 yellow boxes); (c) a signal turning red for the paths the car waits in front of
 while it stands at W inside the junction (it is not committed; the red lanes stop placing W, so W moves on to the next
 live conflict or the lane has no W, and the car follows the new W or the stock rule); (d) a later conflict that becomes
@@ -193,7 +197,7 @@ All RULED by the owner on 14 Nov 2026 (binding; version stays 0.2.0):
 
 1. **Amber** — RULED: lanes on amber (`SafeStop`) are live conflicts, both when placing W and in the decision; only red
    (`Stop`) does not count. Implemented (`WholePathRule.IsHeldByRed`).
-2. **Roundabouts** — RULED: one decision per roundabout node lane, as built. No ring look-ahead.
+2. **Roundabouts** — RULED: one decision per roundabout node lane, as built. No ring look-ahead. JR-T-087 adds the entry hold on roundabout entries (owner fix request 30 Nov): entry lanes only, one decision at the entry waiting spot (give-way + room just past the merge), still no ring look-ahead.
 3. **Who decides / exit queues** — RULED: the whole-junction decision is taken only by the car standing at its waiting
    spot W (first in line). A follower queued behind never counts as committed and never inherits the leader's decision:
    it follows with stock car-following, must not cross on the leader's gap, rolls up to W when the leader has gone and
