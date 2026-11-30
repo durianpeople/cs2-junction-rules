@@ -80,3 +80,12 @@ Design (owner fix request 30 Nov 2026; refinements ADD to owner rules; entry lan
 - Iterator S2-65: at the stock ease-off (give-way slow) for a lane JR judged this step, the stock ease-off is skipped
   (JR's gap judgement replaces it). Stock ease-off stays for unjudged lanes (far back, released, setting off).
 - Setting "Roundabout entry rule" (Driving group), default ON; LookTuning bit 25 = off.
+
+## Step 4: live test 1.13.0 (main, 30 Nov ~23:30, save "Bevy Valley - 2026-11-30", not saved)
+- Installed JR 1.13.0 from 7b7a0ed (review F1 fixed: StockRoomSkip needs m_ExitRule && m_ExitLookups; suite 7959/0; vanilla_copy OK; Burst build OK) + bridge 0.18.53.
+- The save already had locked rings at Bluejay x Crescent, North Gate x Lapwing and Dean x Sunset; cleared with cs2_delete_vehicles (19 / 15 / 12).
+- Watch 14:48-18:44 game time: Dean flowed throughout (no lock). North Gate re-filled from 15:10, Bluejay from 16:44 and stayed full.
+- Chains are LINEAR exit spillback, not entry loops: North Gate ring cars queue to the west exit (head at (-1760.7,805.6) westward);
+  Bluejay ring queue runs out of the north exit (z 451 -> 506+). Entry rule seen binding: jr_rb_entry_giveway (Dean).
+- Reading: entry give-way/room works; remaining ring fills come from backed-up exit roads (network capacity), which
+  approved option A/B does not (and should not) address. Next: structural look at Lapwing Way west / Bluejay-Crescent north.
