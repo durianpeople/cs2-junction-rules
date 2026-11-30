@@ -62,3 +62,21 @@ C. Circulating priority at the merge: a ring car never yields to an entrant that
    (no stock_conflict_vehicle hold on an entrant behind the merge point). Smallest change, stops the "entrant in front of circulating
    car" holds; no look-ahead; does not by itself prevent spillback fill.
 Recommendation: A + B together (A stops the lock, B gives UK yield behaviour); C only if A/B prove insufficient.
+
+## Step 2 (approved fix A + B; C NOT approved)
+Design (owner fix request 30 Nov 2026; refinements ADD to owner rules; entry lanes only):
+- Entry lane = roundabout NODE lane (CarLaneFlags.Roundabout, no Approach) whose start node is NOT the roundabout node
+  (it starts on the incoming edge). Ring and exit pieces start on the node and are never touched.
+- Iterator S2-64 (after S2-29, before the overlap loop): `m_JR.RbEntryHold(...)`; one decision at the waiting spot
+  (= first ring priority overlap start ahead, PriorityDelta > 0 + Road). Past the spot (CanHold false) nothing changes:
+  the stock committed TempBuffer skip stands.
+  - B give-way (jr_rb_entry_giveway): ring cars approaching the merge judged with ConflictBusy (JR whole-junction gap,
+    Deciding phase, m_EntryScan) per ring overlap (cap MaxConflictLanes).
+  - A room (jr_rb_entry_room): only when no gap problem, HasRoomPast(lane, end) with joinRoom = the ring piece(s) just past
+    the merge must hold the whole length (StockRoomSkip test; no whole-ring look-ahead).
+  - Release: Core RoundaboutEntry.Clock in the proved table (key bit 62): after 60 s of continuous waiting the lane is
+    released (no hold, stock behaviour) until the record ages out (10 s without waiting).
+  - Exempt: on-duty emergency (ExitGiveWay.IsEmergency); no proved table -> no hold (no release possible).
+- Iterator S2-65: at the stock ease-off (give-way slow) for a lane JR judged this step, the stock ease-off is skipped
+  (JR's gap judgement replaces it). Stock ease-off stays for unjudged lanes (far back, released, setting off).
+- Setting "Roundabout entry rule" (Driving group), default ON; LookTuning bit 25 = off.
