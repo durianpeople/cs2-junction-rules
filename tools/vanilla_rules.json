@@ -191,7 +191,7 @@
         "files": {
           "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 1
         },
-        "reason": "0.4.1 (JR-T-009): UpdateNavigationTarget, after S2-21, only with the zebra setting: hands the car's navigation lanes to its iterator for the room-past scan; whole vehicle length (trailers incl.) also with the stock gap rule. 0.4.2 (JR-T-010): also with 'Cars obey yellow boxes' (shared room-past scan), and then hands the read-only box lookups to the iterator (SetBoxes), JR-T-010-r: with the boxed road edge set. 0.4.4 (JR-T-012): with the exit setting, SetExits (Building / Edge lookups and the job's m_LeftHandTraffic)."
+        "reason": "0.4.1 (JR-T-009): UpdateNavigationTarget, after S2-21, only with the zebra setting: hands the car's navigation lanes to its iterator for the room-past scan; whole vehicle length (trailers incl.) also with the stock gap rule. 0.4.2 (JR-T-010): also with 'Cars obey yellow boxes' (shared room-past scan), and then hands the read-only box lookups to the iterator (SetBoxes), JR-T-010-r: with the boxed road edge set. 0.4.4 (JR-T-012): with the exit setting, SetExits (Building / Edge lookups and the job's m_LeftHandTraffic). 1.13.0 (JR-T-087): the path (SetPath), the proved table (SetEvents) and the exit lookups (SetExits) are also handed over with the roundabout entry rule (setting 'Roundabout entries give way and need room'); the exit trace stays tied to the exit rule. Same lines, conditions only."
       },
       "S2-27": {
         "files": {
@@ -360,6 +360,18 @@
           "JunctionRules/Vanilla/JRCarNavigationSystem.cs": 3
         },
         "reason": "JR-T-083 (zipper live trace, off by default, env JR_ZIP_TRACE or hidden setting ZipperTraceFile): job fields (trace on flag, [ReadOnly] set of the cars the planner listed, a NativeQueue<ZipNavRec>.ParallelWriter); in Execute right after ReserveNavigationLanes, only when the flag is on, a listed car or one with a verdict enqueues its verdict (cap, kind), lane, curve position, speed, braking and final CarNavigation.m_MaxSpeed; OnUpdate assigns the three from ZipperBridge after S2-62. Off = one bool test per car; the planner drains the queue after completing ZipperBridge.Readers."
+      },
+      "S2-64": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarLaneSpeedIterator.cs": 1
+        },
+        "reason": "1.13.0 (JR-T-087, owner fix request 30 Nov 2026: JR-T-087 adds the entry hold on roundabout entries): CheckOverlappingLanes, after S2-29 and before the overlap loop, only with the setting 'Roundabout entries give way and need room': on a roundabout ENTRY node lane (Roundabout, no Approach, start node on the incoming edge) the car is held at its waiting spot (the first ring priority overlap still ahead), before it commits, while (B) a ring car would reach the merge / crossed ring lane within the car's own arrival time (the Whole junction gap, entrant's scan; jr_rb_entry_giveway) or (A) the ring piece(s) just past the merge lack room for the whole car (HasRoomPast credit mode, at most MaxRoomLanes path lanes, never round the ring; jr_rb_entry_room). GetMaxBrakingSpeed to the spot, blocker = hold blocker, type Crossing. Ring and exit lanes, on-duty emergency vehicles and cars past the spot untouched; a 60 s safety clock (proved table, key bit 62) releases a waiting car (Core/RoundaboutEntry.cs)."
+      },
+      "S2-65": {
+        "files": {
+          "JunctionRules/Vanilla/JRCarLaneSpeedIterator.cs": 1
+        },
+        "reason": "1.13.0 (JR-T-087): CheckOverlappingLanes, at the stock ease-off (give-way slow) right after maxBrakingSpeed2 is computed: for the lane JR judged at its roundabout entry spot this step (S2-64) the stock ease-off is skipped (maxBrakingSpeed2 = float.MaxValue), JR's gap judgement replaces it. Unjudged lanes (far back, released, past the spot, other lanes) keep the stock ease-off; the stock committed skip (TempBuffer) is unchanged."
       }
     }
   }

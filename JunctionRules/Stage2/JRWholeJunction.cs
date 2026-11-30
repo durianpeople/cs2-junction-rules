@@ -284,6 +284,10 @@ namespace JunctionRules.Stage2
         // ---- 0.4.4 (JR-T-012): vehicles leaving buildings give way (Core/ExitGiveWay.cs; methods in Stage2/JRExitGiveWay.cs) ----
         /// <summary>Setting "Vehicles leaving buildings give way" (Stage2Mode.ExitGiveWay, stripped from m_Mode in Create).</summary>
         public bool m_ExitRule;
+        /// <summary>JR-T-087 (1.13.0): setting "Roundabout entries give way and need room" (LookTuning bit 25 clear; Stage2/JRRoundaboutEntry.cs).</summary>
+        public bool m_RbEntryRule;
+        /// <summary>JR-T-087 (S2-64 -> S2-65): the roundabout entry lane JR judged at its spot in the current lane read (Entity.Null = none).</summary>
+        private Entity m_RbJudgedLane;
         /// <summary>SetExits ran (the exit lookups below are valid).</summary>
         private bool m_ExitLookups;
         /// <summary>The game's traffic side (navigation job m_LeftHandTraffic); labels crossing holds only.</summary>
@@ -493,10 +497,12 @@ namespace JunctionRules.Stage2
             j.m_ExitRule = (mode & Stage2Mode.ExitGiveWay) != 0;
             // JR-T-014d (G11): and people give way at unmarked crossings.
             j.m_UnmarkedRule = (mode & Stage2Mode.UnmarkedGiveWay) != 0;
+            // JR-T-087 (1.13.0): the roundabout entry rule travels in the tuning int (bit 25 = off; default on)
+            j.m_RbEntryRule = !LookTuning.RoundaboutEntryOff(tuning);
             mode &= ~Stage2Mode.Stripped;
             j.m_Mode = mode;
             j.m_VehicleLength = vehicleLength;
-            if (mode != 0 || j.m_ZebraRule || j.m_BoxRule || j.m_ExitRule)
+            if (mode != 0 || j.m_ZebraRule || j.m_BoxRule || j.m_ExitRule || j.m_RbEntryRule)
             {
                 j.m_NodeLaneData = nodeLaneData;
                 j.m_OwnerData = ownerData;

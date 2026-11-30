@@ -1691,7 +1691,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			// moving object search trees, read-only; stock reader dependencies), every car the copy drives
 			carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,
 				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames, ref m_BicycleData, ref m_JRLayoutData);   // JR-T-061s: size tiers
-			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule)
+			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)
 			{
 				carLaneSpeedIterator.m_JR.SetPath(navigationLanes);
 				if ((m_JRMode & JunctionRules.Core.Stage2Mode.Rule) == 0 && m_JRLayoutData.TryGetBuffer(entity, out DynamicBuffer<LayoutElement> jrZebraLayout))
@@ -1699,15 +1699,15 @@ public class JRCarNavigationSystem : GameSystemBase
 					carLaneSpeedIterator.m_JR.m_VehicleLength = JunctionRules.Stage2.JRVehicleLength.WithTrailers(prefabObjectGeometryData, jrZebraLayout, ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_JRTractorData, ref m_JRTrailerData);
 				}
 			}
-			if (carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_BoxRule)
+			if (carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)
 			{
 				// 0.4.9 (JR-T-015): the event table for driving reads (G12 a driveway exit's standing Go; G15 entrants held for room)
 				carLaneSpeedIterator.m_JR.SetEvents(m_JRSafetyEvents, m_SimulationFrame, m_JRProvedBlocked);   // JR-T-057: + the proved-blocked memory
 			}
-			if (carLaneSpeedIterator.m_JR.m_ExitRule)
+			if (carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)   // JR-T-087: the roundabout entry gap scan uses the exit lookups
 			{
 				carLaneSpeedIterator.m_JR.SetExits(m_JRExitBuildings, m_JRExitEdges, m_LeftHandTraffic);
-				if (m_JRExitTraceOn)
+				if (m_JRExitTraceOn && carLaneSpeedIterator.m_JR.m_ExitRule)
 				{
 					carLaneSpeedIterator.m_JR.SetTrace(m_JRExitTrace);
 				}

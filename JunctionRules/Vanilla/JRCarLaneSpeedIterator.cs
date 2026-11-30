@@ -6,7 +6,7 @@
 // tools/vanilla_rules.json (and DEVIATIONS.md) and run `python3 tools/vanilla_copy.py generate`.
 // Changes applied: R-01, R-02, R-03, D-01 (see DEVIATIONS.md). Logic is otherwise the game's, unchanged.
 // Exception: hand-written code only inside '// JR-STAGE2 BEGIN <id>' ... '// JR-STAGE2 END' blocks
-// (S2-01, S2-02, S2-03, S2-04, S2-05, S2-06, S2-07, S2-08, S2-08b, S2-09, S2-10, S2-11, S2-11b, S2-12, S2-13, S2-25, S2-27, S2-28, S2-28b, S2-29, S2-37, S2-50, S2-50b, S2-53, S2-54, S2-55, S2-56, S2-61; see DEVIATIONS.md). `check` proves everything outside them is the above.
+// (S2-01, S2-02, S2-03, S2-04, S2-05, S2-06, S2-07, S2-08, S2-08b, S2-09, S2-10, S2-11, S2-11b, S2-12, S2-13, S2-25, S2-27, S2-28, S2-28b, S2-29, S2-37, S2-50, S2-50b, S2-53, S2-54, S2-55, S2-56, S2-61, S2-64, S2-65; see DEVIATIONS.md). `check` proves everything outside them is the above.
 // ==== end of header; the code below is the game's, changed only as listed in DEVIATIONS.md ====
 
 using System;
@@ -1309,6 +1309,19 @@ public struct JRCarLaneSpeedIterator
 			}
 		}
 		// JR-STAGE2 END
+		// JR-STAGE2 BEGIN S2-64: JR-T-087 roundabout entry (owner fix request 30 Nov 2026): an entrant on a roundabout ENTRY node lane waits at its spot (the first ring merge ahead, before it commits) for a gap in the ring (jr_rb_entry_giveway) and for room for its whole length on the ring piece past its merge (jr_rb_entry_room); ring / exit lanes, emergency vehicles and cars released after 60 s untouched
+		if (m_JR.m_RbEntryRule)
+		{
+			float jrRbHold = m_JR.RbEntryHold(lane, bufferData, curveOffset.x, length, origDistance, num, inverse, m_Priority, m_PrefabCar, m_CurrentSpeed, m_TimeStep, m_SafeTimeStep, m_SpeedRange, m_MaxSpeed, speedLimit, m_Entity, ref m_CarLaneData, ref m_LaneConditionData, ref m_LaneSignalData, ref m_LaneObjectData, ref m_CurveData, ref m_MovingData, ref m_CarData, ref m_ControllerData, ref m_PrefabRefData, ref m_PrefabCarData, ref m_PrefabObjectGeometryData, ref m_LaneOverlapData, ref m_PedestrianLaneData);
+			if (jrRbHold < m_MaxSpeed)
+			{
+				m_MaxSpeed = jrRbHold;
+				m_Blocker = m_JR.HoldBlocker;
+				m_BlockerType = BlockerType.Crossing;
+				if (m_WhyOn) m_Why.Bind(m_JR.WhyRuleOr(JunctionRules.Core.WhyRule.JrRbEntryRoom), m_MaxSpeed, JunctionRules.Stage2.JRWhy.Key(m_Blocker), JunctionRules.Stage2.JRWhy.Key(lane), m_JR.WhyDistance, m_JR.WhyExtra);
+			}
+		}
+		// JR-STAGE2 END
 		for (int i = 0; i < bufferData.Length; i++)
 		{
 			LaneOverlap laneOverlap = bufferData[i];
@@ -1452,6 +1465,9 @@ public struct JRCarLaneSpeedIterator
 						else if (math.select(math.select(laneOverlap.m_PriorityDelta, yieldOverride, num8 != 0), 1, (laneOverlap.m_Flags & OverlapFlags.Slow) != 0) > 0)
 						{
 							float maxBrakingSpeed2 = VehicleUtils.GetMaxBrakingSpeed(m_PrefabCar, num5, m_SafeTimeStep);
+							// JR-STAGE2 BEGIN S2-65: JR-T-087 the stock ease-off is replaced by JR's give-way judgement on a roundabout entry lane JR judged at its spot this step (S2-64)
+							if (m_JR.RbEntryJudged(lane)) maxBrakingSpeed2 = float.MaxValue;
+							// JR-STAGE2 END
 							if (maxBrakingSpeed2 >= speedLimit * 0.5f && maxBrakingSpeed2 < m_MaxSpeed)
 							{
 								m_MaxSpeed = maxBrakingSpeed2;
