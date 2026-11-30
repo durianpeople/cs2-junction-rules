@@ -113,6 +113,8 @@ namespace JunctionRules.Tests
                 "JR-T-087 repo: room test (credit mode), entrant's scan, release clock, committed cars untouched");
             Check(rb.Contains("WhyRule.JrRbEntryGiveway") && rb.Contains("WhyRule.JrRbEntryRoom"), "JR-T-087 repo: both why codes noted");
             Check(ww.Contains("j.m_RbEntryRule = !LookTuning.RoundaboutEntryOff(tuning);"), "JR-T-087 repo: rule read from the tuning int");
+            string sroom = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRStockRoom.cs"));
+            Check(sroom.Contains("StockRoomSkip.Applies(RuleOn, m_ExitRule && m_ExitLookups,"), "JR-T-087 review F1: the G25 stock-room skip still needs the exit rule (the roundabout rule's lookups alone never switch it on)");
             Check(nav.Contains("m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)"), "JR-T-087 repo: navigation hands path / exits when the rule is on");
             Check(set.Contains("RoundaboutEntryRule = true"), "JR-T-087 repo: setting default on");
             Check(rules.Contains("\"S2-64\"") && rules.Contains("\"S2-65\"") && dev.Contains("| S2-64 |") && dev.Contains("| S2-65 |"), "JR-T-087 repo: blocks declared and documented");

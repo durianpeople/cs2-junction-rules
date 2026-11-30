@@ -47,7 +47,7 @@ namespace JunctionRules.Stage2
             bool sameExit = boxed && m_BoxRule && m_HasBoxPedestrians && m_OwnerData.TryGetComponent(lane, out Owner boxOwner)
                 && SameExitAdmits(lane, boxOwner.m_Owner, laneLength, inverse, 0f, self, ref carLanes, ref laneObjects, ref curves, ref controllers, ref prefabRefs,
                     ref geometries, ref overlapData, ref m_BoxPedestrians, ref moving);
-            if (!StockRoomSkip.Applies(RuleOn, m_ExitLookups, (uint)laneData.m_Flags, m_NodeLaneData.HasComponent(lane), boxed, sameExit)) return false;
+            if (!StockRoomSkip.Applies(RuleOn, m_ExitRule && m_ExitLookups, (uint)laneData.m_Flags, m_NodeLaneData.HasComponent(lane), boxed, sameExit)) return false;
             if (!overlapData.TryGetBuffer(lane, out DynamicBuffer<LaneOverlap> overlaps) || overlaps.Length == 0) return false;
             ExitReads reads = default;
             reads.m_Self = self;
