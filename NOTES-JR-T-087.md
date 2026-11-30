@@ -48,3 +48,17 @@ Base: 3cc0863 (1.12.1). No mod code edits in this job.
   circulating cars and onto a ring segment with no room; with exit spillback the ring closes into a loop of stock holds.
 - JR deviation: none found binding (0 jr_* among 27 Dean entrant histories and the 12-car North Gate chain). Stock driving would
   behave the same on these lanes from code; GapRule=Stock A/B still open (owner UI setting; not done).
+
+## Fix options (sketch; refinements ADD to owner rules)
+A. Entry room rule (recommended first): an entrant at its waiting spot on a roundabout entry node lane does not pass the spot unless
+   there is room for its whole length on the ring lane just past its merge (same test as jr_box_room / StockRoomSkip, applied to the
+   merge target). Needs only a one-piece look-ahead (the ring piece after the merge), not whole-ring look-ahead; it adds a hold
+   at the existing single decision point, so it layers on the 14 Nov ruling but touches roundabout code -> owner OK needed.
+B. Proper give-way at entry: before commit, judge ring cars (approaching the merge within a time gap) at the waiting spot with the
+   JR whole-junction gap (Deciding phase) instead of the stock ease-off; keep the stock :1366 committed skip after the spot.
+   No ring look-ahead beyond the node lanes; one decision per node lane at the waiting spot -> within the ruling's wording, but it
+   ends "no block touches the roundabout code" -> owner OK needed.
+C. Circulating priority at the merge: a ring car never yields to an entrant that has not yet passed the merge start
+   (no stock_conflict_vehicle hold on an entrant behind the merge point). Smallest change, stops the "entrant in front of circulating
+   car" holds; no look-ahead; does not by itself prevent spillback fill.
+Recommendation: A + B together (A stops the lock, B gives UK yield behaviour); C only if A/B prove insufficient.
