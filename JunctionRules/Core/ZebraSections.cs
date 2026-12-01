@@ -1387,11 +1387,9 @@ namespace JunctionRules.Core
             if (m_HasReadTo && m_ReadTo < sightEnd) sightEnd = m_ReadTo > 0f ? m_ReadTo : 0f;
             if (sightEnd == float.MaxValue) sightEnd = LookPastSightMetres;
             m_Feed.Build(m_ZoneS, m_ZoneE, m_ZoneK, sightEnd);
-            CarryOnScene scene = new CarryOnScene
-            {
-                SightEnd = sightEnd, WalkingPace = WalkingPace, Margin = 0f, XLength = Needed,
-                XItemStart = 0, XItemCount = m_Feed.ItemCount,
-            };
+            CarryOnScene scene = default;   // the ZebraSections lint: no 'new' in this file
+            scene.SightEnd = sightEnd; scene.WalkingPace = WalkingPace; scene.Margin = 0f; scene.XLength = Needed;
+            scene.XItemStart = 0; scene.XItemCount = m_Feed.ItemCount;
             // TODO(step 4): signals, give-ways, zebras on other paths, Hidden spans
             CarryOnResult r = CarryOn.Decide(in scene, ref m_Feed);
             CarryOnVerdict verdict = r.Verdict;
