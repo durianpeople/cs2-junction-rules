@@ -89,6 +89,7 @@ namespace JunctionRules.Tests
             ("JrT088ScanTests", JrT088ScanTests),
             ("JrT088Step4FeedTests", JrT088Step4FeedTests),
             ("JrT088Step4SightTests", JrT088Step4SightTests),
+            ("JrT088Step4ControlTests", JrT088Step4ControlTests),
             ("G5Tests", G5Tests),
             ("G5MergeTests", G5MergeTests),
             ("G5bTests", G5bTests),

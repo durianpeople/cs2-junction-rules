@@ -1137,6 +1137,8 @@ namespace JunctionRules.Stage2
             {
                 if (hasEye) scan.LimitSight(read);
                 scan.ReadEnd(read);   // JR-T-088: CarryOn's known road ends where the read did
+                // JR-T-088 step 4b: the controls along the read vehicles' own paths once they leave the car's
+                if (scan.CarryOnDecides && !scan.Blocked) OwnPathControls(ref scan, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes, ref laneObjects);
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
                 if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); }

@@ -77,6 +77,46 @@ namespace JunctionRules.Tests
                 "JR-T-088 4a feed: Vehicle items / bad slots refused; own pool full -> OwnDropped counts; shared extras capped at " + CarryOnFeed.MaxOwn);
         }
 
+        private static void JrT088Step4ControlTests()
+        {
+            // left-hand traffic (Bevy Valley): a right turn crosses the oncoming flow
+            const bool lht = true;
+            CarryOnItemKind k;
+            CarryOnSignal st;
+            k = OwnPathControl.Classify(TurnAcross.TurnRight, true, WholePathRule.SignalStop, lht, false, out st);
+            Check(k == CarryOnItemKind.Signal && st == CarryOnSignal.Stop, "JR-T-088 4b control: red light -> Signal Stop");
+            k = OwnPathControl.Classify(0u, true, WholePathRule.SignalSafeStop, lht, false, out st);
+            Check(k == CarryOnItemKind.Signal && st == CarryOnSignal.Amber, "JR-T-088 4b control: amber light -> Signal Amber");
+            k = OwnPathControl.Classify(TurnAcross.TurnRight, true, OwnPathControl.SignalYield, lht, false, out st);
+            Check(k == CarryOnItemKind.GiveWayMust, "JR-T-088 4b control (case 12): green with give-way (Yield signal) turning across -> GiveWayMust");
+            k = OwnPathControl.Classify(TurnAcross.TurnRight, true, OwnPathControl.SignalGo, lht, false, out st);
+            Check(k == CarryOnItemKind.Signal && st == CarryOnSignal.Go, "JR-T-088 4b control: protected green (Go) -> Signal Go (look past)");
+            k = OwnPathControl.Classify(TurnAcross.TurnRight, true, 0, lht, false, out st);
+            Check(k == CarryOnItemKind.GiveWayMust, "JR-T-088 4b control: light shows nothing, turning across -> GiveWayMust");
+            k = OwnPathControl.Classify(TurnAcross.TurnLeft, true, 0, lht, false, out st);
+            Check(k == CarryOnItemKind.Signal && st == CarryOnSignal.Go, "JR-T-088 4b control: light shows nothing, kerbside turn -> look past");
+            k = OwnPathControl.Classify(TurnAcross.Stop | TurnAcross.TurnLeft, false, 0, lht, false, out st);
+            Check(k == CarryOnItemKind.StopLine, "JR-T-088 4b control: STOP sign -> StopLine");
+            k = OwnPathControl.Classify(TurnAcross.Yield | TurnAcross.Approach, false, 0, lht, false, out st);
+            Check(k == CarryOnItemKind.GiveWayExit, "JR-T-088 4b control: GIVE WAY sign (raw flags, Approach kept) -> GiveWayExit");
+            k = OwnPathControl.Classify(TurnAcross.TurnRight, false, 0, lht, false, out st);
+            Check(k == CarryOnItemKind.GiveWayMust, "JR-T-088 4b control (case 12): no sign, turning across -> GiveWayMust");
+            Check(OwnPathControl.Classify(TurnAcross.TurnRight, false, 0, false, false, out st) == CarryOnItemKind.Junction,
+                "JR-T-088 4b control: right-hand traffic, right turn is kerbside -> Junction (look past)");
+            Check(OwnPathControl.Classify(0u, false, 0, lht, true, out st) == CarryOnItemKind.GiveWayMust
+                && OwnPathControl.Classify(0u, false, 0, lht, false, out st) == CarryOnItemKind.Junction,
+                "JR-T-088 4b control: merging into priority traffic -> GiveWayMust; straight on, no sign -> Junction");
+            Check(OwnPathControl.MergeGivesWay(WholePathRule.Road | WholePathRule.MergeEnd, 1)
+                && !OwnPathControl.MergeGivesWay(WholePathRule.Road | WholePathRule.MergeEnd, 0)
+                && !OwnPathControl.MergeGivesWay(WholePathRule.Road | WholePathRule.MergeEnd, -1)
+                && !OwnPathControl.MergeGivesWay(WholePathRule.Road, 1)
+                && !OwnPathControl.MergeGivesWay(WholePathRule.MergeStart, 1),
+                "JR-T-088 4b control: MergeGivesWay = road merge overlap where this lane yields (priority delta > 0)");
+            CarryOnItem it = OwnPathControl.Item(CarryOnItemKind.Signal, CarryOnSignal.Stop, 42f);
+            Check(it.Kind == CarryOnItemKind.Signal && it.State == CarryOnSignal.Stop && it.A == 42f && it.B == 42f && it.Vehicle == -1,
+                "JR-T-088 4b control: Item places the control at its lane start");
+        }
+
         private static void JrT088Step4SightTests()
         {
             var noB = default(FlagBuildings);

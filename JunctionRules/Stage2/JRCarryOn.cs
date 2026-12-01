@@ -1,9 +1,12 @@
 using Game.Common;
+using Game.Net;
+using Game.Objects;
 using Game.Vehicles;
 using JunctionRules.Core;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace JunctionRules.Stage2
 {
@@ -111,6 +114,133 @@ namespace JunctionRules.Stage2
             if (laneIndex < 0) return false;
             gate.Exit = PathFollow.ExitIndex(ref gate.X, laneIndex, OwnerKey(boxNode));
             return gate.Exit >= 0;
+        }
+            /// <summary>
+        /// JR-T-088 step 4b: the car's own path as lane keys (every lane) and edge-owner keys (edge lanes only: a vehicle on a
+        /// parallel lane of the same road is still on the car's path). The current lanes, then the path, at most OwnKeys each.
+        /// </summary>
+        private struct XLanes
+        {
+            public FixedList512Bytes<long> Lanes;
+            public FixedList512Bytes<long> Edges;
+            public static bool Has(in FixedList512Bytes<long> list, long k)
+            {
+                for (int i = 0; i < list.Length; i++) if (list[i] == k) return true;
+                return false;
+            }
+        }
+
+        private static long LaneKey(Entity lane) => ((long)lane.Index << 32) | (uint)lane.Version;
+
+        private void AddXLane(ref XLanes x, Entity lane)
+        {
+            if (lane == Entity.Null) return;
+            long k = LaneKey(lane);
+            if (x.Lanes.Length < OwnKeys && !XLanes.Has(in x.Lanes, k)) x.Lanes.Add(k);
+            if (!m_NodeLaneData.HasComponent(lane) && m_OwnerData.TryGetComponent(lane, out Owner o))
+            {
+                long e = OwnerKey(o.m_Owner);
+                if (e != 0L && x.Edges.Length < OwnKeys && !XLanes.Has(in x.Edges, e)) x.Edges.Add(e);
+            }
+        }
+
+        private bool OnXPath(ref XLanes x, Entity lane)
+        {
+            if (XLanes.Has(in x.Lanes, LaneKey(lane))) return true;
+            return !m_NodeLaneData.HasComponent(lane) && m_OwnerData.TryGetComponent(lane, out Owner o) && XLanes.Has(in x.Edges, OwnerKey(o.m_Owner));
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4b (owner's carry-on rule, 1 Dec 2026): the controls along each read vehicle's OWN path once it leaves
+        /// the car's. For every vehicle in the feed: its current lane and up to <see cref="OtherLanes"/> navigation lanes; the
+        /// first lane not on the car's path is its leave point (scan m = its front + the road left before that lane:
+        /// approximate, measured from its reference point on its current lane); from there each node lane gives its control at
+        /// its start (Core OwnPathControl: red / amber light, stop / give-way sign, the give-way it must make turning across or
+        /// merging, green / plain junction looked past), a yellow-box junction a Box over the node lane, and each zebra on it a
+        /// Zebra (occupied = walkers on it). Reads stop at the scan's sight edge or when the own pool is full
+        /// (<see cref="CarryOnFeed.OwnDropped"/>). Bounds: 16 vehicles x 11 lanes. Read-only.
+        /// </summary>
+        private unsafe void OwnPathControls(ref RoomScan scan, ref ComponentLookup<Game.Net.CarLane> carLanes, ref ComponentLookup<Curve> curves,
+            ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects)
+        {
+            if (!m_FollowLookups || !m_HasPath || !scan.CarryOnDecides) return;
+            CarryOnFeed feed = scan.Feed;
+            if (feed.CarCount == 0) return;
+            XLanes x = default;
+            AddXLane(ref x, m_CurrentLane);
+            AddXLane(ref x, m_CurrentLane2);
+            for (int i = 0; i < m_Path.Length && x.Lanes.Length < OwnKeys; i++) AddXLane(ref x, m_Path[i].m_Lane);
+            bool lht = (m_Mode & Stage2Mode.LeftHandTraffic) != 0;
+            float sightEnd = scan.SightLeft;
+            for (int s = 0; s < feed.CarCount; s++)
+            {
+                feed.Name(s, out int vi, out int vv);
+                Entity v = default;
+                v.Index = vi; v.Version = vv;
+                if (!m_FollowCurrent->TryGetComponent(v, out CarCurrentLane cl) || cl.m_Lane == Entity.Null) continue;
+                float front = feed.GetVehicle(s).Front;
+                bool hasNav = m_FollowNav->TryGetBuffer(v, out DynamicBuffer<CarNavigationLane> nav);
+                int n = hasNav ? (nav.Length < OtherLanes ? nav.Length : OtherLanes) : 0;
+                // its current lane: the road left on it
+                float d = 0f;
+                if (curves.TryGetComponent(cl.m_Lane, out Curve cc)) d = math.abs(cl.m_CurvePosition.z - cl.m_CurvePosition.x) * cc.m_Length;
+                // already off the car's path (its current lane): its own road starts at its front, its controls past its current lane
+                bool offNow = !OnXPath(ref x, cl.m_Lane);
+                float leaveAt = front;
+                int k = 0;
+                if (!offNow)
+                {
+                    bool left = false;
+                    for (; k < n; k++)
+                    {
+                        Entity l = nav[k].m_Lane;
+                        if (!OnXPath(ref x, l)) { left = true; break; }
+                        if (!curves.TryGetComponent(l, out Curve lc)) break;
+                        d += math.abs(nav[k].m_CurvePosition.y - nav[k].m_CurvePosition.x) * lc.m_Length;
+                    }
+                    if (!left) continue;   // follows the car's path as far as it is read
+                    leaveAt = front + d;
+                }
+                float at = front + d;
+                if (leaveAt > sightEnd || !scan.FeedLeave(vi, vv, leaveAt)) continue;
+                bool full = false;
+                for (; k < n && at <= sightEnd && !full; k++)
+                {
+                    CarNavigationLane nl = nav[k];
+                    if (!curves.TryGetComponent(nl.m_Lane, out Curve lc)) break;
+                    float span = math.abs(nl.m_CurvePosition.y - nl.m_CurvePosition.x) * lc.m_Length;
+                    if (m_NodeLaneData.HasComponent(nl.m_Lane) && carLanes.TryGetComponent(nl.m_Lane, out Game.Net.CarLane carLane))
+                    {
+                        LaneSignal sig = default;
+                        bool hasSignal = m_BoxLookups && m_BoxSignalData.TryGetComponent(nl.m_Lane, out sig);
+                        int signal = hasSignal ? (int)sig.m_Signal : 0;
+                        bool merge = false;
+                        if (overlapData.TryGetBuffer(nl.m_Lane, out DynamicBuffer<LaneOverlap> ovs))
+                            for (int o = 0; o < ovs.Length && !merge; o++) merge = OwnPathControl.MergeGivesWay((int)ovs[o].m_Flags, ovs[o].m_PriorityDelta);
+                        CarryOnItemKind kind = OwnPathControl.Classify((uint)carLane.m_Flags, hasSignal, signal, lht, merge, out CarryOnSignal state);
+                        if (!scan.FeedOwn(vi, vv, OwnPathControl.Item(kind, state, at))) full = true;
+                        if (!full && m_BoxJunctions && m_BoxLookups && m_OwnerData.TryGetComponent(nl.m_Lane, out Owner bo) && m_BoxJunctionData.HasComponent(bo.m_Owner)
+                            && !scan.FeedOwn(vi, vv, CarryOnItem.BoxAt(at, at + span))) full = true;
+                        if (!full && overlapData.TryGetBuffer(nl.m_Lane, out DynamicBuffer<LaneOverlap> zov))
+                        {
+                            bool inv = nl.m_CurvePosition.y < nl.m_CurvePosition.x;
+                            float startD = StretchGeometry.ToDriving(nl.m_CurvePosition.x, inv), endD = StretchGeometry.ToDriving(nl.m_CurvePosition.y, inv);
+                            for (int o = 0; o < zov.Length && !full; o++)
+                            {
+                                LaneOverlap z = zov[o];
+                                int flags = (int)z.m_Flags;
+                                if ((flags & WholePathRule.Water) != 0 || !pedestrianLanes.TryGetComponent(z.m_Other, out Game.Net.PedestrianLane ped)
+                                    || !ZebraSections.IsZebra((int)ped.m_Flags)) continue;
+                                StretchGeometry.ToConflict(flags, z.m_ThisStart, z.m_ThisEnd, inv, false, out float zs, out float ze);
+                                if (ze <= startD || zs >= endD) continue;
+                                bool people = laneObjects.TryGetBuffer(z.m_Other, out DynamicBuffer<LaneObject> walkers) && walkers.Length > 0;
+                                if (!scan.FeedOwn(vi, vv, CarryOnItem.ZebraAt(at + (zs - startD) * lc.m_Length, at + (ze - startD) * lc.m_Length, people))) full = true;
+                            }
+                        }
+                    }
+                    at += span;
+                }
+            }
         }
     }
 }
