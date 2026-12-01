@@ -146,5 +146,95 @@ namespace JunctionRules.Tests
             Check(eye.PointSeen(ref noB, ref spent, 0f, 40f, 0, 0) == SightView.HiddenByVehicle,
                 "JR-T-088 4a PointSeen: a cut moving-tree walk (budget spent) -> hidden (cautious)");
         }
+            private static void JrT088Step4HiddenTests()
+        {
+            const byte S = SightView.Seen, V = SightView.HiddenByVehicle, Bd = SightView.HiddenByBuilding;
+            // ---- HiddenRun: a hidden run spans from the last known point to the first known point after it
+            HiddenRun r = HiddenRun.At(0f);
+            bool o0 = r.Point(false, out _);                     // 0 seen
+            bool o1 = r.Point(true, out _);                      // 5 hidden
+            bool o2 = r.Point(true, out _);                      // 10 hidden
+            bool o3 = r.Point(false, out CarryOnItem sp);        // 15 seen: closes 0..15
+            Check(!o0 && !o1 && !o2 && o3 && sp.Kind == CarryOnItemKind.Hidden && T88Near(sp.A, 0f) && T88Near(sp.B, 15f)
+                && r.Points == 4 && r.HiddenPoints == 2 && T88Near(r.Next, 20f),
+                "JR-T-088 4c HiddenRun: hidden points 5, 10 between seen 0 and 15 -> Hidden 0..15 (road between known and hidden never clear)");
+            HiddenRun f = HiddenRun.At(10f);
+            f.Point(true, out _);
+            f.Point(true, out _);
+            bool c = f.Close(100f, out CarryOnItem cs);
+            HiddenRun g = HiddenRun.At(10f);
+            g.Point(true, out _);
+            bool c2 = g.Close(12f, out CarryOnItem cs2);
+            Check(c && T88Near(cs.A, 10f) && T88Near(cs.B, 20f) && f.Done && c2 && T88Near(cs2.A, 10f) && T88Near(cs2.B, 12f),
+                "JR-T-088 4c HiddenRun: no known point yet -> the run starts at the first hidden one; Close ends one step past the last (capped by the end)");
+            HiddenRun k = HiddenRun.At(0f);
+            k.Point(false, out _); k.Point(false, out _);
+            bool cut = k.Cut(100f, out CarryOnItem ks);
+            HiddenRun n = HiddenRun.At(0f);
+            n.Point(false, out _);
+            bool none = n.Close(100f, out _);
+            Check(cut && T88Near(ks.A, 5f) && T88Near(ks.B, 100f) && k.Done && !none && n.Done,
+                "JR-T-088 4c HiddenRun: a spent budget hides the road from the last known point to the end; nothing hidden -> no span");
+
+            // ---- CarryOnFeed.Covers: a point under a read vehicle
+            CarryOnFeed cf = default;
+            cf.AddCar(10f, 4.5f, 2f, 8f, true, 1, 1);
+            Check(cf.Covers(10f) && cf.Covers(14.5f) && cf.Covers(12f) && !cf.Covers(9.9f) && !cf.Covers(15f),
+                "JR-T-088 4c feed: Covers = the point lies on a read vehicle (rear..front)");
+
+            // ---- the scan: road points along x's path become Hidden spans in the feed
+            const int A = 31;
+            int tiers = VehicleTier.Tiers(false);
+            // hidden directly in front of a moving vehicle (its 0 m point is under it, 5 and 10 hidden, 15 seen) -> NotYes, x eases
+            RoomScan h1 = T88Scan();
+            h1.AddSeen(0f, 4.5f, 2f, A, 1, StopPoint.CarriesOn, tiers, default, 10f);   // braking credit 2 m: stops short of the 5.2 m room
+            HiddenRun hr = HiddenRun.At(0f);
+            h1.RoadPoint(ref hr, V, false, 0, 0);   // 0: under the vehicle read -> known
+            h1.RoadPoint(ref hr, V, false, 0, 0);   // 5
+            h1.RoadPoint(ref hr, Bd, false, 0, 0);  // 10
+            h1.RoadPoint(ref hr, S, false, 0, 0);   // 15
+            h1.RoadEnd(ref hr, 100f, false, 0, 0);
+            int fed1 = h1.RoadSpansFed;
+            h1.FinishLookPast();
+            CarryOnFeed f1 = h1.Feed;
+            Check(fed1 == 1 && T88Find(f1, CarryOnItemKind.Hidden, 0f, 15f) >= 0 && f1.GetAnswer(0).Kind == CarryOnAnswerKind.NotYes
+                && T88Near(f1.GetAnswer(0).Stop, 2f) && h1.CarryOnVerdict != CarryOnVerdict.Go,
+                $"JR-T-088 4c scan: hidden road directly in front of a moving vehicle -> NotYes (stop = rear + braking 2 m); x does not Go (verdict {h1.CarryOnVerdict}, reason {h1.CarryOnReason})");
+            // seen-clear stretch in front, then hidden (15..25) -> Yes (clear front past hidden), x Goes
+            RoomScan h2 = T88Scan();
+            h2.AddSeen(0f, 4.5f, 8f, A, 1, StopPoint.CarriesOn, tiers, default, 10f);
+            HiddenRun hr2 = HiddenRun.At(0f);
+            h2.RoadPoint(ref hr2, V, false, 0, 0);  // 0 under it
+            h2.RoadPoint(ref hr2, S, false, 0, 0);  // 5
+            h2.RoadPoint(ref hr2, S, false, 0, 0);  // 10
+            h2.RoadPoint(ref hr2, V, false, 0, 0);  // 15
+            h2.RoadPoint(ref hr2, V, false, 0, 0);  // 20
+            h2.RoadPoint(ref hr2, S, false, 0, 0);  // 25: closes 10..25
+            h2.RoadEnd(ref hr2, 100f, false, 0, 0);
+            h2.FinishLookPast();
+            CarryOnFeed f2 = h2.Feed;
+            Check(T88Find(f2, CarryOnItemKind.Hidden, 10f, 25f) >= 0 && f2.GetAnswer(0).Kind == CarryOnAnswerKind.Yes && h2.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4c scan: seen-clear front then a hidden stretch -> Yes, x Goes (verdict {h2.CarryOnVerdict}, reason {h2.CarryOnReason})");
+            // Beyond ends the run; a cut budget hides the rest
+            RoomScan h3 = T88Scan();
+            HiddenRun hr3 = HiddenRun.At(0f);
+            h3.RoadPoint(ref hr3, S, false, 0, 0);
+            h3.RoadPoint(ref hr3, SightView.Beyond, false, 0, 0);
+            HiddenRun hr4 = HiddenRun.At(0f);
+            h3.RoadPoint(ref hr4, S, false, 0, 0);
+            h3.RoadCut(ref hr4, 100f, false, 0, 0);
+            h3.FinishLookPast();
+            Check(hr3.Done && hr4.Done && h3.RoadPointsCut == 1 && h3.RoadSpansFed == 1 && T88Find(h3.Feed, CarryOnItemKind.Hidden, 0f, 100f) >= 0,
+                "JR-T-088 4c scan: Beyond ends a run (no span); a spent point budget feeds the rest of the road as Hidden");
+            // own path: hidden points on a leaving vehicle's own road go to its own range
+            RoomScan h4 = T88Scan();
+            h4.AddSeen(0f, 4.5f, 8f, A, 1, StopPoint.CarriesOn, tiers, default, 10f);
+            bool left = h4.FeedLeave(A, 1, 4.5f);
+            HiddenRun or = HiddenRun.At(4.5f);
+            h4.RoadPoint(ref or, V, true, A, 1);
+            h4.RoadPoint(ref or, S, true, A, 1);
+            Check(left && h4.RoadSpansFed == 1 && h4.Feed.OwnCount == 1,
+                "JR-T-088 4c scan: a hidden point on a vehicle's own road (not covered by itself) -> one own Hidden item");
+        }
     }
 }

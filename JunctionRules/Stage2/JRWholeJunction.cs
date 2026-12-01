@@ -1094,6 +1094,13 @@ namespace JunctionRules.Stage2
                 SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);   // JR-T-022b
             ScanLane(ref scan, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f, false, self, safeTimeStep, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames);
+            // JR-T-088 step 4c: road points along the car's path (sight point tests -> Hidden spans in the feed; CarryOn only)
+            bool sampleRoad = hasEye && scan.LookPast && scan.CarryOnDecides;
+            HiddenRun pathRun = HiddenRun.At(0f);
+            int pathLeft = HiddenRun.MaxPathPoints;
+            if (sampleRoad && curves.TryGetComponent(lane, out Curve runCurve))
+                HiddenAlong(ref scan, ref pathRun, ref pathLeft, runCurve.m_Bezier, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, 0f, read, scan.SightLeft,
+                    sight, false, 0, 0);
             if (!scan.Done(read) && m_HasPath)
             {
                 int start = -1;
@@ -1127,6 +1134,9 @@ namespace JunctionRules.Stage2
                     if (inBox) boxLeft = boxLeft > span ? boxLeft - span : 0f;
                     ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, inBox ? inBoxBase : read, inBox, self, safeTimeStep, ref laneObjects,
                         ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames, gate: inBox ? gate : null);
+                    if (sampleRoad && !inBox)
+                        HiddenAlong(ref scan, ref pathRun, ref pathLeft, navCurve.m_Bezier, nav.m_CurvePosition.x, nav.m_CurvePosition.y, read, span, scan.SightLeft,
+                            sight, false, 0, 0);
                     if (!inBox) read += span;
                 }
             }
@@ -1138,7 +1148,9 @@ namespace JunctionRules.Stage2
                 if (hasEye) scan.LimitSight(read);
                 scan.ReadEnd(read);   // JR-T-088: CarryOn's known road ends where the read did
                 // JR-T-088 step 4b: the controls along the read vehicles' own paths once they leave the car's
-                if (scan.CarryOnDecides && !scan.Blocked) OwnPathControls(ref scan, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes, ref laneObjects);
+                if (sampleRoad) scan.RoadEnd(ref pathRun, math.min(read, scan.SightLeft), false, 0, 0);   // JR-T-088 step 4c
+                if (scan.CarryOnDecides && !scan.Blocked) OwnPathControls(ref scan, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes, ref laneObjects,
+                    sampleRoad ? sight : null);
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
                 if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); }

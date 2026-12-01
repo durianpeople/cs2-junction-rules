@@ -1438,6 +1438,41 @@ namespace JunctionRules.Core
         /// <summary>JR-T-088 step 4: an item on the car's own path every vehicle following it reads (a hidden span).</summary>
         public bool FeedShared(CarryOnItem item) => CarryOnMode && m_Feed.AddShared(item);
 
+        /// <summary>
+        /// JR-T-088 step 4c: the road point at <paramref name="run"/>.Next read by the sight module (<paramref name="why"/> =
+        /// SightView.PointSeen). Along the car's path (<paramref name="own"/> false) a point under a vehicle read so far is
+        /// known (it stands there); a run of hidden points goes to the feed as a Hidden span (shared, or on the vehicle
+        /// <paramref name="index"/> / <paramref name="version"/>'s own path). Beyond the radius: the run ends there.
+        /// </summary>
+        public void RoadPoint(ref HiddenRun run, byte why, bool own, int index, int version)
+        {
+            if (why == SightView.Beyond) { RoadEnd(ref run, run.Next, own, index, version); return; }
+            bool hidden = why == SightView.HiddenByVehicle || why == SightView.HiddenByBuilding;
+            if (hidden && !own && m_Feed.Covers(run.Next)) hidden = false;
+            if (run.Point(hidden, out CarryOnItem span)) FeedSpan(span, own, index, version);
+        }
+
+        /// <summary>JR-T-088 step 4c: sampling along <paramref name="run"/>'s path ends at <paramref name="end"/> (scan m): an open hidden run is fed.</summary>
+        public void RoadEnd(ref HiddenRun run, float end, bool own, int index, int version)
+        {
+            if (run.Close(end, out CarryOnItem span)) FeedSpan(span, own, index, version);
+        }
+
+        /// <summary>JR-T-088 step 4c: the point budget ran out before <paramref name="end"/>: the rest of that road is hidden.</summary>
+        public void RoadCut(ref HiddenRun run, float end, bool own, int index, int version)
+        {
+            RoadPointsCut++;
+            if (run.Cut(end, out CarryOnItem span)) FeedSpan(span, own, index, version);
+        }
+
+        /// <summary>JR-T-088 step 4c (probe): hidden spans fed (shared + own) and point budgets cut.</summary>
+        public int RoadSpansFed, RoadPointsCut;
+
+        private void FeedSpan(CarryOnItem span, bool own, int index, int version)
+        {
+            if (own ? FeedOwn(index, version, span) : FeedShared(span)) RoadSpansFed++;
+        }
+
         /// <summary>JR-T-088 step 4 (tests / probe): the carry-on feed as read so far.</summary>
         public readonly CarryOnFeed Feed => m_Feed;
 

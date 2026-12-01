@@ -1,3 +1,4 @@
+using Colossal.Mathematics;
 using Game.Common;
 using Game.Net;
 using Game.Objects;
@@ -161,9 +162,10 @@ namespace JunctionRules.Stage2
         /// (<see cref="CarryOnFeed.OwnDropped"/>). Bounds: 16 vehicles x 11 lanes. Read-only.
         /// </summary>
         private unsafe void OwnPathControls(ref RoomScan scan, ref ComponentLookup<Game.Net.CarLane> carLanes, ref ComponentLookup<Curve> curves,
-            ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects)
+            ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects, SightWorld* sight)
         {
             if (!m_FollowLookups || !m_HasPath || !scan.CarryOnDecides) return;
+            int ownLeft = HiddenRun.MaxOwnPoints;   // JR-T-088 step 4c: road points along all own paths together
             CarryOnFeed feed = scan.Feed;
             if (feed.CarCount == 0) return;
             XLanes x = default;
@@ -204,11 +206,15 @@ namespace JunctionRules.Stage2
                 float at = front + d;
                 if (leaveAt > sightEnd || !scan.FeedLeave(vi, vv, leaveAt)) continue;
                 bool full = false;
+                // JR-T-088 step 4c: its own road from its leave point (off now: its front, the rest of its current lane)
+                HiddenRun ownRun = HiddenRun.At(offNow ? front : at);
+                if (offNow && d > 0f) HiddenAlong(ref scan, ref ownRun, ref ownLeft, cc.m_Bezier, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, sight, true, vi, vv);
                 for (; k < n && at <= sightEnd && !full; k++)
                 {
                     CarNavigationLane nl = nav[k];
                     if (!curves.TryGetComponent(nl.m_Lane, out Curve lc)) break;
                     float span = math.abs(nl.m_CurvePosition.y - nl.m_CurvePosition.x) * lc.m_Length;
+                    HiddenAlong(ref scan, ref ownRun, ref ownLeft, lc.m_Bezier, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, sight, true, vi, vv);
                     if (m_NodeLaneData.HasComponent(nl.m_Lane) && carLanes.TryGetComponent(nl.m_Lane, out Game.Net.CarLane carLane))
                     {
                         LaneSignal sig = default;
@@ -240,6 +246,33 @@ namespace JunctionRules.Stage2
                     }
                     at += span;
                 }
+                scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);   // JR-T-088 step 4c
+            }
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4c: sample the road of one lane stretch for the sight module: scan m <paramref name="baseS"/> ..
+        /// baseS + <paramref name="span"/> is curve <paramref name="t0"/> .. <paramref name="t1"/> of <paramref name="b"/>
+        /// (linear in t, as the scan's own placement). Points at <paramref name="run"/>.Next, then every HiddenRun.Step m, up
+        /// to <paramref name="end"/> (the sight edge); each one SightView.PointSeen line (RoomScan.RoadPoint turns hidden runs
+        /// into Hidden spans: shared, or on vehicle <paramref name="vi"/> / <paramref name="vv"/>'s own path). The budget
+        /// <paramref name="left"/> spent: the rest of that road is hidden (RoomScan.RoadCut). No eye: nothing.
+        /// </summary>
+        private static unsafe void HiddenAlong(ref RoomScan scan, ref HiddenRun run, ref int left, Bezier4x3 b, float t0, float t1, float baseS, float span, float end,
+            SightWorld* sight, bool own, int vi, int vv)
+        {
+            if (sight == null || run.Done || !(span > 0f)) return;
+            if (run.Next < baseS) run.Next = baseS;
+            float stop = baseS + span;
+            if (stop > end) stop = end;
+            while (!run.Done && run.Next < stop)
+            {
+                if (left <= 0) { scan.RoadCut(ref run, end, own, vi, vv); return; }
+                left--;
+                float t = t0 + (t1 - t0) * ((run.Next - baseS) / span);
+                float3 p = MathUtils.Position(b, t);
+                byte why = scan.Sight.PointSeen(ref sight->Buildings, ref sight->Moving, p.x, p.z, 0, 0);
+                scan.RoadPoint(ref run, why, own, vi, vv);
             }
         }
     }

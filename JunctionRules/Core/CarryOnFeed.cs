@@ -87,6 +87,17 @@ namespace JunctionRules.Core
         public readonly int SharedCount => m_SharedN;
         public readonly int OwnCount => m_OwnN;
 
+        /// <summary>JR-T-088 step 4c: a vehicle read so far covers <paramref name="at"/> (scan m, its rear..front): the road there is known (it stands on it).</summary>
+        public readonly bool Covers(float at)
+        {
+            for (int r = 0; r < m_CarN; r++)
+            {
+                CarryOnVehicle v = m_Cars[r].V;
+                if (!(at < v.Rear) && !(at > v.Front)) return true;
+            }
+            return false;
+        }
+
         /// <summary>JR-T-088 step 4a: the read slot (0 = nearest read) of the vehicle named <paramref name="index"/> / <paramref name="version"/>; -1 = not read.</summary>
         public readonly int FindCar(int index, int version)
         {
