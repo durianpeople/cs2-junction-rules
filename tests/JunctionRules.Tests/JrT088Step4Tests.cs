@@ -236,5 +236,77 @@ namespace JunctionRules.Tests
             Check(left && h4.RoadSpansFed == 1 && h4.Feed.OwnCount == 1,
                 "JR-T-088 4c scan: a hidden point on a vehicle's own road (not covered by itself) -> one own Hidden item");
         }
+
+        /// <summary>JR-T-088 step 4e: review fixes (speed fed without history, feed cap why-note, capped carry-on hysteresis).</summary>
+        static void JrT088Step4FixTests()
+        {
+            const int A = 41, B = 42;
+            int tiers = VehicleTier.Tiers(false);
+            float wp = StopPoint.DefaultWalkingPace;
+            // ---- 1. the real current speed; no history = not speeding up; only no speed at all = standing
+            Check(T88Near(RoomScan.FeedSpeed(7.5f), 7.5f) && T88Near(RoomScan.FeedSpeed(0.4f), 0.4f) && RoomScan.FeedSpeed(float.NaN) == 0f,
+                "JR-T-088 4e FeedSpeed: the vehicle's real speed is fed; no speed at all (NaN) = standing 0 (no nominal 100 any more)");
+            RoomScan p1 = T88Scan();
+            p1.AddSeen(10f, 4.5f, 0f, A, 1, StopPoint.CarriesOn, tiers, default, 0.5f * wp);   // creeping, carries on, no history
+            p1.FinishLookPast();
+            CarryOnAnswer a1 = p1.Feed.GetAnswer(0);
+            Check(a1.Kind == CarryOnAnswerKind.NotYes && a1.Reason == CarryOnReason.WalkingPace && T88Near(p1.Feed.GetVehicle(0).Speed, 0.5f * wp),
+                $"JR-T-088 4e speed: at or below walking pace with no speed history -> NOT YES (walking pace), even with a carry-on stop prediction ({a1.Kind}, {a1.Reason})");
+            RoomScan p2 = T88Scan();
+            p2.AddSeen(10f, 4.5f, 0f, A, 1, StopPoint.CarriesOn, tiers, default, 3f * wp);   // above walking pace, clear front
+            p2.FinishLookPast();
+            CarryOnAnswer a2 = p2.Feed.GetAnswer(0);
+            Check(a2.Kind == CarryOnAnswerKind.Yes && p2.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4e speed: above walking pace with no history -> its front decides (clear: YES, x Goes) ({a2.Kind}, {p2.CarryOnVerdict})");
+            RoomScan p3 = T88Scan();
+            p3.AddSeen(10f, 4.5f, 0f, A, 1, StopPoint.CarriesOn, tiers, default);   // no speed at all (offline call)
+            p3.FinishLookPast();
+            CarryOnAnswer a3 = p3.Feed.GetAnswer(0);
+            Check(a3.Kind == CarryOnAnswerKind.NotYes && a3.Reason == CarryOnReason.Standing && p3.Feed.GetVehicle(0).Speed == 0f,
+                $"JR-T-088 4e speed: a call with no speed counts as standing (was a nominal 100 when its stop prediction carried on) ({a3.Kind}, {a3.Reason})");
+            RoomScan p4 = T88Scan();
+            p4.Add(10f, 4.5f, 0f, A, 1, 3f * wp, false, default);   // the speed-only footprint call now feeds its speed
+            p4.FinishLookPast();
+            Check(T88Near(p4.Feed.GetVehicle(0).Speed, 3f * wp) && p4.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.Yes,
+                "JR-T-088 4e speed: the speed-only Add passes the speed into the feed");
+
+            // ---- 2. feed caps: counted for the why-note
+            RoomScan c1 = T88Scan();
+            for (int i = 0; i < CarryOnFeed.MaxCars + 2; i++) c1.AddSeen(5f + 5f * i, 4.5f, 0f, 100 + i, 1, StopPoint.CarriesOn, tiers, default, 10f);
+            CarryOnFeed lf = default;
+            for (int i = 0; i < CarryOnFeed.MaxLights + 1; i++) lf.AddLight(20f + i);
+            Check(c1.FeedCapHits == 2 && c1.Feed.Overflow && lf.LightsDropped == 1 && lf.CapHit,
+                $"JR-T-088 4e cap: vehicles past the 16 cap and lights past the 4 cap are counted (scan {c1.FeedCapHits}, lights {lf.LightsDropped})");
+            WhyTrack wt = default; wt.Begin(10f);
+            wt.NoteFeedCap(2); wt.NoteFeedCap(1);
+            var store = new WhyArrayStore(new long[WhySlot.Length]);
+            WhySlot.Write(ref store, 5u, 1L, in wt.Bound, 1f, 0f, 0f, 1f, 0L, 0, 0, 0, 0L, 0, 0, 0, 0L, 0, wt.FeedCapHits);
+            Check(wt.FeedCapHits == 2 && WhySlot.FeedCapHits == 18 && WhySlot.Length == 19 && WhySlot.TryRead(ref store, out WhySample ws) && ws.FeedCapHits == 2,
+                "JR-T-088 4e cap: the why-note keeps the step's largest feed-cap count and the slot carries it (feedCapHits)");
+
+            // ---- 5. the carry-on hysteresis that turns Go into Ease is at most BoxEase.LiftMargin
+            Check(RoomScan.CarryOnEaseExtra(5f) == BoxEase.LiftMargin && T88Near(RoomScan.CarryOnEaseExtra(1f), 1f) && RoomScan.CarryOnEaseExtra(-1f) == 0f
+                && RoomScan.CarryOnEaseExtra(float.NaN) == 0f, "JR-T-088 4e hysteresis: CarryOnEaseExtra clamps to 0..LiftMargin (2 m)");
+            // a slow (walking pace) vehicle 8 m past the exit: NotYes, stop 8 >= 5.2 room -> Go; easing before with EaseExtra 5:
+            // uncapped 8 < 5.2 + 5 would keep Ease; capped 8 >= 5.2 + 2 -> Go
+            RoomScan e1 = T88Scan(); e1.EaseExtra = 5f;
+            e1.AddSeen(8f, 4.5f, 0f, B, 1, StopPoint.CarriesOn, tiers, default, 0.5f * wp);
+            e1.FinishLookPast();
+            RoomScan e2 = T88Scan(); e2.EaseExtra = 5f;
+            e2.AddSeen(6.5f, 4.5f, 0f, B, 1, StopPoint.CarriesOn, tiers, default, 0.5f * wp);   // 6.5 < 7.2: still easing
+            e2.FinishLookPast();
+            Check(e1.CarryOnVerdict == CarryOnVerdict.Go && T88Near(e1.CarryOnStop, 8f) && e2.CarryOnVerdict == CarryOnVerdict.Ease,
+                $"JR-T-088 4e hysteresis: EaseExtra 5 counts as 2 m: stop 8 m -> Go ({e1.CarryOnVerdict}), stop 6.5 m -> Ease ({e2.CarryOnVerdict})");
+            // item 7: with an eye (SightLeft unlimited) the sight end is the player's sight setting, not the fixed 100 m
+            RoomScan s1 = T88Scan(); s1.SightMetres = 150f; s1.SightLeft = float.MaxValue;   // with an eye (JRWholeJunction)
+            s1.AddSeen(10f, 4.5f, 0f, A, 1, StopPoint.CarriesOn, tiers, default, 3f * wp);
+            s1.FinishLookPast();
+            RoomScan s2 = T88Scan(); s2.SightLeft = float.MaxValue;
+            s2.AddSeen(10f, 4.5f, 0f, A, 1, StopPoint.CarriesOn, tiers, default, 3f * wp);
+            s2.FinishLookPast();
+            int k1 = T88Find(s1.Feed, CarryOnItemKind.ClearTo, 14.5f, 150f), k2 = T88Find(s2.Feed, CarryOnItemKind.ClearTo, 14.5f, RoomScan.LookPastSightMetres);
+            Check(s1.SightLeft == float.MaxValue && k1 >= 0 && k2 >= 0,
+                $"JR-T-088 4e item 7: eye sight end follows SightMetres (150 m -> ClearTo to 150: {k1}; default -> {RoomScan.LookPastSightMetres}: {k2})");
+        }
     }
 }

@@ -226,6 +226,9 @@ namespace JunctionRules.Stage2
         public int WhyHiddenVehicles => m_WhyHidV;
         public int WhyHiddenBuildings => m_WhyHidB;
         public long WhyOccluder => m_WhyOcc;
+        /// <summary>JR-T-088 step 4e: vehicles / lights the carry-on feed dropped at its caps in the last look-past (why-note).</summary>
+        private int m_WhyFeedCap;
+        public int WhyFeedCapHits => m_WhyFeedCap;
 
         // 0.4.10 (G18): m_BoxEntranceLength removed: bands are the painted windows (JRBoxEdges), not t + the box length.
         /// <summary>SetBoxes ran (the box lookups below are valid).</summary>
@@ -1153,7 +1156,7 @@ namespace JunctionRules.Stage2
                     sampleRoad ? sight : null);
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
-                if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); }
+                if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); m_WhyFeedCap = scan.FeedCapHits; }
             }
             // 0.4.9 (G15b): a vehicle turning into (or out of) a driveway whose body still lies across this lane is not one of
             // this lane's objects (the game lists a car only on its current lane), so the scan above did not see it.

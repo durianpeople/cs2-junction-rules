@@ -80,6 +80,10 @@ namespace JunctionRules.Core
         public bool Overflow;
         /// <summary>JR-T-088 step 4a (probe): own-path items dropped (pool full) and own ranges cut at the leave point (items full).</summary>
         public int OwnDropped;
+        /// <summary>JR-T-088 step 4e (why-note): vehicles read past the <see cref="MaxCars"/> cap (treated as hidden) and red / amber lights past the <see cref="MaxLights"/> cap (not read).</summary>
+        public int CarsDropped, LightsDropped;
+        /// <summary>JR-T-088 step 4e: the vehicle or light cap was hit in this feed.</summary>
+        public readonly bool CapHit => CarsDropped > 0 || LightsDropped > 0;
 
         public readonly int CarCount => m_CarN;
         public readonly int ItemCount => m_ItemN;
@@ -143,7 +147,7 @@ namespace JunctionRules.Core
         /// <summary>A vehicle read at <paramref name="rear"/> (m). False = no slot left (<see cref="Overflow"/>).</summary>
         public bool AddCar(float rear, float length, float credit, float speed, bool seen, int index, int version)
         {
-            if (m_CarN >= MaxCars) { Overflow = true; return false; }
+            if (m_CarN >= MaxCars) { Overflow = true; CarsDropped++; return false; }
             float len = length > 0f ? length : 0f;
             m_Cars[m_CarN++] = new CarryOnFeedCar
             {
@@ -177,7 +181,7 @@ namespace JunctionRules.Core
                 case 1: m_L1 = at; break;
                 case 2: m_L2 = at; break;
                 case 3: m_L3 = at; break;
-                default: return;
+                default: LightsDropped++; return;   // JR-T-088 4e: counted for the why-note
             }
             m_LightN++;
         }

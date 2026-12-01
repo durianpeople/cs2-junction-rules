@@ -151,7 +151,7 @@ namespace JunctionRules.Tests
             store.Data[WhySlot.Seq] = 7;   // a writer that died mid-write
             WhySlot.Write(ref store, 2, WhyCar, in r, 1f, 0f, 0f, 1f, 0, 0);
             Check(store.Data[WhySlot.Seq] == 8, "a write from an odd sequence ends even");
-            Check(writes == 18, "one write = 18 stores (two sequence writes + 16 values; JR-T-040: hidden counts + occluder; JR-T-045: give-way unseen counts, beyond sight, occluder; JR-T-049: sight budget cuts)");
+            Check(writes == 19, "one write = 19 stores (two sequence writes + 17 values; JR-T-040: hidden counts + occluder; JR-T-045: give-way unseen counts, beyond sight, occluder; JR-T-049: sight budget cuts; JR-T-088 4e: feed cap hits)");
         }
 
         private static void WhyOffCostTests()
@@ -260,7 +260,7 @@ namespace JunctionRules.Tests
             Check(blk.Get("id").String == "878118:1" && blk.Get("kind").String == "vehicle" && blk.Get("position").Get("x").Number == 1213, "blocker id, kind, position");
             var ck = new List<string>();
             foreach (var m in cur.Members) ck.Add(m.Key);
-            Check(string.Join(",", ck) == "frame,rule,text,jr,limit,speed,distance,extra,extraText,position,blocker,lane,finalLimit,gameBlocker,gameBlockerType,hidden,giveWayUnseen,sightBudgetHits", "reading keys: " + string.Join(",", ck));
+            Check(string.Join(",", ck) == "frame,rule,text,jr,limit,speed,distance,extra,extraText,position,blocker,lane,finalLimit,gameBlocker,gameBlockerType,hidden,giveWayUnseen,sightBudgetHits,feedCapHits", "reading keys: " + string.Join(",", ck));
             JsonValue ch = v.Get("changes");
             Check(ch.Array.Count == 2 && ch.Array[0].Get("frame").Number == 11 && ch.Array[1].Get("frame").Number == 10 && ch.Array[1].Get("blocker").Kind == JsonKind.Null
                   && ch.Array[1].Get("extra").Kind == JsonKind.Null && !ch.Array[1].Get("jr").Bool, "changes newest first; no blocker / NaN extra = null");

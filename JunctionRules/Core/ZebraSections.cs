@@ -1029,7 +1029,7 @@ namespace JunctionRules.Core
         /// the straight line to its rear is clear (<see cref="AddLook"/>), and blocks the view itself when it is a blocking vehicle.
         /// </summary>
         public void Add(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box)
-            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), large, box);
+            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), VehicleTier.Tiers(large), box, speed);   // JR-T-088 4e: speed fed
 
         /// <summary>
         /// JR-T-055: as above with the vehicle's predicted stop travel (<see cref="StopPoint.Travel(float, bool, float, float)"/>:
@@ -1063,7 +1063,7 @@ namespace JunctionRules.Core
         /// </summary>
         public void Add<TB, TM>(float rear, float length, float credit, int index, int version, float speed, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
             where TB : struct, ISightTest where TM : struct, IMovingSight
-            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), large, box, ref buildings, ref moving);
+            => AddSeen(rear, length, credit, index, version, StopPoint.Steady(speed, WalkingPace), VehicleTier.Tiers(large), box, ref buildings, ref moving, speed);
 
         /// <summary>JR-T-055: as above with the predicted stop travel (<see cref="AddSeen(float, float, float, int, int, float, bool, in VehicleBox)"/>).</summary>
         public void AddSeen<TB, TM>(float rear, float length, float credit, int index, int version, float stop, bool large, in VehicleBox box, ref TB buildings, ref TM moving)
@@ -1156,7 +1156,7 @@ namespace JunctionRules.Core
             if (carry)
             {
                 if (fixedObstacle) m_Feed.AddLight(rear);
-                else m_Feed.AddCar(rear, len, c, FeedSpeed(speed, stop), true, index, version);
+                else m_Feed.AddCar(rear, len, c, FeedSpeed(speed), true, index, version);
             }
             float now = rear - m_Occupied;
             // JR-T-055 (1.6.5, owner ruling 25 Nov 2026, replaces the JR-T-027 / JR-T-040 moving-speed test): every seen vehicle
@@ -1283,7 +1283,7 @@ namespace JunctionRules.Core
             if (carry && !Blocked)
             {
                 // JR-T-088: a followed vehicle is read like any seen one (position not known: at the window start)
-                m_Feed.AddCar(float.IsNaN(rear) ? 0f : rear, length, float.IsNaN(credit) ? 0f : credit, FeedSpeed(speed, stop), true, index, version);
+                m_Feed.AddCar(float.IsNaN(rear) ? 0f : rear, length, float.IsNaN(credit) ? 0f : credit, FeedSpeed(speed), true, index, version);
             }
             if (LookPastOn && !Blocked && CouldStop && !carry)
             {
@@ -1378,21 +1378,23 @@ namespace JunctionRules.Core
         /// deciding vehicle as the leader (BoxEase, the 3.4 cap). Wait: blocked by the deciding vehicle
         /// (<see cref="LookPastRefusal.CarryOnShort"/> when its stop point is packed from known facts, else
         /// <see cref="LookPastRefusal.CarryOnUnknown"/>). <see cref="EaseExtra"/> (the car is easing for this box) keeps it
-        /// easing while the stop point is short of Needed + EaseExtra (hysteresis, as JR-T-063).
+        /// easing while the stop point is short of Needed + EaseExtra (hysteresis, as JR-T-063; JR-T-088 4e: EaseExtra capped
+        /// at <see cref="BoxEase.LiftMargin"/>, <see cref="CarryOnEaseExtra"/>).
         /// </summary>
         private void FinishCarryOn()
         {
             if (Blocked) return;
             float sightEnd = SightLeft;
             if (m_HasReadTo && m_ReadTo < sightEnd) sightEnd = m_ReadTo > 0f ? m_ReadTo : 0f;
-            if (sightEnd == float.MaxValue) sightEnd = LookPastSightMetres;
+            if (sightEnd == float.MaxValue) sightEnd = SightMetres;   // JR-T-088 4e item 7: the player's sight setting, not the fixed default
             m_Feed.Build(m_ZoneS, m_ZoneE, m_ZoneK, sightEnd);
             CarryOnScene scene = default;   // the ZebraSections lint: no 'new' in this file
             scene.SightEnd = sightEnd; scene.WalkingPace = WalkingPace; scene.Margin = 0f; scene.XLength = Needed;
             scene.XItemStart = 0; scene.XItemCount = m_Feed.SharedCount;   // JR-T-088 step 4a: x reads only the shared items
             CarryOnResult r = CarryOn.Decide(in scene, ref m_Feed);
             CarryOnVerdict verdict = r.Verdict;
-            if (verdict == CarryOnVerdict.Go && !r.Unlimited && r.Decider >= 0 && EaseExtra > 0f && r.Stop < Needed + EaseExtra
+            float extra = CarryOnEaseExtra(EaseExtra);   // JR-T-088 4e: the hysteresis is at most BoxEase.LiftMargin
+            if (verdict == CarryOnVerdict.Go && !r.Unlimited && r.Decider >= 0 && extra > 0f && r.Stop < Needed + extra
                 && m_Feed.GetVehicle(r.Decider).Speed > StopPoint.StandingSpeed)
                 verdict = CarryOnVerdict.Ease;
             CarryOnRan = true; CarryOnVerdict = verdict; CarryOnReason = r.Reason; CarryOnStopKnown = r.StopKnown; CarryOnStop = r.Stop;
@@ -1480,14 +1482,22 @@ namespace JunctionRules.Core
         private void FeedHidden(float rear, float len, float credit, float speed, float stop, int index, int version)
         {
             if (!CarryOnMode || rear > SightLeft) return;
-            m_Feed.AddCar(rear, len, credit, FeedSpeed(speed, stop), false, index, version);
+            m_Feed.AddCar(rear, len, credit, FeedSpeed(speed), false, index, version);
         }
 
+        /// <summary>JR-T-088 step 4e (why-note): vehicles and lights the carry-on feed dropped at its caps (16 vehicles: the rest read as hidden; 4 lights).</summary>
+        public readonly int FeedCapHits => m_Feed.CarsDropped + m_Feed.LightsDropped;
+
+        /// <summary>JR-T-088 step 4e: the carry-on hysteresis that may turn Go into Ease: <paramref name="easeExtra"/>, 0 .. <see cref="BoxEase.LiftMargin"/>.</summary>
+        public static float CarryOnEaseExtra(float easeExtra) => !(easeExtra > 0f) ? 0f : (easeExtra < BoxEase.LiftMargin ? easeExtra : BoxEase.LiftMargin);
+
         /// <summary>
-        /// JR-T-088: the speed CarryOn reads (m/s). Not known (NaN, the speed-less calls): from the predicted stop travel, moving
-        /// (a nominal 100, above any walking pace) or standing (0). Open point (digest): no speed history (Speed1 / Speed2 NaN).
+        /// JR-T-088 step 4e (owner ruling): the speed CarryOn reads (m/s) is the vehicle's real current speed (Stage2: its
+        /// Moving forward speed). The feed carries no speed history (Speed1 / Speed2 NaN), so it never counts as speeding up:
+        /// at or below walking pace -> NOT YES, above -> its front decides (CarryOn.SlowSelf). Only a call with no speed at all
+        /// (NaN: a light's stop line, a speed-less offline call) counts as standing (0); the predicted stop travel is not used.
         /// </summary>
-        private static float FeedSpeed(float speed, float stop) => !float.IsNaN(speed) ? speed : (stop > 0f ? 100f : 0f);
+        public static float FeedSpeed(float speed) => !float.IsNaN(speed) ? speed : 0f;
 
         /// <summary>JR-T-063: a stop point (standing / braking vehicle or queue, red stop line) read at <paramref name="rear"/>: a visible reason for every vehicle behind it.</summary>
         private void NoteReason(float rear)
