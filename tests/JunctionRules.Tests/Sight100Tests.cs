@@ -17,13 +17,13 @@ namespace JunctionRules.Tests
             void Lorries(ref RoomScan r) { for (int i = 0; i < 8; i++) r.Add(2f + 11f * i, 10f, 20f, 20 + i, 1, 10f); }
 
             // ---- the 100 m cap
-            Check(RoomScan.LookPastSightMetres == 100f && RoomScan.SightPast(0f) == 100f && RoomScan.SightPast(30f) == 70f,
-                "JR-T-029: sight 100 m from the driver (was 50)");
-            RoomScan at90 = Scan(RoomScan.SightPast(5f));   // 95 m of road past the window start seen
+            Check(RoomScan.SightPast(0f, SimSightMetres) == 100f && RoomScan.SightPast(30f, SimSightMetres) == 70f,
+                "JR-T-029: sight 100 m from the driver (was 50; the default is 200 m since JR-T-088, these cases keep 100 m)");
+            RoomScan at90 = Scan(RoomScan.SightPast(5f, SimSightMetres));   // 95 m of road past the window start seen
             Lorries(ref at90);
             at90.Add(90f, 4.5f, 0f, 7, 1, 0f);
             at90.FinishLookPast();
-            RoomScan at110 = Scan(RoomScan.SightPast(0f));   // 100 m sight: a car standing 110 m on lies beyond it
+            RoomScan at110 = Scan(RoomScan.SightPast(0f, SimSightMetres));   // 100 m sight: a car standing 110 m on lies beyond it
             Lorries(ref at110);
             at110.Add(110f, 4.5f, 0f, 7, 1, 0f);
             at110.FinishLookPast();

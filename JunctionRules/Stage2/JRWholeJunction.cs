@@ -1102,7 +1102,7 @@ namespace JunctionRules.Stage2
                     if (m_Path[i].m_Lane == lane) { start = i + 1; break; }
                 }
                 if (start < 0 && (lane == m_CurrentLane || lane == m_CurrentLane2)) start = 0;
-                // JR-T-029: with the look-past the path is read up to the 100 m sight (MaxLookLanes; Done stops at the sight edge)
+                // JR-T-029: with the look-past the path is read up to the sight radius (RoomScan.LookPastSightMetres, 200 m since JR-T-088; MaxLookLanes; Done stops at the sight edge)
                 int maxLanes = scan.LookPastOn ? MaxLookLanes : MaxRoomLanes;
                 float boxLeft = boxAfter;   // JR-T-055: box path still ahead (inside the box)
                 for (int i = start < 0 ? m_Path.Length : start, cap = 0; i < m_Path.Length && cap < maxLanes && !scan.Done(read); i++, cap++)

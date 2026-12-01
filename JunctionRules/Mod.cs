@@ -50,6 +50,8 @@ namespace JunctionRules
                 if (diagnostics != null) log.Info(diagnostics);
                 string zipper = Settings.MigrateZipper();
                 if (zipper != null) log.Info(zipper);
+                string sight = Settings.MigrateSight();   // JR-T-088 step 5: saved 100 m -> 200 m once
+                if (sight != null) log.Info(sight);
             }
             catch (Exception e)
             {

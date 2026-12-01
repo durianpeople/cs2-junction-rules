@@ -316,7 +316,7 @@ namespace JunctionRules.Tests
             SimViewer(ref scan, me);   // JR-T-061s
             scan.FreeNow = robust;
             if (!legacy) scan.LookPast = lookPast;
-            if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);   // JR-T-022: sight from the front bumper
+            if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front, SimSightMetres);   // JR-T-088 step 5: measured at 100 m; JR-T-022: sight from the front bumper
             // JR-T-063 sim: the could-stop rule (s_SimEase) with the job's hysteresis memory
             scan.CouldStop = s_SimEase && robust && scan.LookPast;
             if (scan.CouldStop && SimEaseRemembered(me, b0, step)) scan.EaseExtra = BoxEase.LiftMargin;
