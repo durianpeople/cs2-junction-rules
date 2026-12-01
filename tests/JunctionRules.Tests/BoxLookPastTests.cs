@@ -446,15 +446,15 @@ namespace JunctionRules.Tests
             Check(zebra.HasRoom && !zebra.LookPastOn, "look-past acts only in box room tests (free now); the zebra rule keeps its credit");
 
             // ---- limited sight (owner addendum): only what is within LookPastSightMetres of the front bumper counts
-            Check(RoomScan.LookPastSightMetres == 100f && RoomScan.SightPast(20f) == 80f && RoomScan.SightPast(-3f) == 100f, "JR-T-029: sight 100 m from the front bumper; sight past the box = 100 - front to the box's far end");
+            Check(RoomScan.SightPast(20f, SimSightMetres) == 80f && RoomScan.SightPast(-3f, SimSightMetres) == 100f && RoomScan.SightPast(20f) == RoomScan.LookPastSightMetres - 20f, "JR-T-029: sight past the box = sight (100 m here; default 200 m since JR-T-088) - front to the box's far end");
             RoomScan near = RoomScan.Begin(16.5f, 1f);
-            near.FreeNow = true; near.LookPast = true; near.SightLeft = RoomScan.SightPast(20f);   // 30 m seen past the box
+            near.FreeNow = true; near.LookPast = true; near.SightLeft = RoomScan.SightPast(20f, SimSightMetres);   // 30 m seen past the box
             near.AddQueued(4.2f, 8f, 3, 1);                                                     // occupied 5.2
             near.Add(10f, 4.2f, 30f, 7, 1, 8f);                                             // pred 24.8 >= 17.5; room ends at 22.7 <= 30
             near.FinishLookPast();
             Check(near.HasRoom && near.AdmittedByLookPast, "sight: the room the artic needs ends within sight (22.7 of 30 m): look-past");
             RoomScan far = RoomScan.Begin(16.5f, 1f);
-            far.FreeNow = true; far.LookPast = true; far.SightLeft = RoomScan.SightPast(90f);    // only 10 m seen past the box
+            far.FreeNow = true; far.LookPast = true; far.SightLeft = RoomScan.SightPast(90f, SimSightMetres);    // only 10 m seen past the box
             far.AddQueued(4.2f, 8f, 3, 1);
             far.Add(10f, 4.2f, 30f, 7, 1, 8f);
             far.FinishLookPast();
@@ -689,7 +689,7 @@ namespace JunctionRules.Tests
             SimViewer(ref scan, me);   // JR-T-061s
             scan.FreeNow = true;
             scan.LookPast = lookPast;
-            if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front);
+            if (scan.LookPast) scan.SightLeft = RoomScan.SightPast(b1 - me.Front, SimSightMetres);   // JR-T-088 step 5: measured at 100 m
             var past = new List<SimVehicle>();
             foreach (SimVehicle v in vs)
             {
@@ -799,11 +799,11 @@ namespace JunctionRules.Tests
             // ---- the radius on a turn: eye at (0, 0); the box's far end 30 m ahead at (0, 30); the path turns 90 degrees into a
             // road along +x. JR-T-029: straight-line 100 m reaches x = 95.4 there (path 95.4 m past the box end); 100 m along the path only 70 m.
             // straight Beziers: control points at thirds
-            bool exitA = SightLine.FirstExit(0f, 0f, 0f, 10f, 0f, 20f, 0f, 30f, 0f, 0f, RoomScan.LookPastSightMetres, 0f, 1f, out float tA);
-            bool exitB = SightLine.FirstExit(0f, 30f, 33.333f, 30f, 66.667f, 30f, 100f, 30f, 0f, 0f, RoomScan.LookPastSightMetres, 0f, 1f, out float tB);
+            bool exitA = SightLine.FirstExit(0f, 0f, 0f, 10f, 0f, 20f, 0f, 30f, 0f, 0f, SimSightMetres, 0f, 1f, out float tA);
+            bool exitB = SightLine.FirstExit(0f, 30f, 33.333f, 30f, 66.667f, 30f, 100f, 30f, 0f, 0f, SimSightMetres, 0f, 1f, out float tB);
             float cut = tB * 100f;
             Check(!exitA && exitB && Math.Abs(cut - 95.394f) < 0.05f, $"radius on a turn: the road turned into is seen up to 95.4 m past the corner (straight line 100 m), not 70 m along the path ({cut:0.00})");
-            bool exitC = SightLine.FirstExit(0f, 30f, 33.333f, 30f, 66.667f, 30f, 100f, 30f, 0f, 0f, RoomScan.LookPastSightMetres, 1f, 0f, out float tC);
+            bool exitC = SightLine.FirstExit(0f, 30f, 33.333f, 30f, 66.667f, 30f, 100f, 30f, 0f, 0f, SimSightMetres, 1f, 0f, out float tC);
             Check(exitC && tC == 1f, "radius: a span starting outside the radius is cut at its start");
             // a curved lane: quarter circle of radius 30 around (30, 30) from (0, 30) to (30, 60) (k = 0.5523); the cut lies where |p| = 50
             float kk = 0.5523f * 30f;
@@ -824,7 +824,7 @@ namespace JunctionRules.Tests
                 r.FinishLookPast();
                 return r;
             }
-            RoomScan seen = Turn(cut, 80f), alongPath = Turn(RoomScan.SightPast(30f), 80f);
+            RoomScan seen = Turn(cut, 80f), alongPath = Turn(RoomScan.SightPast(30f, SimSightMetres), 80f);
             Check(!seen.HasRoom && seen.BlockerIndex == 7 && alongPath.HasRoom && alongPath.BeyondSightSkipped == 3,
                 "radius on a turn: the standing car 80 m round the corner is within 100 m straight line: seen, the packed queue holds X; 100 m along the path (70 m past the box) would not see it");
             RoomScan far = Turn(cut, 96f);

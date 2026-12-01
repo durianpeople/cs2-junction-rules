@@ -114,7 +114,7 @@ namespace JunctionRules.Tests
             if (s_SimTierRule) { scan.AllVehiclesBlock = s_SimBlockers == 1; scan.Sight.SetViewerTier(FbTier(x)); }   // JR-T-061s
             scan.FreeNow = true;
             scan.LookPast = lookPast;
-            if (scan.LookPast) scan.SightLeft = x.S + RoomScan.LookPastSightMetres - FbExit;   // straight road: the radius from the driver's point
+            if (scan.LookPast) scan.SightLeft = x.S + SimSightMetres - FbExit;   // JR-T-088 step 5: measured at 100 m;   // straight road: the radius from the driver's point
             bool useMem = mem != null && s_SimProved && scan.LookPastOn;
             if (useMem)
             {

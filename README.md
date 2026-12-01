@@ -26,7 +26,7 @@ approaching.
 
 **Drivers wait only for what they can see.** When a driver gives way (at a junction, from a feeding lane, leaving or
 entering a building) or looks past a yellow box, an approaching vehicle counts only if the driver can see it: within
-the driver's sight distance (100 m by default) of the front of its vehicle, on a straight line to the other vehicle's
+the driver's sight distance (200 m by default) of the front of its vehicle, on a straight line to the other vehicle's
 front or rear that passes no building and no vehicle that blocks the view. Vehicles come in four sizes (bicycles and
 motorbikes; cars; vans and small trucks; buses and big trucks), and a vehicle hides another only if it is at least as big
 as both the driver's vehicle and the vehicle behind it: by default only buses and big trucks hide anything, wherever
@@ -108,7 +108,7 @@ A yellow box marks an area drivers must not stop in.
 - No parking inside a box.
 
 **How drivers obey them.**
-- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to stop where it actually will: a standing vehicle, or one at walking pace or slower (5 km/h by default), where it stands; a vehicle visibly braking (brake lights on over its last two moves, so a short ease-off does not count) after its own stopping distance, from how fast it is slowing (never faster than that vehicle can brake: buses and lorries brake less hard than cars); any other vehicle keeps going and stops only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 100 m by default; nothing stopped in sight means it goes). A vehicle that keeps going does so whether or not the road past it is in view (road the driver cannot see counts as free); a vehicle the car follows through the box that stands or brakes to a stop where the car would have no room keeps the car at the line. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
+- A vehicle enters a box only if there is room past it for its whole length (trailers included): free right now, or, with the setting Look past the car in front at a box (on by default), free by the time it gets there, with every vehicle ahead expected to stop where it actually will: a standing vehicle, or one at walking pace or slower (5 km/h by default), where it stands; a vehicle visibly braking (brake lights on over its last two moves, so a short ease-off does not count) after its own stopping distance, from how fast it is slowing (never faster than that vehicle can brake: buses and lorries brake less hard than cars); any other vehicle keeps going and stops only behind a queue or vehicle it can see standing, or at a red light (within the driver's sight distance, 200 m by default; nothing stopped in sight means it goes). A vehicle that keeps going does so whether or not the road past it is in view (road the driver cannot see counts as free); a vehicle the car follows through the box that stands or brakes to a stop where the car would have no room keeps the car at the line. The vehicles ahead are packed nose to tail, never in another yellow box, on a zebra (except a signal zebra whose people have red) or in another junction.
   The only speed threshold is the walking pace setting (a queue creeping on faster than that without braking keeps
   going). Lorries, buses and articulated vehicles are judged like cars.
 - From 1.8.0, with the look-past setting on, a vehicle ahead that is moving with no visible reason to stop (nothing standing,
@@ -156,7 +156,7 @@ that, `{"history":"index:version"}` reads a recently tracked car's changes.
 Options → Junction Rules. The main groups:
 - **Car driving:** the game's own or Junction Rules; the junction gap rule; turning across oncoming traffic; crossing
   and zebra rules; building exits give way; people give way at unmarked crossings; people keep building accesses
-  clear (default on); roundabout entries give way and need room (default on); the driver's sight distance (default 100 m), the building shadow inset (default 2 m) and what
+  clear (default on); roundabout entries give way and need room (default on); the driver's sight distance (default 200 m), the building shadow inset (default 2 m) and what
   blocks the view (buses and big trucks only, or all vehicles; only a vehicle at least as big as the driver's own and as
   the one behind it hides it; bicycles and motorbikes never hide anything),
   used when giving way and at boxes.

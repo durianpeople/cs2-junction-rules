@@ -129,7 +129,7 @@ namespace JunctionRules.Tests
                 && !eg.Contains("GiveWaySight.ExitAsks(front > cStart && rear < cEnd, gap, ExitGiveWay.PresentMetres)"),
                 "F4: GiveWaySees applies the module's band for every site; no caller keeps its own floor");
             // radius and lot box unchanged
-            Check(LookTuning.SightMetres(0) == 100f, "F4: the 100 m default sight stays");
+            Check(LookTuning.SightMetres(0) == 200f, "F4: the default sight (200 m since JR-T-088 step 5) stays");
         }
     }
 }

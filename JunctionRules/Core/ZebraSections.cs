@@ -487,8 +487,10 @@ namespace JunctionRules.Core
         /// the look-past, so the car falls back to the free-now rule. The one sight constant. JR-T-029 (1.3.0, owner rule 20 Nov 2026: driving manuals scan one to two city
         /// blocks; a car's motion at town speed is not perceptible beyond about 100 m): 100 m (was 50 m). A vehicle (or a red
         /// stop line) beyond it is not read at all; the room needed may run past it (nothing slow seen = the car goes).
+        /// JR-T-088 step 5 (owner, 1 Dec 2026): default 200 m (was 100 m); a saved setting of 100 becomes 200 once
+        /// (<see cref="SightSettingsMigration"/>).
         /// </summary>
-        public const float LookPastSightMetres = 100f;
+        public const float LookPastSightMetres = 200f;
 
         /// <summary>
         /// JR-T-022b: how far past the window start (the box's far end), along the car's path in the scan's coordinates, the

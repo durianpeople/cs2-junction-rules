@@ -145,6 +145,7 @@ namespace JunctionRules.Tests
 
             // ======== S5: a moving car in the box, a stopped car 105 m away (beyond the 100 m sight): GO both
             RoomScan s5 = BusScan();
+            s5.SightMetres = SimSightMetres;   // JR-T-088 step 5: the case is about the 100 m sight (default 200 m)
             s5.AddQueued(4.5f, Moving, Ahead, 1, false, carInBox);
             s5.Add(95f, 4.5f, 0f, Car, 1, 0f, false, OnRoad(95f, 4.5f));
             Finish(ref s5, false);
