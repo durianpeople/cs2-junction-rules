@@ -10,11 +10,14 @@ namespace JunctionRules.Core
     /// -> NotYes. Speeding up = the speed rose over the last update and did not fall the update before (two-update history as
     /// StopPoint's brake lights; no history = not speeding up).
     /// Step 2, the first thing on ITS OWN path (<see cref="CarryOnItem"/> list, sorted by position):
-    /// seen vehicle -> its answer; clear road seen to the sight end -> Yes (ruling (b), <see cref="ClearRoadSaysYes"/>); green light / another box / a junction with no sign / an empty zebra
+    /// seen vehicle -> its answer; seen clear road / green light / another box / a junction with no sign / an empty zebra
     /// -> look past; red / amber light, stop line, give-way exit, a give-way it must make, people at a zebra -> NotYes;
     /// a hidden span (or an unseen vehicle) -> skip it and take the nearest KNOWN thing further along: a seen vehicle (its
-    /// answer) or a junction control (red / amber / stop line / give-way -> NotYes; green, no sign -> look past). Clear road
-    /// after a hidden span is not "known enough" (what is hidden may stop). Nothing known within sight -> NotYes.
+    /// answer) or a junction control (red / amber / stop line / give-way -> NotYes; green, no sign -> look past).
+    /// End of the walk (end of items or the sight end): OWNER RULING 1 Dec 2026, "seen clear front": if clear road was seen
+    /// before any hidden span (<see cref="ClearRoadSaysYes"/>), the answer is Yes, even when a hidden span follows it
+    /// (it does NOT need clear road to the sight end). Clear road only after a hidden span is not "known enough"; with no
+    /// seen-clear front, nothing known within sight -> NotYes (NothingKnown).
     /// Stop point P (where its rear will stand, metres past the box far edge): KNOWN when the reason is a seen line or a seen
     /// stopping vehicle with a known P, and nothing hidden on the way: packed (front at the line, or 1 m behind the stopping
     /// vehicle's rear), moved back to stand before any box / zebra its body would overlap (as RoomScan.PackedRoom). Standing /
@@ -46,14 +49,17 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
-        /// Main ruling (b), 1 Dec 2026: clear road says Yes only when it is seen clear to (or past) the sight end with nothing
-        /// hidden before it. A shorter clear stretch is looked past (what follows decides); clear road after a hidden span is
-        /// not known (the walk keeps looking for the nearest seen vehicle or junction control). Set false for the possible
-        /// owner ruling "seen clear front -> Yes" (any clear stretch not behind a hidden span).
+        /// OWNER RULING 1 Dec 2026 (replaces main ruling (b)): false = "seen clear front -> Yes": a clear stretch seen before
+        /// any hidden span lets the walk end in Yes without clear road to the sight end; the walk still looks past it, so a
+        /// seen vehicle or a red / amber / stop line / give-way further on decides first. true = the old ruling (b): only clear
+        /// road seen to (or past) the sight end counts.
         /// </summary>
-        public const bool ClearRoadNeedsFullSight = true;
+        public const bool ClearRoadNeedsFullSight = false;
 
-        /// <summary>The ONE clear-road branch: does this ClearTo item answer Yes? (see <see cref="ClearRoadNeedsFullSight"/>).</summary>
+        /// <summary>
+        /// The ONE clear-road branch: does this ClearTo item make the walk's end a Yes? Never behind a hidden span; with
+        /// <see cref="ClearRoadNeedsFullSight"/> only when it reaches the sight end. The walk looks past the item either way.
+        /// </summary>
         public static bool ClearRoadSaysYes(in CarryOnItem clear, bool hiddenBefore, float sightEnd)
         {
             if (hiddenBefore) return false;
@@ -156,7 +162,7 @@ namespace JunctionRules.Core
                     Stop = v.Rear, StopKnown = true, Via = -1,
                 };
             }
-            bool hidden = false;
+            bool hidden = false, clearFront = false;
             int end = v.ItemStart + v.ItemCount;
             for (int k = v.ItemStart; k < end; k++)
             {
@@ -184,8 +190,8 @@ namespace JunctionRules.Core
                         return na;
                     }
                     case CarryOnItemKind.ClearTo:
-                        if (!ClearRoadSaysYes(in it, hidden, scene.SightEnd)) continue;
-                        return new CarryOnAnswer { Kind = CarryOnAnswerKind.Yes, Reason = CarryOnReason.ClearRoad, Stop = float.MaxValue, Via = -1 };
+                        if (ClearRoadSaysYes(in it, hidden, scene.SightEnd)) clearFront = true;
+                        continue;                                // look past: what follows may still stop it
                     case CarryOnItemKind.Hidden:
                         hidden = true;
                         continue;
@@ -215,6 +221,12 @@ namespace JunctionRules.Core
                 else la.Stop = v.Rear + credit;
                 return la;
             }
+            if (clearFront)                                     // owner ruling 1 Dec: seen clear front, nothing stops it after
+                return new CarryOnAnswer
+                {
+                    Kind = CarryOnAnswerKind.Yes, Reason = hidden ? CarryOnReason.ClearFrontPastHidden : CarryOnReason.ClearRoad,
+                    Stop = float.MaxValue, Via = -1, ViaHidden = hidden,
+                };
             return new CarryOnAnswer { Kind = CarryOnAnswerKind.NotYes, Reason = CarryOnReason.NothingKnown, Stop = v.Rear + credit, Via = -1, ViaHidden = hidden };
         }
     }
@@ -305,7 +317,7 @@ namespace JunctionRules.Core
     public enum CarryOnReason : byte
     {
         None = 0,
-        /// <summary>Clear road seen in front of it.</summary>
+        /// <summary>Clear road seen in front of it (nothing hidden after it, nothing that stops it within sight).</summary>
         ClearRoad = 1,
         /// <summary>The vehicle in front of it carries on.</summary>
         FollowsYes = 2,
@@ -328,6 +340,8 @@ namespace JunctionRules.Core
         Cycle = 13,
         /// <summary>x only: no seen vehicle on its path.</summary>
         NothingSeen = 14,
+        /// <summary>Owner ruling 1 Dec: clear road seen in front of it, then a hidden span, and nothing known that stops it: Yes.</summary>
+        ClearFrontPastHidden = 15,
     }
 
     /// <summary>JR-T-088: one vehicle's answer.</summary>

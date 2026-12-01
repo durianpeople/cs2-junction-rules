@@ -320,9 +320,45 @@ namespace JunctionRules.Tests
                 int c2 = s2.Steady(1f, 20f);
                 s2.Path(c2, CarryOnItem.Clear(6f, 30f));
                 s2.XPath(CarryOnItem.Car(c2, 1f));
-                Check(s2.Run().Reason == CarryOnReason.NothingKnown, "JR-T-088 ruling b: clear only to 30 of 100 m sight -> NothingKnown");
+                Check(s2.Run().Reason == CarryOnReason.ClearRoad, "JR-T-088 owner ruling 1 Dec (was ruling b NothingKnown): clear only to 30 of 100 m sight -> Yes");
                 Check(CarryOn.ClearRoadSaysYes(CarryOnItem.Clear(6f, 100f), false, 100f) && !CarryOn.ClearRoadSaysYes(CarryOnItem.Clear(6f, 100f), true, 100f),
                     "JR-T-088 ruling b: clear to the sight end says Yes unless behind a hidden span");
+            }
+            // Owner ruling 1 Dec: seen clear front -> Yes without clear road to the sight end.
+            {
+                Check(!CarryOn.ClearRoadNeedsFullSight && CarryOn.ClearRoadSaysYes(CarryOnItem.Clear(6f, 30f), false, 100f),
+                    "JR-T-088 owner ruling 1 Dec: switch off, a short seen-clear stretch counts");
+                // (1) clear front, then a hidden span, no controls -> Yes.
+                var s = new T088Scene();
+                int c = s.Steady(1f, 20f);
+                s.Path(c, CarryOnItem.Clear(5.5f, 20f), CarryOnItem.HiddenSpan(20f, 45f));
+                s.XPath(CarryOnItem.Car(c, 1f));
+                CarryOnResult r = s.Run(out T088Data d);
+                Check(d.A[c].Kind == CarryOnAnswerKind.Yes && d.A[c].Reason == CarryOnReason.ClearFrontPastHidden && d.A[c].ViaHidden
+                    && r.Verdict == CarryOnVerdict.Go && r.Unlimited, "JR-T-088 owner ruling 1 Dec: clear front then hidden span, no controls -> Yes, Go");
+                // (2) clear front, then a red at 30 -> NotYes, packed front AT the line: P = 30 - 4.5 = 25.5.
+                var s2 = new T088Scene();
+                int c2 = s2.Steady(1f, 20f);
+                s2.Path(c2, CarryOnItem.Clear(5.5f, 30f), CarryOnItem.Light(CarryOnSignal.Stop, 30f));
+                s2.XPath(CarryOnItem.Car(c2, 1f));
+                CarryOnResult r2 = s2.Run(out T088Data d2);
+                Check(d2.A[c2].Kind == CarryOnAnswerKind.NotYes && r2.Reason == CarryOnReason.RedLight && r2.StopKnown && Near088(r2.Stop, 25.5f)
+                    && r2.Verdict == CarryOnVerdict.Go && !r2.Unlimited, "JR-T-088 owner ruling 1 Dec: clear front then red -> NotYes, P packed 25.5 (" + r2.Stop + ")");
+                // (2b) clear front, hidden span, then a red -> NotYes, P unknown (the hidden span stays between).
+                var s2b = new T088Scene();
+                int c2b = s2b.Steady(1f, 20f);
+                s2b.Path(c2b, CarryOnItem.Clear(5.5f, 15f), CarryOnItem.HiddenSpan(15f, 25f), CarryOnItem.Light(CarryOnSignal.Stop, 30f));
+                s2b.XPath(CarryOnItem.Car(c2b, 1f));
+                CarryOnResult r2b = s2b.Run();
+                Check(r2b.Reason == CarryOnReason.RedLight && !r2b.StopKnown, "JR-T-088 owner ruling 1 Dec: clear front, hidden span, red -> NotYes, P unknown");
+                // (3) hidden directly in front, nothing else -> NotYes (front not known), unchanged.
+                var s3 = new T088Scene();
+                int c3 = s3.Steady(1f, 20f);
+                s3.Path(c3, CarryOnItem.HiddenSpan(5.5f, 40f));
+                s3.XPath(CarryOnItem.Car(c3, 1f));
+                CarryOnResult r3 = s3.Run(out T088Data d3);
+                Check(d3.A[c3].Kind == CarryOnAnswerKind.NotYes && d3.A[c3].Reason == CarryOnReason.NothingKnown && r3.Verdict == CarryOnVerdict.Ease,
+                    "JR-T-088 owner ruling 1 Dec: hidden directly in front, nothing else -> NotYes, Ease");
             }
             // Edge: an unseen car nearest on x's path is skipped; the next seen car decides. Amber = NotYes. Loop = Cycle.
             {
