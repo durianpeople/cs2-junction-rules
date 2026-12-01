@@ -422,6 +422,12 @@ public class JRCarNavigationSystem : GameSystemBase
 		// JR-T-055 (1.6.5): the box look-past reads a seen vehicle's brake lights and its last two speeds (its frame ring)
 		[ReadOnly]
 		public BufferLookup<TransformFrame> m_JRFrames;
+		[ReadOnly]
+		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+		public ComponentLookup<CarCurrentLane> m_JRFollowCurrent;   // JR-T-088: other vehicles' own paths (read-only; this job writes its own chunk's)
+		[ReadOnly]
+		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+		public BufferLookup<CarNavigationLane> m_JRFollowNav;
 
 		// 0.4.7: setting "Exit trace (log)" and its ring (JRStage2Bridge.TraceRing; Core ExitTrace layout, written with Interlocked)
 		public bool m_JRExitTraceOn;
@@ -1691,6 +1697,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			// moving object search trees, read-only; stock reader dependencies), every car the copy drives
 			carLaneSpeedIterator.m_JR.SetSight(ref m_StaticObjectSearchTree, ref m_MovingObjectSearchTree, ref m_TransformData, ref m_JRExitBuildings,
 				ref m_PrefabRefData, ref m_PrefabObjectGeometryData, ref m_PrefabCarData, ref m_ControllerData, ref m_JRFrames, ref m_BicycleData, ref m_JRLayoutData);   // JR-T-061s: size tiers
+			carLaneSpeedIterator.m_JR.SetFollow(ref m_JRFollowCurrent, ref m_JRFollowNav);   // JR-T-088
 			if (carLaneSpeedIterator.m_JR.m_ZebraRule || carLaneSpeedIterator.m_JR.m_BoxRule || carLaneSpeedIterator.m_JR.m_ExitRule || carLaneSpeedIterator.m_JR.m_RbEntryRule)
 			{
 				carLaneSpeedIterator.m_JR.SetPath(navigationLanes);
@@ -3436,6 +3443,8 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRExitBuildings = GetComponentLookup<Game.Buildings.Building>(isReadOnly: true);
 		jobData.m_JRExitEdges = GetComponentLookup<Game.Net.Edge>(isReadOnly: true);
 		jobData.m_JRFrames = GetBufferLookup<TransformFrame>(isReadOnly: true);   // JR-T-055
+		jobData.m_JRFollowCurrent = GetComponentLookup<CarCurrentLane>(isReadOnly: true);   // JR-T-088
+		jobData.m_JRFollowNav = GetBufferLookup<CarNavigationLane>(isReadOnly: true);   // JR-T-088
 		jobData.m_JRExitTraceOn = JunctionRules.Stage2.JRStage2Bridge.TraceOn;
 		jobData.m_JRExitTrace = JunctionRules.Stage2.JRStage2Bridge.TraceRing;
 		jobData.m_JRWatch = JunctionRules.Stage2.JRStage2Bridge.Watch;

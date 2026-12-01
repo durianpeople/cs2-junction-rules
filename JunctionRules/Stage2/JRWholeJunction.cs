@@ -1062,13 +1062,17 @@ namespace JunctionRules.Stage2
                     else ProvedBlocked.Remove(ref words, self.Index, self.Version, provedBox, m_EventFrame, ProvedBlocked.ExpiryFrames);
                 }
             }
+            // JR-T-088 step 3a: in a box room test the queued vehicles are read on their OWN paths (a diverging one takes none of the room)
+            PathGate gateData = default;
+            PathGate* gate = scan.CouldStop && MakeGate(lane, boxNode, out gateData) ? &gateData : null;
             if (freeNow) AheadFirst(ref scan, lane, inverse, length, boxEntry, (fromDriving - boxEntry) * length + boxAfter, self, safeTimeStep,
-                ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight, frames);
+                ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight, frames, gate);
             if (queueFrom >= 0f && fromDriving > queueFrom)
             {
                 // JR-T-055: a queued vehicle's rear in the scan's coordinates (negative: before the box's far end)
                 ScanLane(ref scan, lane, StretchGeometry.ToDriving(queueFrom, inverse), inverse, length, (fromDriving - queueFrom) * length, -((fromDriving - queueFrom) * length + boxAfter),
-                    true, self, safeTimeStep, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames);
+                    true, self, safeTimeStep, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames,
+                    gate: gate);
             }
             float read = (1f - fromDriving) * length;
             // 0.4.10 (sweep): a further box on this same lane inside the reach (the car's own band merge covers its length +
@@ -1121,7 +1125,7 @@ namespace JunctionRules.Stage2
                     float inBoxBase = read - (boxLeft > span ? boxLeft : span);
                     if (inBox) boxLeft = boxLeft > span ? boxLeft - span : 0f;
                     ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, inBox ? inBoxBase : read, inBox, self, safeTimeStep, ref laneObjects,
-                        ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames);
+                        ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames, gate: inBox ? gate : null);
                     if (!inBox) read += span;
                 }
             }
@@ -1157,6 +1161,7 @@ namespace JunctionRules.Stage2
                 m_BoxEaseCredit = scan.EaseCredit;
                 m_BoxEaseTravel = scan.EaseTravel;
                 m_BoxEaseKey = easeKey;
+                m_BoxDiverged = gate != null ? gate->Diverged : 0;   // JR-T-088 step 3a
                 if (easeMemory && !m_BoxEaseShort && m_BoxEaseRemembered)
                 {
                     TableWords ew = ProvedWords();
@@ -1179,7 +1184,7 @@ namespace JunctionRules.Stage2
         private unsafe void AheadFirst(ref RoomScan scan, Entity lane, bool inverse, float length, float boxEntryD, float lineToStart, Entity self, float safeTimeStep,
             ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
-            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, SightWorld* sight = null, StopFrames* frames = null)
+            ref ComponentLookup<CarData> prefabCars, ref bool unsorted, SightWorld* sight = null, StopFrames* frames = null, PathGate* gate = null)
         {
             // JR-T-055: each span's queued vehicles are placed in the scan's coordinates: base = -(span + path from its end to
             // the box's far end); lineToStart = the box line to the box's far end
@@ -1190,7 +1195,7 @@ namespace JunctionRules.Stage2
                     float ownD = StretchGeometry.ToDriving(own, inverse);
                     float span0 = (boxEntryD - ownD) * length;
                     if (boxEntryD > ownD) ScanLane(ref scan, lane, own, inverse, length, span0, -(span0 + lineToStart), true, self, safeTimeStep, ref laneObjects, ref curves,
-                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames);
+                        ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames, gate: gate);
                 }
                 return;
             }
@@ -1204,7 +1209,7 @@ namespace JunctionRules.Stage2
             {
                 float spanL = (boxEntryD - enterD) * length;
                 ScanLane(ref scan, lane, enterGame, inverse, length, spanL, -(spanL + toStart), true, self, safeTimeStep, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames);
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames, gate: gate);
                 toStart += spanL;
             }
             // JR-T-055: the earlier path lanes, nearest the box first for the distances (read in the same order as before)
@@ -1223,14 +1228,14 @@ namespace JunctionRules.Stage2
                 float spanJ = math.abs(nav.m_CurvePosition.y - nav.m_CurvePosition.x) * nc.m_Length;
                 ScanLane(ref scan, nav.m_Lane, nav.m_CurvePosition.x, ni, nc.m_Length, spanJ, -(after + toStart), true, self,
                     safeTimeStep, ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight,
-                    frames: frames);
+                    frames: frames, gate: gate);
                 after -= spanJ;
             }
             if (m_CurrentLane != Entity.Null && curves.TryGetComponent(m_CurrentLane, out Curve cc) && OwnPosition(m_CurrentLane, self, ref laneObjects, out float cur, out bool curInverse))
             {
                 float rest = curInverse ? cur : 1f - cur;
                 ScanLane(ref scan, m_CurrentLane, cur, curInverse, cc.m_Length, rest * cc.m_Length, -(rest * cc.m_Length + before + toStart), true, self, safeTimeStep, ref laneObjects, ref curves,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames);
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, wholeBefore: true, sight: sight, frames: frames, gate: gate);
             }
         }
 
@@ -1597,7 +1602,7 @@ namespace JunctionRules.Stage2
             bool queued, Entity self, float safeTimeStep, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
             ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
             ref ComponentLookup<CarData> prefabCars, ref bool unsorted, bool noCredit = false, bool wholeBefore = false, SightWorld* sight = null,
-            StopFrames* frames = null)
+            StopFrames* frames = null, PathGate* gate = null)
         {
             if (!laneObjects.TryGetBuffer(lane, out DynamicBuffer<LaneObject> objects) || objects.Length == 0) return;
             bool hasCurve = curves.TryGetComponent(lane, out Curve curve);
@@ -1643,6 +1648,9 @@ namespace JunctionRules.Stage2
                 // 0.4.2: inside the box / band ahead of the car: takes exit room first (RoomScan.AddQueued).
                 if (queued)
                 {
+                    // JR-T-088 step 3a (owner, 1 Dec 2026): a vehicle whose OWN path leaves the car's before its exit room takes
+                    // none of that room: not queued, not standing evidence, no predicted stop
+                    if (gate != null && gate->Leaves(controllers.TryGetComponent(e, out Controller gc) && gc.m_Controller != Entity.Null ? gc.m_Controller : e)) continue;
                     // 0.4.10 (owner, chains of boxes): in a box room test (free now) a vehicle STANDING ahead inside the box /
                     // chain or before its line is not going to make room: no room now (named). A moving one goes first and
                     // takes its length past the box (RoomScan.AddQueued).
