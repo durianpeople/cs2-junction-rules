@@ -237,6 +237,92 @@ namespace JunctionRules.Tests
                 "JR-T-088 4c scan: a hidden point on a vehicle's own road (not covered by itself) -> one own Hidden item");
         }
 
+        /// <summary>
+        /// JR-T-088 step 4d: one vehicle B in front of x (rear 0, 4.5 m long, moving) leaves x's path at its front (4.5 m) and
+        /// meets <paramref name="own"/> on its own path; <paramref name="hidden"/> = its own road points from its front (5 m step;
+        /// null = none sampled). The scan as the job runs it (FeedLeave / FeedOwn / RoadPoint, FinishLookPast).
+        /// </summary>
+        private static RoomScan T88Case(CarryOnItem own, bool hasOwn, float speed, float credit, byte[] points = null)
+        {
+            const int B = 41;
+            RoomScan s = T88Scan();
+            s.AddSeen(0f, 4.5f, credit, B, 1, StopPoint.CarriesOn, VehicleTier.Tiers(false), default, speed);
+            s.FeedLeave(B, 1, 4.5f);
+            if (hasOwn) s.FeedOwn(B, 1, own);
+            if (points != null)
+            {
+                HiddenRun run = HiddenRun.At(4.5f);
+                for (int k = 0; k < points.Length; k++) s.RoadPoint(ref run, points[k], true, B, 1);
+                s.RoadEnd(ref run, 100f, true, B, 1);
+            }
+            s.FinishLookPast();
+            return s;
+        }
+
+        private static void JrT088Step4CaseTests()
+        {
+            const byte S = SightView.Seen, V = SightView.HiddenByVehicle;
+            const bool lht = true;   // Bevy Valley / Sirater: left-hand traffic, a right turn crosses the oncoming flow
+            CarryOnSignal st;
+
+            // case 12: B turns across the oncoming flow at a green ("Yield" green) 10 m on: it must wait there -> NotYes at a known stop
+            CarryOnItemKind k12 = OwnPathControl.Classify(TurnAcross.TurnRight, true, OwnPathControl.SignalYield, lht, false, out st);
+            RoomScan c12 = T88Case(OwnPathControl.Item(k12, st, 30f), true, 8f, 2f);
+            CarryOnAnswer a12 = c12.Feed.GetAnswer(0);
+            Check(k12 == CarryOnItemKind.GiveWayMust && a12.Kind == CarryOnAnswerKind.NotYes && a12.Reason == CarryOnReason.GiveWayMust
+                && a12.StopKnown && T88Near(a12.Stop, 25.5f) && c12.CarryOnVerdict == CarryOnVerdict.Go && T88Near(c12.CarryOnStop, 25.5f),
+                $"JR-T-088 4d case 12: turn across at a green on its own path -> NotYes, packed P 30 - 4.5 = 25.5; x has room -> Go ({a12.Kind} {a12.Reason} {a12.Stop}, {c12.CarryOnVerdict})");
+            RoomScan c12s = T88Case(OwnPathControl.Item(k12, st, 8f), true, 8f, 2f);
+            Check(c12s.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.NotYes && c12s.CarryOnVerdict != CarryOnVerdict.Go,
+                $"JR-T-088 4d case 12: the same wait 8 m on (packed P 3.5 m < 5.2 m room) -> x does not Go ({c12s.CarryOnVerdict})");
+
+            // red on its own path -> NotYes with packed P
+            CarryOnItemKind kr = OwnPathControl.Classify(0u, true, WholePathRule.SignalStop, lht, false, out st);
+            RoomScan cr = T88Case(OwnPathControl.Item(kr, st, 40f), true, 8f, 2f);
+            CarryOnAnswer ar = cr.Feed.GetAnswer(0);
+            Check(ar.Kind == CarryOnAnswerKind.NotYes && ar.Reason == CarryOnReason.RedLight && ar.StopKnown && T88Near(ar.Stop, 35.5f)
+                && cr.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4d: red on its own path -> NotYes, packed P 35.5 ({ar.Reason} {ar.Stop}, x {cr.CarryOnVerdict})");
+
+            // occupied zebra -> NotYes; empty zebra / protected green / another box -> Yes
+            RoomScan cz = T88Case(CarryOnItem.ZebraAt(20f, 24f, true), true, 8f, 2f);
+            CarryOnAnswer az = cz.Feed.GetAnswer(0);
+            Check(az.Kind == CarryOnAnswerKind.NotYes && az.Reason == CarryOnReason.ZebraPeople && T88Near(az.Stop, 15.5f),
+                $"JR-T-088 4d: people on a zebra on its own path -> NotYes, packed P 20 - 4.5 ({az.Reason} {az.Stop})");
+            CarryOnItemKind kg = OwnPathControl.Classify(TurnAcross.TurnRight, true, OwnPathControl.SignalGo, lht, false, out st);
+            RoomScan ce = T88Case(CarryOnItem.ZebraAt(20f, 24f, false), true, 8f, 2f);
+            RoomScan cg = T88Case(OwnPathControl.Item(kg, st, 20f), true, 8f, 2f);
+            RoomScan cb = T88Case(CarryOnItem.BoxAt(20f, 35f), true, 8f, 2f);
+            Check(ce.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.Yes && cg.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.Yes
+                && cb.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.Yes
+                && ce.CarryOnVerdict == CarryOnVerdict.Go && cg.CarryOnVerdict == CarryOnVerdict.Go && cb.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4d: empty zebra / protected green / another box on its own path -> Yes, x Goes ({ce.Feed.GetAnswer(0).Kind} {cg.Feed.GetAnswer(0).Kind} {cb.Feed.GetAnswer(0).Kind})");
+
+            // hidden directly in front of it on its own road -> NotYes (front not known); stop = braking 2 m short of the room -> x eases / waits
+            RoomScan ch = T88Case(default, false, 8f, 2f, new byte[] { V, V, S });
+            CarryOnAnswer ah = ch.Feed.GetAnswer(0);
+            Check(ch.RoadSpansFed == 1 && ah.Kind == CarryOnAnswerKind.NotYes && T88Near(ah.Stop, 2f) && ch.CarryOnVerdict != CarryOnVerdict.Go,
+                $"JR-T-088 4d: hidden road directly in front on its own path -> NotYes (stop 2), x does not Go ({ah.Kind} {ah.Reason} {ah.Stop}, {ch.CarryOnVerdict})");
+            // seen-clear front then hidden -> Yes (owner ruling 1 Dec)
+            RoomScan cs = T88Case(default, false, 8f, 2f, new byte[] { S, S, V, V, S });
+            Check(cs.RoadSpansFed == 1 && cs.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.Yes && cs.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4d: seen-clear front then a hidden stretch on its own path -> Yes, x Goes ({cs.Feed.GetAnswer(0).Kind}, {cs.CarryOnVerdict})");
+
+            // Fernbrook-like: the vehicle in front slows to turn off x's path (diverging turner, above walking pace, braking
+            // credit short of x's room), its own road past the turn is a plain junction then seen clear -> Yes: x Goes
+            RoomScan cf = T88Case(CarryOnItem.JunctionAt(12f), true, 3f, 1f, new byte[] { S, S, S, S });
+            CarryOnAnswer af = cf.Feed.GetAnswer(0);
+            Check(af.Kind == CarryOnAnswerKind.Yes && cf.CarryOnVerdict == CarryOnVerdict.Go,
+                $"JR-T-088 4d Fernbrook: diverging turner slowing off x's path, its own road clear -> Yes, x Goes ({af.Kind} {af.Reason}, {cf.CarryOnVerdict})");
+            // the same turner NOT leaving x's path with a red 10 m on x's path would hold x: control (shared red at 10 -> Wait/Ease)
+            RoomScan cn = T88Scan();
+            cn.AddSeen(0f, 4.5f, 1f, 41, 1, StopPoint.CarriesOn, VehicleTier.Tiers(false), default, 3f);
+            cn.FeedShared(CarryOnItem.Light(CarryOnSignal.Stop, 8f));
+            cn.FinishLookPast();
+            Check(cn.Feed.GetAnswer(0).Kind == CarryOnAnswerKind.NotYes && cn.CarryOnVerdict != CarryOnVerdict.Go,
+                $"JR-T-088 4d Fernbrook control: the same vehicle staying on x's path before a red 8 m on -> NotYes, x does not Go ({cn.CarryOnVerdict})");
+        }
+
         /// <summary>JR-T-088 step 4e: review fixes (speed fed without history, feed cap why-note, capped carry-on hysteresis).</summary>
         static void JrT088Step4FixTests()
         {
