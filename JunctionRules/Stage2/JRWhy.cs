@@ -96,7 +96,10 @@ namespace JunctionRules.Stage2
         private void WhyNoteRoom(WhyRule room, float distance)
         {
             if (!m_WhyOn) return;
-            if (m_WhyRefusal != 0) WhyNote(WhyRule.JrBoxLookPastRefused, distance, m_WhyRefusal);
+            // JR-T-088 step 3d: a carry-on Wait names its own rule (extra = room short by, m)
+            if (m_WhyRefusal == (byte)LookPastRefusal.CarryOnShort) WhyNote(WhyRule.JrBoxCarryOnShort, distance, m_WhyRoomShort);
+            else if (m_WhyRefusal == (byte)LookPastRefusal.CarryOnUnknown) WhyNote(WhyRule.JrBoxCarryOnUnknown, distance, m_WhyRoomShort);
+            else if (m_WhyRefusal != 0) WhyNote(WhyRule.JrBoxLookPastRefused, distance, m_WhyRefusal);
             else WhyNote(room, distance, m_WhyRoomShort);
         }
 

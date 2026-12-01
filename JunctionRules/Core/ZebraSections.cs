@@ -1412,6 +1412,8 @@ namespace JunctionRules.Core
             }
             Blocked = true; BlockerIndex = di; BlockerVersion = dv;
             Refusal = (byte)(r.StopKnown ? LookPastRefusal.CarryOnShort : LookPastRefusal.CarryOnUnknown);
+            // JR-T-088 step 3d: the why readout's room short by (MinRoomPredicted) is the decider's stop point
+            if (r.Stop < m_MinPred) { m_MinPred = r.Stop; m_MinPredIndex = di; m_MinPredVersion = dv; m_MinPredQueued = false; }
         }
 
         /// <summary>JR-T-088: a vehicle the sight tests hid (not seen by the car), still on its path within the sight distance: CarryOn reads it for the vehicles behind it.</summary>

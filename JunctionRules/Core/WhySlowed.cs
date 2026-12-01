@@ -99,6 +99,10 @@ namespace JunctionRules.Core
         JrRbEntryRoom = 60,
         /// <summary>Junction Rules 1.13.0 (JR-T-087, owner fix request 30 Nov 2026) roundabout entry: waits at its spot on the entry lane and gives way to a ring car approaching the merge (whole-junction gap).</summary>
         JrRbEntryGiveway = 61,
+        /// <summary>Junction Rules JR-T-088 (owner's carry-on rule, 1 Dec 2026) yellow box: the nearest vehicle seen past the box does not carry on and its stop point, packed from what is seen ahead of it, leaves too little room (LookPastRefusal.CarryOnShort); extra = room short by (m).</summary>
+        JrBoxCarryOnShort = 62,
+        /// <summary>Junction Rules JR-T-088 yellow box: the nearest vehicle seen past the box does not carry on and nothing seen says where it stops; counted at its own braking distance, too little room (LookPastRefusal.CarryOnUnknown); extra = room short by (m).</summary>
+        JrBoxCarryOnUnknown = 63,
     }
 
     /// <summary>JR-T-025: what the blocker is (main thread, from the entity's components). JR-T-052b: Animal = an animal (pet,
@@ -211,6 +215,8 @@ namespace JunctionRules.Core
                 case WhyRule.JrBoxEased: return "jr_box_eased";
                 case WhyRule.JrRbEntryRoom: return "jr_rb_entry_room";
                 case WhyRule.JrRbEntryGiveway: return "jr_rb_entry_giveway";
+                case WhyRule.JrBoxCarryOnShort: return "jr_box_carry_on_short";
+                case WhyRule.JrBoxCarryOnUnknown: return "jr_box_carry_on_unknown";
                 default: return "rule_" + ((int)r).ToString(CultureInfo.InvariantCulture);
             }
         }
@@ -260,6 +266,8 @@ namespace JunctionRules.Core
                 case WhyRule.JrBoxEased: return "Junction Rules: yellow box, eases off: no visible reason for the vehicle ahead to keep going (it could stop)";
                 case WhyRule.JrRbEntryRoom: return "Junction Rules: roundabout entry, no room on the ring past its merge";
                 case WhyRule.JrRbEntryGiveway: return "Junction Rules: roundabout entry, gives way to the ring";
+                case WhyRule.JrBoxCarryOnShort: return "Junction Rules: yellow box, the vehicle ahead will not carry on and stops short of its room";
+                case WhyRule.JrBoxCarryOnUnknown: return "Junction Rules: yellow box, the vehicle ahead will not carry on and nothing seen says where it stops";
                 default: return Id(r);
             }
         }
@@ -298,6 +306,8 @@ namespace JunctionRules.Core
                 case LookPastRefusal.HiddenPastCarryOn: return "road_hidden_past_vehicle";
                 case LookPastRefusal.FollowedStops: return "followed_vehicle_stops";
                 case LookPastRefusal.ProvedBlocked: return "box_proved_blocked";
+                case LookPastRefusal.CarryOnShort: return "carry_on_short";
+                case LookPastRefusal.CarryOnUnknown: return "carry_on_unknown";
                 default: return "none";
             }
         }
@@ -795,6 +805,8 @@ namespace JunctionRules.Core
                 case WhyRule.JrZebraSection:
                 case WhyRule.JrSoftZebra:
                 case WhyRule.JrRbEntryRoom:
+                case WhyRule.JrBoxCarryOnShort:
+                case WhyRule.JrBoxCarryOnUnknown:
                 case WhyRule.JrExitBoxRoom: return "room short by " + extra.ToString("0.0", CultureInfo.InvariantCulture) + " m";
                 case WhyRule.StockGiveWay:
                 case WhyRule.StockGiveWaySlow:
