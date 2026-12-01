@@ -34,7 +34,7 @@ namespace JunctionRules.Core
         /// </summary>
         public static bool SpeedingUp(float speed, float speed1, float speed2)
         {
-            if (speed1 != speed1 || speed2 != speed2) return false;
+            if (float.IsNaN(speed1) || float.IsNaN(speed2)) return false;
             return speed > speed1 && speed1 >= speed2;
         }
 

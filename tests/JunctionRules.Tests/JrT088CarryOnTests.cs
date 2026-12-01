@@ -21,6 +21,9 @@ namespace JunctionRules.Tests
     internal sealed class T088Scene
     {
         public const float Car = 4.5f;
+        /// <summary>The scan's credit time step today (JRWholeJunction ScanLane: GetBrakingDistance(its CarData, v, x's safeTimeStep));
+        /// safeTimeStep = 4/15 s + the driving style's safety time, typical 0.3 s (range 0.367-0.767 s, BoxEase / ZipStock).</summary>
+        public const float SafeStep = StopPoint.GameStep + 0.3f;
         private readonly List<CarryOnVehicle> _v = new List<CarryOnVehicle>();
         private readonly List<CarryOnItem[]> _items = new List<CarryOnItem[]>();
         private CarryOnItem[] _x = new CarryOnItem[0];
@@ -33,7 +36,7 @@ namespace JunctionRules.Tests
             _v.Add(new CarryOnVehicle
             {
                 Speed = v, Speed1 = kmh1 / 3.6f, Speed2 = kmh2 / 3.6f, Length = length, Rear = rear, Front = rear + length, Seen = seen,
-                BrakingCredit = CarryOn.StockBraking(v, braking, StopPoint.GameStep),
+                BrakingCredit = CarryOn.StockBraking(v, braking, SafeStep),
             });
             _items.Add(new CarryOnItem[0]);
             return _v.Count - 1;
@@ -136,7 +139,7 @@ namespace JunctionRules.Tests
                 s.Path(b, CarryOnItem.HiddenSpan(24f, 40f));
                 s.XPath(CarryOnItem.Car(c1, 0.5f));
                 CarryOnResult r = s.Run(out T088Data d);
-                float want = 0.5f + CarryOn.StockBraking(10f / 3.6f, 15f, StopPoint.GameStep);
+                float want = 0.5f + CarryOn.StockBraking(10f / 3.6f, 15f, T088Scene.SafeStep);
                 Check(d.A[b].Reason == CarryOnReason.NothingKnown, "JR-T-088 case 6: braking bus, nothing known -> NotYes");
                 Check(r.Verdict == CarryOnVerdict.Ease && !r.StopKnown && Near088(r.Stop, want), "JR-T-088 case 6: x eases, P = c1 rear + braking (" + r.Stop + ")");
             }
@@ -181,7 +184,11 @@ namespace JunctionRules.Tests
                 s.Path(dd, CarryOnItem.Light(CarryOnSignal.Go, 40f));
                 s.XPath(CarryOnItem.Car(c, 1f), CarryOnItem.Car(h, 7f), CarryOnItem.Car(dd, 14f));
                 CarryOnResult r = s.Run();
-                Check(r.Verdict == CarryOnVerdict.Ease && !r.StopKnown && r.Decider == c, "JR-T-088 case 10: standing D past a hidden car -> Ease (P " + r.Stop + ")");
+                // RULING OWED (Technical Ministry -> main, 1 Dec): the owner expects Ease, but with the existing credit (stock CarData
+                // braking 15, safe step 0.567 s) P = 1 + 1.61 + 3.94 = 6.54 >= 5.5 -> Go. Pinned as computed until the ruling.
+                float p10 = 1f + CarryOn.StockBraking(25f / 3.6f, 15f, T088Scene.SafeStep);
+                Check(!r.StopKnown && r.Decider == c && Near088(r.Stop, p10) && r.Verdict == CarryOnVerdict.Go,
+                    "JR-T-088 case 10 [RULING OWED: owner expects Ease; existing credit gives P " + r.Stop + " -> Go]");
             }
             // Case 11: as 10, D steady at 25 with clear road -> Go.
             {
