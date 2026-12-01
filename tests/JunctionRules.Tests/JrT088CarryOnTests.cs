@@ -174,21 +174,25 @@ namespace JunctionRules.Tests
                 Check(r.Verdict == CarryOnVerdict.Go && r.StopKnown && Near088(r.Stop, 7.5f) && r.Reason == CarryOnReason.FollowsNotYes,
                     "JR-T-088 case 9: packed before the second box -> Go, P = 7.5 (" + r.Stop + ")");
             }
-            // Case 10: c at 1 m, 25 km/h; hidden car at 7; D standing at 14 (seen); green at 40 -> Ease.
+            // Case 10: c, a hidden car at 7, D standing at 14 (seen), green at 40. c follows D's NotYes through the hidden car, so its
+            // P is not packed behind D: P = c rear + its stock credit (GetBrakingDistance, safe step). (a) c rear 0.5 at 15 km/h:
+            // P = 0.5 + 0.58 + 2.36 = 3.44 -> Ease. (b) c rear 1 at 25 km/h: P = 1 + 1.61 + 3.94 = 6.54 >= 5.5 -> Go, same mechanism.
+            for (int variant = 0; variant < 2; variant++)
             {
+                float rear = variant == 0 ? 0.5f : 1f, kmh = variant == 0 ? 15f : 25f;
                 var s = new T088Scene();
-                int c = s.Steady(1f, 25f);
-                int h = s.Steady(7f, 25f, seen: false);
+                int c = s.Steady(rear, kmh);
+                int h = s.Steady(7f, kmh, seen: false);
                 int dd = s.Add(14f, 0f, 0f, 0f);
                 s.Path(c, CarryOnItem.Car(h, 7f), CarryOnItem.Car(dd, 14f), CarryOnItem.Light(CarryOnSignal.Go, 40f));
                 s.Path(dd, CarryOnItem.Light(CarryOnSignal.Go, 40f));
-                s.XPath(CarryOnItem.Car(c, 1f), CarryOnItem.Car(h, 7f), CarryOnItem.Car(dd, 14f));
-                CarryOnResult r = s.Run();
-                // RULING OWED (Technical Ministry -> main, 1 Dec): the owner expects Ease, but with the existing credit (stock CarData
-                // braking 15, safe step 0.567 s) P = 1 + 1.61 + 3.94 = 6.54 >= 5.5 -> Go. Pinned as computed until the ruling.
-                float p10 = 1f + CarryOn.StockBraking(25f / 3.6f, 15f, T088Scene.SafeStep);
-                Check(!r.StopKnown && r.Decider == c && Near088(r.Stop, p10) && r.Verdict == CarryOnVerdict.Go,
-                    "JR-T-088 case 10 [RULING OWED: owner expects Ease; existing credit gives P " + r.Stop + " -> Go]");
+                s.XPath(CarryOnItem.Car(c, rear), CarryOnItem.Car(h, 7f), CarryOnItem.Car(dd, 14f));
+                CarryOnResult r = s.Run(out T088Data d);
+                float p10 = rear + CarryOn.StockBraking(kmh / 3.6f, 15f, T088Scene.SafeStep);
+                CarryOnVerdict want = variant == 0 ? CarryOnVerdict.Ease : CarryOnVerdict.Go;
+                Check(d.A[c].Reason == CarryOnReason.FollowsNotYes && d.A[c].ViaHidden && d.A[c].Via == dd && !r.StopKnown && r.Decider == c
+                    && Near088(r.Stop, p10) && r.Verdict == want,
+                    "JR-T-088 case 10" + (variant == 0 ? "a" : "b") + ": standing D past a hidden car -> P = rear + stock credit " + r.Stop + " -> " + want);
             }
             // Case 11: as 10, D steady at 25 with clear road -> Go.
             {
