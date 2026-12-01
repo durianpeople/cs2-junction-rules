@@ -74,17 +74,34 @@ namespace JunctionRules.Stage2
                 if (Exit < 0 || !Current->TryGetComponent(vehicle, out CarCurrentLane cl)) return false;
                 FixedKeys o = default;
                 o.Push(Key(cl.m_Lane));
-                if (Nav->TryGetBuffer(vehicle, out DynamicBuffer<CarNavigationLane> nav))
+                bool hasNav = Nav->TryGetBuffer(vehicle, out DynamicBuffer<CarNavigationLane> nav);
+                int len = hasNav ? nav.Length : -1;
+                if (hasNav)
                 {
-                    int n = nav.Length < OtherLanes ? nav.Length : OtherLanes;
+                    int n = len < OtherLanes ? len : OtherLanes;
                     for (int i = 0; i < n; i++) o.Push(Key(nav[i].m_Lane));
                 }
+                if (Torn(Current, Nav, vehicle, cl.m_Lane, len)) return false;   // review F3: a torn read follows
                 if (PathFollow.Compare(ref X, Exit, ref o) != PathFollowKind.Leaves) return false;
                 Diverged++;
                 return true;
             }
 
             private long Key(Entity lane) => Owners->TryGetComponent(lane, out Owner ow) ? OwnerKey(ow.m_Owner) : 0L;
+        }
+
+        /// <summary>
+        /// JR-T-088 review F3: the other vehicle's lanes are read while its own job may write them, so a torn read could give a
+        /// FALSE leave (a car still on the car's path ignored for one update, the car may enter the box). Re-read after the nav
+        /// loop: its current lane differs from <paramref name="lane"/> or its nav buffer length from <paramref name="navLength"/>
+        /// (-1 = no buffer) = torn, the caller treats it as following. Cannot catch every write order; the consequence is one
+        /// self-correcting update. Burst-safe: no managed allocations.
+        /// </summary>
+        private static unsafe bool Torn(ComponentLookup<CarCurrentLane>* current, BufferLookup<CarNavigationLane>* navs, Entity vehicle, Entity lane, int navLength)
+        {
+            if (!current->TryGetComponent(vehicle, out CarCurrentLane again) || again.m_Lane != lane) return true;
+            int len = navs->TryGetBuffer(vehicle, out DynamicBuffer<CarNavigationLane> nav) ? nav.Length : -1;
+            return len != navLength;
         }
 
         /// <summary>
@@ -182,7 +199,8 @@ namespace JunctionRules.Stage2
                 if (!m_FollowCurrent->TryGetComponent(v, out CarCurrentLane cl) || cl.m_Lane == Entity.Null) continue;
                 float front = feed.GetVehicle(s).Front;
                 bool hasNav = m_FollowNav->TryGetBuffer(v, out DynamicBuffer<CarNavigationLane> nav);
-                int n = hasNav ? (nav.Length < OtherLanes ? nav.Length : OtherLanes) : 0;
+                int navLen = hasNav ? nav.Length : -1;   // review F3: the length as first read
+                int n = hasNav ? (navLen < OtherLanes ? navLen : OtherLanes) : 0;
                 // its current lane: the road left on it
                 float d = 0f;
                 if (curves.TryGetComponent(cl.m_Lane, out Curve cc)) d = math.abs(cl.m_CurvePosition.z - cl.m_CurvePosition.x) * cc.m_Length;
@@ -203,6 +221,8 @@ namespace JunctionRules.Stage2
                     if (!left) continue;   // follows the car's path as far as it is read
                     leaveAt = front + d;
                 }
+                // JR-T-088 review F3: a torn read (lane or nav changed meanwhile) is not fed as leaving
+                if (Torn(m_FollowCurrent, m_FollowNav, v, cl.m_Lane, navLen)) continue;
                 float at = front + d;
                 if (leaveAt > sightEnd || !scan.FeedLeave(vi, vv, leaveAt)) continue;
                 bool full = false;

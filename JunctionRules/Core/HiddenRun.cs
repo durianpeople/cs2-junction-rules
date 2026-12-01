@@ -15,10 +15,12 @@ namespace JunctionRules.Core
     {
         /// <summary>Metres between two sampled road points.</summary>
         public const float Step = 5f;
-        /// <summary>Most points along the car's path (the 100 m sight + the first point at the box exit).</summary>
-        public const int MaxPathPoints = 24;
-        /// <summary>Most points along all vehicles' own paths together (one decision).</summary>
-        public const int MaxOwnPoints = 24;
+        /// <summary>Most points along the car's path: the sight radius (<see cref="RoomScan.LookPastSightMetres"/>, 200 m) at
+        /// <see cref="Step"/> + 2 (the first point at the box exit and one spare) = 42. Perf stays bounded: with
+        /// <see cref="MaxOwnPoints"/> at most 84 PointSeen lines per decision, and only CarryOnDecides with an eye reads them.</summary>
+        public const int MaxPathPoints = (int)(RoomScan.LookPastSightMetres / Step) + 2;
+        /// <summary>Most points along all vehicles' own paths together (one decision), as <see cref="MaxPathPoints"/>.</summary>
+        public const int MaxOwnPoints = MaxPathPoints;
 
         /// <summary>Where the next point is taken (scan m).</summary>
         public float Next;

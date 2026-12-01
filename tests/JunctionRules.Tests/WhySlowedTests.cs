@@ -177,7 +177,7 @@ namespace JunctionRules.Tests
                 long car = JunctionWatch.Key(i, 1);
                 if (WhySlot.ShouldWrite(JunctionWatch.Key(4321, 1), car)) WhySlot.Write(ref store, 1, car, in r, 1f, 0f, 0f, 1f, 0, 0);
             }
-            Check(store.Writes == 18 && store.Data[WhySlot.Car] == JunctionWatch.Key(4321, 1), "one tracked car among 5000: exactly one write, that car");
+            Check(store.Writes == WhySlot.Length && store.Data[WhySlot.Car] == JunctionWatch.Key(4321, 1), "one tracked car among 5000: exactly one write, that car");
             // tracking choice: the selection wins
             Check(WhyHandoff.Choose(WhyCar, WhyCar2, out string src) == WhyCar && src == "selection", "selected vehicle wins over the API car");
             Check(WhyHandoff.Choose(0, WhyCar2, out src) == WhyCar2 && src == "api", "nothing selected: the API car");
