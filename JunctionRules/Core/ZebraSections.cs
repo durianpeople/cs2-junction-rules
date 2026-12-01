@@ -1389,8 +1389,7 @@ namespace JunctionRules.Core
             m_Feed.Build(m_ZoneS, m_ZoneE, m_ZoneK, sightEnd);
             CarryOnScene scene = default;   // the ZebraSections lint: no 'new' in this file
             scene.SightEnd = sightEnd; scene.WalkingPace = WalkingPace; scene.Margin = 0f; scene.XLength = Needed;
-            scene.XItemStart = 0; scene.XItemCount = m_Feed.ItemCount;
-            // TODO(step 4): signals, give-ways, zebras on other paths, Hidden spans
+            scene.XItemStart = 0; scene.XItemCount = m_Feed.SharedCount;   // JR-T-088 step 4a: x reads only the shared items
             CarryOnResult r = CarryOn.Decide(in scene, ref m_Feed);
             CarryOnVerdict verdict = r.Verdict;
             if (verdict == CarryOnVerdict.Go && !r.Unlimited && r.Decider >= 0 && EaseExtra > 0f && r.Stop < Needed + EaseExtra
@@ -1413,6 +1412,34 @@ namespace JunctionRules.Core
             // JR-T-088 step 3d: the why readout's room short by (MinRoomPredicted) is the decider's stop point
             if (r.Stop < m_MinPred) { m_MinPred = r.Stop; m_MinPredIndex = di; m_MinPredVersion = dv; m_MinPredQueued = false; }
         }
+
+        /// <summary>
+        /// JR-T-088 step 4 (Systems feed): the vehicle named <paramref name="index"/> / <paramref name="version"/> (already read)
+        /// leaves the car's path at <paramref name="leaveAt"/> (scan m); its own-path items follow (<see cref="FeedOwn"/>). False =
+        /// not read / not carry-on mode.
+        /// </summary>
+        public bool FeedLeave(int index, int version, float leaveAt)
+        {
+            if (!CarryOnMode) return false;
+            int slot = m_Feed.FindCar(index, version);
+            if (slot < 0) return false;
+            m_Feed.SetLeave(slot, leaveAt);
+            return true;
+        }
+
+        /// <summary>JR-T-088 step 4: an item on that vehicle's own path past its leave point (scan m along its own path).</summary>
+        public bool FeedOwn(int index, int version, CarryOnItem item)
+        {
+            if (!CarryOnMode) return false;
+            int slot = m_Feed.FindCar(index, version);
+            return slot >= 0 && m_Feed.AddOwn(slot, item);
+        }
+
+        /// <summary>JR-T-088 step 4: an item on the car's own path every vehicle following it reads (a hidden span).</summary>
+        public bool FeedShared(CarryOnItem item) => CarryOnMode && m_Feed.AddShared(item);
+
+        /// <summary>JR-T-088 step 4 (tests / probe): the carry-on feed as read so far.</summary>
+        public readonly CarryOnFeed Feed => m_Feed;
 
         /// <summary>JR-T-088: a vehicle the sight tests hid (not seen by the car), still on its path within the sight distance: CarryOn reads it for the vehicles behind it.</summary>
         private void FeedHidden(float rear, float len, float credit, float speed, float stop, int index, int version)

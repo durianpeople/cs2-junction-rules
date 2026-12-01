@@ -38,31 +38,96 @@ namespace JunctionRules.Core
     {
         public CarryOnVehicle V;
         public int Index, Version;
+        /// <summary>
+        /// JR-T-088 step 4: its own path leaves x's path at <see cref="LeaveAt"/> (scan metres): x's items from there on are
+        /// not on its path; its own-path items (<see cref="CarryOnFeed.AddOwn"/>) follow instead. False = it follows x's path.
+        /// </summary>
+        public bool Leaves;
+        public float LeaveAt;
     }
 
     /// <summary>
     /// JR-T-088 step 3b: the vehicles (seen or not), fixed red / amber stop lines and no-stop zones a box room scan read, in
     /// scan coordinates (metres past the box's far edge). <see cref="Build"/> turns them into CarryOn items sorted by
     /// position; the vehicles are exposed far to near (index 0 = the furthest read) so the fixed-point passes settle in one
-    /// pass on a plain queue. x (the car) reads every item. Open point (digest): at most <see cref="MaxCars"/> vehicles and
-    /// <see cref="MaxLights"/> lights; a further vehicle sets <see cref="Overflow"/> (the rest of the road counts as hidden).
+    /// pass on a plain queue. x (the car) reads the shared items (<see cref="SharedCount"/>). Open point (digest): at most
+    /// <see cref="MaxCars"/> vehicles and <see cref="MaxLights"/> lights; a further vehicle sets <see cref="Overflow"/> (the
+    /// rest of the road counts as hidden).
+    /// JR-T-088 step 4a (per-vehicle ranges): the items along x's path are SHARED (one sorted list; a vehicle that follows
+    /// x's path reads from the first item ahead of it to the end of the shared list). A vehicle whose own path leaves x's
+    /// (<see cref="SetLeave"/>) gets its OWN contiguous range after the shared list: a copy of the shared items ahead of it
+    /// before the leave point (clear / hidden spans cut there), its own-path items (<see cref="AddOwn"/>: signals, stop /
+    /// give-way lines, zebras, boxes, junctions, hidden spans, positions continuing along its own path) and its seen-clear
+    /// front gap, sorted. Fixed slots: <see cref="MaxItems"/> items in all, <see cref="MaxOwn"/> own items; a copy that
+    /// does not fit is cut at the leave point (<see cref="OwnDropped"/>: the rest of its path is not known, as a hidden span).
     /// </summary>
     public struct CarryOnFeed : ICarryOnData
     {
         public const int MaxCars = CarryOnSlots<CarryOnFeedCar>.Capacity;
         public const int MaxLights = 4;
-        public const int MaxItems = 2 * CarryOnSlots<CarryOnItem>.Capacity;
+        public const int MaxItems = 4 * CarryOnSlots<CarryOnItem>.Capacity;
+        /// <summary>JR-T-088 step 4a: own-path items (all vehicles together).</summary>
+        public const int MaxOwn = CarryOnSlots<CarryOnItem>.Capacity;
 
         private CarryOnSlots<CarryOnFeedCar> m_Cars;   // read order (nearest first)
         private CarryOnSlots<CarryOnAnswer> m_Answers; // exposed order (furthest first)
-        private CarryOnSlots<CarryOnItem> m_ItemsA, m_ItemsB;
+        private CarryOnSlots<CarryOnItem> m_ItemsA, m_ItemsB, m_ItemsC, m_ItemsD;
+        private CarryOnSlots<CarryOnItem> m_Own;       // own-path items; Vehicle = the owner's read slot
+        private CarryOnSlots<CarryOnItem> m_Shared;    // extra shared items on x's path (hidden spans, 4c)
         private float m_L0, m_L1, m_L2, m_L3;
-        private int m_CarN, m_LightN, m_ItemN;
+        private int m_CarN, m_LightN, m_ItemN, m_OwnN, m_SharedExtraN, m_SharedN;
         /// <summary>A vehicle was read with every slot full: the road past the last one kept counts as hidden.</summary>
         public bool Overflow;
+        /// <summary>JR-T-088 step 4a (probe): own-path items dropped (pool full) and own ranges cut at the leave point (items full).</summary>
+        public int OwnDropped;
 
         public readonly int CarCount => m_CarN;
         public readonly int ItemCount => m_ItemN;
+        /// <summary>JR-T-088 step 4a: the shared items (x's path) are 0..SharedCount-1; x reads only these.</summary>
+        public readonly int SharedCount => m_SharedN;
+        public readonly int OwnCount => m_OwnN;
+
+        /// <summary>JR-T-088 step 4a: the read slot (0 = nearest read) of the vehicle named <paramref name="index"/> / <paramref name="version"/>; -1 = not read.</summary>
+        public readonly int FindCar(int index, int version)
+        {
+            if (index == 0 && version == 0) return -1;
+            for (int r = 0; r < m_CarN; r++) if (m_Cars[r].Index == index && m_Cars[r].Version == version) return r;
+            return -1;
+        }
+
+        /// <summary>JR-T-088 step 4a: read slot <paramref name="slot"/>'s own path leaves x's path at <paramref name="at"/> (scan m).</summary>
+        public void SetLeave(int slot, float at)
+        {
+            if (slot < 0 || slot >= m_CarN) return;
+            CarryOnFeedCar c = m_Cars[slot];
+            c.Leaves = true;
+            c.LeaveAt = at;
+            m_Cars[slot] = c;
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4a: an item on read slot <paramref name="slot"/>'s own path past its leave point (any kind but Vehicle;
+        /// position continuing along its own path in scan m). False = pool full (<see cref="OwnDropped"/>) or a bad slot / kind.
+        /// </summary>
+        public bool AddOwn(int slot, CarryOnItem it)
+        {
+            if (slot < 0 || slot >= m_CarN || it.Kind == CarryOnItemKind.Vehicle) return false;
+            if (m_OwnN >= MaxOwn) { OwnDropped++; return false; }
+            it.Vehicle = slot;
+            m_Own[m_OwnN++] = it;
+            return true;
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4a/4c: an extra item on x's path every vehicle following it reads (a hidden span, a control). At most
+        /// <see cref="MaxOwn"/>; false = full (the caller treats the rest as not read).
+        /// </summary>
+        public bool AddShared(CarryOnItem it)
+        {
+            if (it.Kind == CarryOnItemKind.Vehicle || m_SharedExtraN >= MaxOwn) return false;
+            m_Shared[m_SharedExtraN++] = it;
+            return true;
+        }
 
         /// <summary>A vehicle read at <paramref name="rear"/> (m). False = no slot left (<see cref="Overflow"/>).</summary>
         public bool AddCar(float rear, float length, float credit, float speed, bool seen, int index, int version)
@@ -123,8 +188,53 @@ namespace JunctionRules.Core
 
         private void SetItem(int k, CarryOnItem it)
         {
-            if (k < CarryOnSlots<CarryOnItem>.Capacity) m_ItemsA[k] = it;
-            else m_ItemsB[k - CarryOnSlots<CarryOnItem>.Capacity] = it;
+            const int C = CarryOnSlots<CarryOnItem>.Capacity;
+            if (k < C) m_ItemsA[k] = it;
+            else if (k < 2 * C) m_ItemsB[k - C] = it;
+            else if (k < 3 * C) m_ItemsC[k - 2 * C] = it;
+            else m_ItemsD[k - 3 * C] = it;
+        }
+
+        /// <summary>Stable insertion sort of items lo..hi-1 by position (nearest first).</summary>
+        private void SortItems(int lo, int hi)
+        {
+            for (int k = lo + 1; k < hi; k++)
+            {
+                CarryOnItem it = GetItem(k);
+                int j = k - 1;
+                while (j >= lo && GetItem(j).A > it.A) { SetItem(j + 1, GetItem(j)); j--; }
+                SetItem(j + 1, it);
+            }
+        }
+
+        /// <summary>The first item of lo..hi-1 ahead of vehicle <paramref name="self"/> (a vehicle past its rear, a span reaching past its front, anything else at / past its front); hi = none.</summary>
+        private readonly int FirstAhead(int lo, int hi, int self, in CarryOnVehicle v)
+        {
+            for (int k = lo; k < hi; k++)
+            {
+                CarryOnItem it = GetItem(k);
+                if (it.Kind == CarryOnItemKind.Vehicle) { if (it.Vehicle != self && it.A > v.Rear) return k; }
+                else if (it.Kind == CarryOnItemKind.Hidden ? it.B > v.Front : !(it.A < v.Front)) return k;
+            }
+            return hi;
+        }
+
+        /// <summary>
+        /// The end of the seen-clear stretch in front of vehicle <paramref name="self"/> over items lo..hi-1 (the nearest thing
+        /// ahead, else <paramref name="end"/>), skipping item <paramref name="skip"/> (the tail span).
+        /// </summary>
+        private readonly float ClearEnd(int lo, int hi, int skip, int self, in CarryOnVehicle v, float end)
+        {
+            float next = end;
+            for (int k = lo; k < hi; k++)
+            {
+                if (k == skip) continue;
+                CarryOnItem it = GetItem(k);
+                if (it.Kind == CarryOnItemKind.ClearTo) continue;
+                bool ahead = it.Kind == CarryOnItemKind.Vehicle ? it.Vehicle != self && it.A > v.Rear : it.B > v.Front;
+                if (ahead && it.A < next) next = it.A;
+            }
+            return next;
         }
 
         /// <summary>
@@ -157,56 +267,96 @@ namespace JunctionRules.Core
                 PutItem(zoneK[z] == RoomScan.ZoneZebra ? CarryOnItem.ZebraAt(a, b, false) : CarryOnItem.BoxAt(a, b));
                 if (b > far) far = b;
             }
+            for (int s = 0; s < m_SharedExtraN; s++)   // JR-T-088 step 4: hidden spans / controls on x's path
+            {
+                CarryOnItem it = m_Shared[s];
+                PutItem(it);
+                if (it.B > far) far = it.B;
+            }
             float end = sightEnd > far ? sightEnd : far;
+            int tail = m_ItemN;
             PutItem(Overflow ? CarryOnItem.HiddenSpan(far, end) : CarryOnItem.Clear(far, end));
             // Owner ruling 1 Dec (clear-road branch): the stretch directly in front of a SEEN vehicle up to the next thing read
             // (or the sight end) is seen clear road: a ClearTo item there. The scan feeds every vehicle on the path within sight
             // (hidden ones too), so nothing stands in that gap. Put last: with every item slot full a gap is the one dropped.
+            // JR-T-088 step 4a: a vehicle that leaves x's path gets its gap in its own range (below).
             int fixedN = m_ItemN;
             for (int r = 0; r < n; r++)
             {
                 CarryOnVehicle v = m_Cars[r].V;
-                if (!v.Seen || !(v.Front < end)) continue;
-                float next = end;
-                int self = n - 1 - r;
-                for (int k = 0; k < fixedN - 1; k++)   // the last fixed item is the tail span (from far)
-                {
-                    CarryOnItem it = GetItem(k);
-                    bool ahead = it.Kind == CarryOnItemKind.Vehicle ? it.Vehicle != self && it.A > v.Rear : it.B > v.Front;
-                    if (ahead && it.A < next) next = it.A;
-                }
+                if (m_Cars[r].Leaves || !v.Seen || !(v.Front < end)) continue;
+                float next = ClearEnd(0, fixedN, tail, n - 1 - r, in v, end);
                 if (next > v.Front && next < end + 0.001f && !(far <= v.Front)) PutItem(CarryOnItem.Clear(v.Front, next));
             }
-            // stable insertion sort by position (nearest first)
-            for (int k = 1; k < m_ItemN; k++)
-            {
-                CarryOnItem it = GetItem(k);
-                int j = k - 1;
-                while (j >= 0 && GetItem(j).A > it.A) { SetItem(j + 1, GetItem(j)); j--; }
-                SetItem(j + 1, it);
-            }
+            SortItems(0, m_ItemN);
+            m_SharedN = m_ItemN;
             for (int r = 0; r < n; r++)
             {
                 CarryOnFeedCar c = m_Cars[r];
-                int self = n - 1 - r;
-                int start = m_ItemN;
-                for (int k = 0; k < m_ItemN; k++)
-                {
-                    CarryOnItem it = GetItem(k);
-                    if (it.Kind == CarryOnItemKind.Vehicle) { if (it.Vehicle != self && it.A > c.V.Rear) { start = k; break; } }
-                    else if (!(it.A < c.V.Front)) { start = k; break; }
-                }
+                int start = FirstAhead(0, m_SharedN, n - 1 - r, in c.V);
                 c.V.ItemStart = start;
-                c.V.ItemCount = m_ItemN - start;
+                c.V.ItemCount = m_SharedN - start;
                 m_Cars[r] = c;
             }
+            for (int r = 0; r < n; r++) if (m_Cars[r].Leaves) BuildOwn(r, end);
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4a: read slot <paramref name="r"/>'s own range after the shared list: the shared items ahead of it
+        /// before its leave point (clear / hidden spans cut there), its own-path items and its seen-clear front gap, sorted.
+        /// When the range does not fit, the shared range is cut at the leave point instead (<see cref="OwnDropped"/>).
+        /// </summary>
+        private void BuildOwn(int r, float end)
+        {
+            CarryOnFeedCar c = m_Cars[r];
+            int self = m_CarN - 1 - r;
+            float leave = c.LeaveAt;
+            int s0 = c.V.ItemStart, s1 = s0;
+            while (s1 < m_SharedN && GetItem(s1).A < leave) s1++;
+            int own = 0;
+            for (int o = 0; o < m_OwnN; o++) if (m_Own[o].Vehicle == r) own++;
+            int need = (s1 - s0) + own + 1;
+            if (m_ItemN + need > MaxItems)
+            {
+                OwnDropped++;
+                c.V.ItemCount = s1 - s0;                  // what lies past the leave point is not known
+                m_Cars[r] = c;
+                return;
+            }
+            int lo = m_ItemN;
+            for (int k = s0; k < s1; k++)
+            {
+                CarryOnItem it = GetItem(k);
+                if ((it.Kind == CarryOnItemKind.ClearTo || it.Kind == CarryOnItemKind.Hidden) && it.B > leave) it.B = leave;
+                PutItem(it);
+            }
+            for (int o = 0; o < m_OwnN; o++)
+            {
+                CarryOnItem it = m_Own[o];
+                if (it.Vehicle != r) continue;
+                it.Vehicle = -1;
+                PutItem(it);
+            }
+            int hi = m_ItemN;
+            if (c.V.Seen && c.V.Front < end)
+            {
+                float next = ClearEnd(lo, hi, -1, self, in c.V, end);
+                if (next > c.V.Front) PutItem(CarryOnItem.Clear(c.V.Front, next));
+            }
+            SortItems(lo, m_ItemN);
+            c.V.ItemStart = lo;
+            c.V.ItemCount = m_ItemN - lo;
+            m_Cars[r] = c;
         }
 
         // ---- ICarryOnData (vehicles far to near) ----
         public readonly int VehicleCount => m_CarN;
         public readonly CarryOnVehicle GetVehicle(int i) => m_Cars[m_CarN - 1 - i].V;
         public readonly CarryOnItem GetItem(int k)
-            => k < CarryOnSlots<CarryOnItem>.Capacity ? m_ItemsA[k] : m_ItemsB[k - CarryOnSlots<CarryOnItem>.Capacity];
+        {
+            const int C = CarryOnSlots<CarryOnItem>.Capacity;
+            return k < C ? m_ItemsA[k] : k < 2 * C ? m_ItemsB[k - C] : k < 3 * C ? m_ItemsC[k - 2 * C] : m_ItemsD[k - 3 * C];
+        }
         public readonly CarryOnAnswer GetAnswer(int i) => m_Answers[i];
         public void SetAnswer(int i, CarryOnAnswer a) => m_Answers[i] = a;
     }

@@ -174,6 +174,8 @@ namespace JunctionRules.Core
         public int Asked;
         /// <summary>Sight lines tested (one per target end within the radius, until one is clear; one per point).</summary>
         public int Lines;
+        /// <summary>JR-T-088 step 4a (probe): road points asked (<see cref="PointSeen{TB,TM}"/>).</summary>
+        public int PointsAsked;
         /// <summary>Building line tests asked (only for lines no vehicle blocks).</summary>
         public int BuildingTests;
         /// <summary>Moving-object line tests asked (only for lines no kept footprint blocks).</summary>
@@ -351,6 +353,30 @@ namespace JunctionRules.Core
             }
             else HiddenBuildingCount++;
             return why;
+        }
+
+        /// <summary>
+        /// JR-T-088 step 4a: the sight point test for a ROAD point (<paramref name="x"/>, <paramref name="z"/>): one sight line
+        /// (<see cref="Line{TB,TM}"/>: kept footprints, the moving tree, buildings) with the tier rule of a car-sized target.
+        /// Returns <see cref="Seen"/>, <see cref="Beyond"/> (outside the radius; no line drawn), <see cref="HiddenByVehicle"/>
+        /// or <see cref="HiddenByBuilding"/>. A vehicle named <paramref name="ignoreIndex"/> / <paramref name="ignoreVersion"/>
+        /// (e.g. the one standing on the point) never hides it; 0 / 0 = none. No eye: <see cref="Seen"/> (read as stock).
+        /// Cost: one line = up to <see cref="MaxBlockers"/> footprint tests + one budgeted moving-tree walk + one building test.
+        /// A moving walk cut by its budget reads the point as hidden by a vehicle (the cautious side for road).
+        /// Does not count in <see cref="Asked"/> / the hidden counts (vehicle reads); counts <see cref="PointsAsked"/> and
+        /// <see cref="Lines"/>.
+        /// </summary>
+        public byte PointSeen<TB, TM>(ref TB buildings, ref TM moving, float x, float z, int ignoreIndex, int ignoreVersion)
+            where TB : struct, ISightTest where TM : struct, IMovingSight
+        {
+            if (!m_Eye) return Seen;
+            PointsAsked++;
+            if (!Within(x, z)) return Beyond;
+            int minTier = VehicleTier.MinHider(ViewerTier, VehicleTier.AsTarget(VehicleTier.Car), AllBlock);
+            int cuts = BudgetCuts;
+            byte why = Line(ref buildings, ref moving, x, z, ignoreIndex, ignoreVersion, minTier, out _, out _);
+            // a moving walk cut short by its budget: the point is not known to be clear (cautious for a road point: hidden)
+            return why == Seen && BudgetCuts != cuts ? HiddenByVehicle : why;
         }
 
         /// <summary>As <see cref="Look{TB,TM}"/> without the occluder: true = seen.</summary>

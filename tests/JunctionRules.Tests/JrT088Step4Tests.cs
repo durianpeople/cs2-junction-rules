@@ -1,0 +1,110 @@
+// JR-T-088 step 4 (owner's carry-on rule, 1 Dec 2026): other vehicles' own paths (controls past the point they leave x's
+// path) and hidden spans along the road. 4a: the pure feed support (per-vehicle own ranges) and SightView.PointSeen.
+using System;
+using JunctionRules.Core;
+
+namespace JunctionRules.Tests
+{
+    internal static partial class Program
+    {
+        private static CarryOnScene T88S4Scene(in CarryOnFeed f, float sightEnd = 100f)
+        {
+            CarryOnScene s = default;
+            s.SightEnd = sightEnd;
+            s.WalkingPace = StopPoint.DefaultWalkingPace;
+            s.Margin = RoomScan.DefaultMargin;
+            s.XLength = 4.2f;
+            s.XItemStart = 0;
+            s.XItemCount = f.SharedCount;
+            return s;
+        }
+
+        private static void JrT088Step4FeedTests()
+        {
+            WaitingSpots none = default;
+            // ---- a car that leaves x's path at 20 m: its own red at 40 m stops it (packed P), x reads only the shared items
+            CarryOnFeed f = default;
+            f.AddCar(0f, 4.5f, 2f, 8f, true, 11, 1);
+            int slot = f.FindCar(11, 1);
+            f.SetLeave(slot, 20f);
+            bool own = f.AddOwn(slot, CarryOnItem.Light(CarryOnSignal.Stop, 40f));
+            f.Build(none, none, none, 100f);
+            Check(slot == 0 && own && f.FindCar(12, 1) == -1 && f.FindCar(0, 0) == -1 && f.OwnCount == 1 && f.OwnDropped == 0,
+                "JR-T-088 4a feed: FindCar names the read slot (-1 = not read), AddOwn keeps an own-path item");
+            bool xOnlyShared = true;
+            for (int k = 0; k < f.SharedCount; k++) if (f.GetItem(k).Kind == CarryOnItemKind.Signal) xOnlyShared = false;
+            CarryOnVehicle v = f.GetVehicle(0);
+            bool redInOwn = false;
+            for (int k = v.ItemStart; k < v.ItemStart + v.ItemCount; k++)
+                if (f.GetItem(k).Kind == CarryOnItemKind.Signal && T88Near(f.GetItem(k).A, 40f)) redInOwn = true;
+            Check(xOnlyShared && redInOwn && v.ItemStart >= f.SharedCount && f.ItemCount > f.SharedCount,
+                "JR-T-088 4a feed: own items sit in the leaving car's own range after the shared list; x's range (0..SharedCount) has none");
+            CarryOnScene sc = T88S4Scene(f);
+            CarryOnResult r = CarryOn.Decide(in sc, ref f);
+            CarryOnAnswer a = f.GetAnswer(0);
+            Check(a.Kind == CarryOnAnswerKind.NotYes && a.Reason == CarryOnReason.RedLight && a.StopKnown && T88Near(a.Stop, 35.5f)
+                && r.Verdict == CarryOnVerdict.Go && !r.Unlimited && T88Near(r.Stop, 35.5f),
+                "JR-T-088 4a: red on its own path after leaving x's path -> NotYes with packed P (40 - 4.5); x has the room -> Go");
+
+            // ---- the same car not leaving: the own item is not read (x's path is clear to the sight end -> Yes)
+            CarryOnFeed g = default;
+            g.AddCar(0f, 4.5f, 2f, 8f, true, 11, 1);
+            g.AddOwn(0, CarryOnItem.Light(CarryOnSignal.Stop, 40f));
+            g.Build(none, none, none, 100f);
+            CarryOnScene sg = T88S4Scene(g);
+            CarryOnResult rg = CarryOn.Decide(in sg, ref g);
+            Check(g.GetAnswer(0).Kind == CarryOnAnswerKind.Yes && rg.Verdict == CarryOnVerdict.Go && rg.Unlimited,
+                "JR-T-088 4a: own items count only past a leave point (no SetLeave -> x's path decides)");
+
+            // ---- shared extras reach every follower; a hidden span right in front -> NotYes (nothing known)
+            CarryOnFeed h = default;
+            h.AddCar(0f, 4.5f, 2f, 8f, true, 11, 1);
+            bool sh = h.AddShared(CarryOnItem.HiddenSpan(4.5f, 30f));
+            h.Build(none, none, none, 100f);
+            CarryOnScene sh2 = T88S4Scene(h);
+            h.Name(0, out _, out _);
+            CarryOn.Decide(in sh2, ref h);
+            Check(sh && h.GetAnswer(0).Kind == CarryOnAnswerKind.NotYes,
+                "JR-T-088 4a: AddShared hidden span directly in front -> NotYes");
+
+            // ---- pools: bad kinds / slots refused, full pools counted
+            CarryOnFeed p = default;
+            p.AddCar(0f, 4.5f, 2f, 8f, true, 11, 1);
+            bool refusedVeh = !p.AddOwn(0, CarryOnItem.Car(3, 10f)) && !p.AddOwn(5, CarryOnItem.Stop(10f)) && !p.AddShared(CarryOnItem.Car(3, 10f));
+            int okOwn = 0, okShared = 0;
+            for (int k = 0; k < CarryOnFeed.MaxOwn + 2; k++) { if (p.AddOwn(0, CarryOnItem.Stop(30f + k))) okOwn++; if (p.AddShared(CarryOnItem.JunctionAt(10f + k))) okShared++; }
+            Check(refusedVeh && okOwn == CarryOnFeed.MaxOwn && p.OwnDropped == 2 && okShared == CarryOnFeed.MaxOwn,
+                "JR-T-088 4a feed: Vehicle items / bad slots refused; own pool full -> OwnDropped counts; shared extras capped at " + CarryOnFeed.MaxOwn);
+        }
+
+        private static void JrT088Step4SightTests()
+        {
+            var noB = default(FlagBuildings);
+            var noM = default(NoMovingSight);
+            SightView eye = SightView.Begin(100f, false);
+            Check(eye.PointSeen(ref noB, ref noM, 0f, 40f, 0, 0) == SightView.Seen && eye.PointsAsked == 0,
+                "JR-T-088 4a PointSeen: no eye -> Seen (stock reading), not counted");
+            eye.SetEye(0f, 0f);
+            Check(eye.PointSeen(ref noB, ref noM, 0f, 40f, 0, 0) == SightView.Seen
+                && eye.PointSeen(ref noB, ref noM, 0f, 150f, 0, 0) == SightView.Beyond && eye.PointsAsked == 2,
+                "JR-T-088 4a PointSeen: open road point -> Seen, past the radius -> Beyond; each ask counted");
+            SightView kept = SightView.Begin(100f, false);
+            kept.SetEye(0f, 0f);
+            kept.AddBlocker(Veh(0f, 20f, 0f, 1f, 12f), 5, 1);
+            Check(kept.PointSeen(ref noB, ref noM, 0f, 40f, 0, 0) == SightView.HiddenByVehicle
+                && kept.PointSeen(ref noB, ref noM, 30f, 0f, 0, 0) == SightView.Seen,
+                "JR-T-088 4a PointSeen: a point behind a kept lorry -> HiddenByVehicle; off its shadow -> Seen");
+            var lorry = ListMoving.Of((Veh(0f, 20f, 0f, 1f, 12f), 5, true));
+            Check(eye.PointSeen(ref noB, ref lorry, 0f, 40f, 0, 0) == SightView.HiddenByVehicle
+                && eye.PointSeen(ref noB, ref lorry, 0f, 40f, 5, 1) == SightView.Seen,
+                "JR-T-088 4a PointSeen: the moving tree hides a point; the ignored vehicle does not");
+            var walls = new FlagBuildings { AllHidden = true };
+            Check(eye.PointSeen(ref walls, ref noM, 0f, 40f, 0, 0) == SightView.HiddenByBuilding,
+                "JR-T-088 4a PointSeen: a building line -> HiddenByBuilding");
+            var spent = ListMoving.Of((Veh(50f, 50f, 0f, 1f, 12f), 5, true));
+            spent.Budget = 1; spent.Tested = 1;
+            Check(eye.PointSeen(ref noB, ref spent, 0f, 40f, 0, 0) == SightView.HiddenByVehicle,
+                "JR-T-088 4a PointSeen: a cut moving-tree walk (budget spent) -> hidden (cautious)");
+        }
+    }
+}
