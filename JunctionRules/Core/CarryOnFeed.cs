@@ -159,6 +159,24 @@ namespace JunctionRules.Core
             }
             float end = sightEnd > far ? sightEnd : far;
             PutItem(Overflow ? CarryOnItem.HiddenSpan(far, end) : CarryOnItem.Clear(far, end));
+            // Owner ruling 1 Dec (clear-road branch): the stretch directly in front of a SEEN vehicle up to the next thing read
+            // (or the sight end) is seen clear road: a ClearTo item there. The scan feeds every vehicle on the path within sight
+            // (hidden ones too), so nothing stands in that gap. Put last: with every item slot full a gap is the one dropped.
+            int fixedN = m_ItemN;
+            for (int r = 0; r < n; r++)
+            {
+                CarryOnVehicle v = m_Cars[r].V;
+                if (!v.Seen || !(v.Front < end)) continue;
+                float next = end;
+                int self = n - 1 - r;
+                for (int k = 0; k < fixedN - 1; k++)   // the last fixed item is the tail span (from far)
+                {
+                    CarryOnItem it = GetItem(k);
+                    bool ahead = it.Kind == CarryOnItemKind.Vehicle ? it.Vehicle != self && it.A > v.Rear : it.B > v.Front;
+                    if (ahead && it.A < next) next = it.A;
+                }
+                if (next > v.Front && next < end + 0.001f && !(far <= v.Front)) PutItem(CarryOnItem.Clear(v.Front, next));
+            }
             // stable insertion sort by position (nearest first)
             for (int k = 1; k < m_ItemN; k++)
             {

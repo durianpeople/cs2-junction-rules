@@ -486,7 +486,8 @@ namespace JunctionRules.Stage2
             bool holdOn = hold < currentMax;
             if (!BoxEase.RunsTest(holdOn, ease < currentMax, BoxEase.CanEase(m_Speed, spotWait, m_Stretch.Margin, safeTimeStep))) return float.MaxValue;   // JR-T-063f (review 2)
             if (!m_OwnerData.TryGetComponent(lane, out Owner owner)) return float.MaxValue;
-            // 0.4.10 (G19): room free NOW past the box, as at the line.
+            // 0.4.10 (G19): room free NOW past the box, as at the line. JR-T-088 step 3c: couldStop true = CarryOn.Decide
+            // (RoomScan.CarryOnDecides) replaces the brake-light prediction here too, as at the entry (BoxHold node / band).
             Entity keepS = m_LastBlocker;
             bool room = HasRoomPast(lane, 1f, inverse, length, math.max(0f, m_Stretch.CurveX), owner.m_Owner, self, safeTimeStep, ref carLanes, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref overlapData, ref pedestrianLanes, freeNow: true,
