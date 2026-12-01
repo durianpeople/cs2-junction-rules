@@ -152,6 +152,16 @@ namespace JunctionRules.Core
         /// look-past would have let the car in. Readout: "box proved blocked: waiting for real room".
         /// </summary>
         ProvedBlocked = 11,
+        /// <summary>
+        /// JR-T-088 (owner's carry-on rule, 1 Dec 2026): the nearest vehicle the car sees past the box does not carry on and its
+        /// stop point, packed from what is seen ahead of it (a standing vehicle, a red light), leaves the car too little room.
+        /// </summary>
+        CarryOnShort = 12,
+        /// <summary>
+        /// JR-T-088: the nearest vehicle the car sees past the box does not carry on and nothing seen ahead of it says where it
+        /// stops: it counts at its rear + its own braking distance, which leaves the car too little room.
+        /// </summary>
+        CarryOnUnknown = 13,
     }
 
     public static class WhyRules

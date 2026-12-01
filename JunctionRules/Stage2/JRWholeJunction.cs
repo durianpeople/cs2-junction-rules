@@ -984,6 +984,7 @@ namespace JunctionRules.Stage2
             // JR-T-063 (owner 27 Nov 2026, yellow boxes only): the box room tests (junction / entrance boxes, the spot re-check)
             // ask of each leader read with no visible reason ahead of it whether it could stop (RoomScan.CouldStop)
             scan.CouldStop = couldStop && scan.LookPast;
+            scan.CarryOnDecides = scan.CouldStop;   // JR-T-088 step 3b: CarryOn.Decide replaces the brake-light prediction (entry + spot re-check)
             // JR-T-071 (owner-approved 28 Nov 2026): the car's time to its box line (front bumper distance, speed): a could-stop
             // leader keeps moving that long (Core BoxEase.TravelTime / RoomScan.EaseTravelTime); no distance given = 1.10.0
             if (scan.CouldStop) scan.SetEaseTravel(easeDistance, easeSpeed);
@@ -1135,6 +1136,7 @@ namespace JunctionRules.Stage2
             if (scan.LookPast)
             {
                 if (hasEye) scan.LimitSight(read);
+                scan.ReadEnd(read);   // JR-T-088: CarryOn's known road ends where the read did
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
                 if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); }

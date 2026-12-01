@@ -570,6 +570,39 @@ namespace JunctionRules.Core
         private float m_ReasonFar;
         private bool m_HasReason;
 
+        /// <summary>
+        /// JR-T-088 step 3b (owner's carry-on rule, 1 Dec 2026): with <see cref="CouldStop"/> (a box room test with the
+        /// look-past: the entry decision and the spot re-check) Core <see cref="CarryOn.Decide{T}"/> replaces the brake-light
+        /// prediction. The scan records every vehicle it reads (seen or hidden), the red / amber stop lines and the no-stop
+        /// zones, reads on to the sight edge, and <see cref="FinishLookPast"/> decides: the car enters when nothing is seen,
+        /// the nearest seen vehicle carries on, or its stop point leaves the room; else it eases (<see cref="EaseShort"/>) or
+        /// waits (<see cref="LookPastRefusal.CarryOnShort"/> / <see cref="LookPastRefusal.CarryOnUnknown"/>). JR-T-057
+        /// ProvedBlocked, a standing vehicle queued in the box (BlockByQueued), red stop lines inside the room and the
+        /// zebra rules still block before it, as before. Off (default) = 1.13.x.
+        /// </summary>
+        public bool CarryOnDecides;
+        /// <summary>JR-T-088 (after <see cref="FinishLookPast"/>, probe / why slowed): CarryOn decided, its verdict, reason and stop point.</summary>
+        public bool CarryOnRan;
+        public CarryOnVerdict CarryOnVerdict;
+        public CarryOnReason CarryOnReason;
+        public bool CarryOnStopKnown;
+        public float CarryOnStop;
+        /// <summary>JR-T-088: what the scan read for CarryOn.</summary>
+        private CarryOnFeed m_Feed;
+        /// <summary>JR-T-088: the end of the car's known path read (<see cref="ReadEnd"/>).</summary>
+        private float m_ReadTo;
+        private bool m_HasReadTo;
+
+        /// <summary>JR-T-088: CarryOn decides this scan.</summary>
+        private readonly bool CarryOnMode => CarryOnDecides && LookPastOn;
+
+        /// <summary>JR-T-088: the scan read the car's path up to <paramref name="read"/> m past the window start (its known path ends there or the scan stopped).</summary>
+        public void ReadEnd(float read)
+        {
+            m_ReadTo = read;
+            m_HasReadTo = true;
+        }
+
         private float m_MinPred;
         private int m_MinPredIndex, m_MinPredVersion;
         /// <summary>JR-T-055: the least predicted room comes from a vehicle the car follows through the box (its refusal on a re-judge).</summary>
@@ -1074,6 +1107,7 @@ namespace JunctionRules.Core
                     m_GroupFront = rear + len;
                     m_Occupied = m_GroupOccupied + (m_GroupFront - m_GroupRear) + Spacing;
                     if (m_PackN > 0) SetPackBlock(m_PackN - 1, (m_GroupFront - m_GroupRear) + Spacing);   // JR-T-029: one packed body
+                    if (CarryOnMode) m_Feed.ExtendLast(index, version, m_GroupFront);                       // JR-T-088: one vehicle
                 }
                 ElementsJoined++;
                 if (blocks) { if (HasEye) Sight.AddBlocker(box, index, version, part); else Hide(index, version, part); }
@@ -1094,18 +1128,20 @@ namespace JunctionRules.Core
                         HiddenSeen++; HiddenByVehicle++;
                         if (OccluderIndex == 0 && OccluderVersion == 0) { OccluderIndex = oi; OccluderVersion = ov; }
                         m_GroupOpen = false;
+                        FeedHidden(rear, len, credit, speed, stop, index, version);
                         return;
                     }
                     // JR-T-040 (owner ruling 4): hidden by a building = not read either
-                    if (why == SightView.HiddenByBuilding) { HiddenSeen++; HiddenByBuilding++; m_GroupOpen = false; return; }
+                    if (why == SightView.HiddenByBuilding) { HiddenSeen++; HiddenByBuilding++; m_GroupOpen = false; FeedHidden(rear, len, credit, speed, stop, index, version); return; }
                     // JR-T-045: both ends beyond the radius (straight line from the eye)
-                    if (why == SightView.Beyond) { BeyondSightSkipped++; m_GroupOpen = false; return; }
+                    if (why == SightView.Beyond) { BeyondSightSkipped++; m_GroupOpen = false; FeedHidden(rear, len, credit, speed, stop, index, version); return; }
                 }
                 else if (HiddenFor(index, version, whole))
                 {
                     // path order (no eye): behind a blocking vehicle nothing is read; JR-T-022c: never hidden by itself
                     HiddenSeen++; HiddenByVehicle++;
                     if (OccluderIndex == 0 && OccluderVersion == 0) { OccluderIndex = m_HiderIndex; OccluderVersion = m_HiderVersion; }
+                    FeedHidden(rear, len, credit, speed, stop, index, version);
                     return;
                 }
             }
@@ -1115,6 +1151,13 @@ namespace JunctionRules.Core
             m_GroupIndex = index; m_GroupVersion = version;
             m_GroupRear = rear; m_GroupFront = rear + len; m_GroupOccupied = m_Occupied;
             float c = credit > 0f ? credit : 0f;
+            // JR-T-088: CarryOn decides (FinishLookPast); a red / amber stop line still blocks inside the room directly (below)
+            bool carry = CarryOnMode;
+            if (carry)
+            {
+                if (fixedObstacle) m_Feed.AddLight(rear);
+                else m_Feed.AddCar(rear, len, c, FeedSpeed(speed, stop), true, index, version);
+            }
             float now = rear - m_Occupied;
             // JR-T-055 (1.6.5, owner ruling 25 Nov 2026, replaces the JR-T-027 / JR-T-040 moving-speed test): every seen vehicle
             // counts at its predicted stop point. Standing (a light's stop line too): where it is. Visibly braking: its rear
@@ -1127,7 +1170,7 @@ namespace JunctionRules.Core
             float atFree = at - m_Occupied;
             // JR-T-063 (owner 27 Nov 2026): a stop point read here is a visible reason for every vehicle behind it; a vehicle that
             // carries on is a could-stop candidate (its own braking distance) unless a reason is read beyond it
-            if (CouldStop)
+            if (CouldStop && !carry)
             {
                 if (!carriesOn) NoteReason(rear);
                 else AddCandidate(rear, c, speed, index, version);   // JR-T-071: + its travel while the car drives up
@@ -1136,12 +1179,14 @@ namespace JunctionRules.Core
             // before it pack nose to tail behind its stop point, never in a no-stop zone (zebra, other box, junction)
             byte push = 0;
             float pred = carriesOn ? float.MaxValue : atFree;
-            if (!carriesOn && m_ZoneS.Count > 0)
+            // JR-T-088: a seen vehicle no longer blocks by its predicted stop point (CarryOn does); only a proved one below
+            if (carry && !fixedObstacle) pred = float.MaxValue;
+            else if (!carriesOn && m_ZoneS.Count > 0)
             {
                 float packed = PackedRoom(at, out push);
                 if (packed < pred) pred = packed; else push = 0;
             }
-            if (!carriesOn && stands) now = pred;   // standing: its packed room is the room now (as 1.6.4)
+            if (!carriesOn && stands && !(carry && !fixedObstacle)) now = pred;   // standing: its packed room is the room now (as 1.6.4)
             // JR-T-057 (owner ruling 26 Nov 2026): evidence = a seen vehicle standing in the box or in the room the car needs past
             // the exit (its room free now, rear - the vehicles before it, is short of Needed). While the proved vehicle is still
             // there the car counts only the room free NOW past the exit (G19): the proved vehicle past the exit counts where it is
@@ -1234,7 +1279,13 @@ namespace JunctionRules.Core
         public void AddQueuedSeen(float length, float rear, float stop, int index, int version, int tiers, in VehicleBox box, float credit, float speed)
         {
             if (ReasonOnly) return;   // JR-T-063f: never past 1.7.0's reach (queued vehicles are fed first); frozen if so
-            if (LookPastOn && !Blocked && CouldStop)
+            bool carry = CarryOnMode;
+            if (carry && !Blocked)
+            {
+                // JR-T-088: a followed vehicle is read like any seen one (position not known: at the window start)
+                m_Feed.AddCar(float.IsNaN(rear) ? 0f : rear, length, float.IsNaN(credit) ? 0f : credit, FeedSpeed(speed, stop), true, index, version);
+            }
+            if (LookPastOn && !Blocked && CouldStop && !carry)
             {
                 float qr = float.IsNaN(rear) ? 0f : rear;
                 if (stop < StopPoint.CarriesOn) NoteReason(qr);
@@ -1247,7 +1298,7 @@ namespace JunctionRules.Core
                 m_GroupOpen = false;   // JR-T-022c: a queued element has no position: nothing joins it
                 // JR-T-057: a followed vehicle standing in the box is evidence; the proved one, still in the box, stands where it is
                 // now (held until it has left the box and the room, read then past the box)
-                bool provedHold = false;
+                bool provedHold = false, provedInBox = false;
                 if (index != 0 || version != 0)
                 {
                     bool inBox = QueuedInBox(rear, length);
@@ -1267,13 +1318,16 @@ namespace JunctionRules.Core
                             float pred0 = at0 - m_Occupied;
                             if (m_ZoneS.Count > 0 && at0 > 0f) { float pk = PackedRoom(at0, out _); if (pk < pred0) pred0 = pk; }
                             provedHold = !(stop < StopPoint.CarriesOn) || pred0 >= Needed;   // 1.6.6 would have let the car in
+                            if (carry) provedHold = true;   // JR-T-088: JR-T-057 stays on top of CarryOn
+                            provedInBox = true;
                             stop = 0f;
                         }
                         else NoteClear();
                     }
                     else if (inBox && !(stop > 0f)) NoteEvidence(index, version);
                 }
-                if (stop < StopPoint.CarriesOn)
+                // JR-T-088: with CarryOn deciding, only the proved vehicle still in the box blocks here (CarryOn judges the rest)
+                if (stop < StopPoint.CarriesOn && (!carry || provedInBox))
                 {
                     // its rear where it stands; position not known: it stands in the box (at most at the window start)
                     float at = float.IsNaN(rear) ? 0f : rear + (stop > 0f ? stop : 0f);
@@ -1306,6 +1360,7 @@ namespace JunctionRules.Core
         {
             // JR-T-063: the could-stop verdict over the candidates no visible reason cleared (a reason read beyond their rear)
             EaseShort = false;
+            if (CarryOnMode) { FinishCarryOn(); return; }
             if (!CouldStop || !LookPastOn || Blocked) return;
             float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
             for (int k = 0; k < m_CandN; k++)
@@ -1316,6 +1371,61 @@ namespace JunctionRules.Core
             }
             EaseShort = EaseRoom < need;
         }
+
+        /// <summary>
+        /// JR-T-088 step 3b: the carry-on verdict (Core <see cref="CarryOn.Decide{T}"/> over what the scan read, up to the sight
+        /// edge or the end of the known path read). Go: room (<see cref="HasRoom"/>). Ease: <see cref="EaseShort"/> with the
+        /// deciding vehicle as the leader (BoxEase, the 3.4 cap). Wait: blocked by the deciding vehicle
+        /// (<see cref="LookPastRefusal.CarryOnShort"/> when its stop point is packed from known facts, else
+        /// <see cref="LookPastRefusal.CarryOnUnknown"/>). <see cref="EaseExtra"/> (the car is easing for this box) keeps it
+        /// easing while the stop point is short of Needed + EaseExtra (hysteresis, as JR-T-063).
+        /// </summary>
+        private void FinishCarryOn()
+        {
+            if (Blocked) return;
+            float sightEnd = SightLeft;
+            if (m_HasReadTo && m_ReadTo < sightEnd) sightEnd = m_ReadTo > 0f ? m_ReadTo : 0f;
+            if (sightEnd == float.MaxValue) sightEnd = LookPastSightMetres;
+            m_Feed.Build(m_ZoneS, m_ZoneE, m_ZoneK, sightEnd);
+            CarryOnScene scene = new CarryOnScene
+            {
+                SightEnd = sightEnd, WalkingPace = WalkingPace, Margin = 0f, XLength = Needed,
+                XItemStart = 0, XItemCount = m_Feed.ItemCount,
+            };
+            // TODO(step 4): signals, give-ways, zebras on other paths, Hidden spans
+            CarryOnResult r = CarryOn.Decide(in scene, ref m_Feed);
+            CarryOnVerdict verdict = r.Verdict;
+            if (verdict == CarryOnVerdict.Go && !r.Unlimited && r.Decider >= 0 && EaseExtra > 0f && r.Stop < Needed + EaseExtra
+                && m_Feed.GetVehicle(r.Decider).Speed > StopPoint.StandingSpeed)
+                verdict = CarryOnVerdict.Ease;
+            CarryOnRan = true; CarryOnVerdict = verdict; CarryOnReason = r.Reason; CarryOnStopKnown = r.StopKnown; CarryOnStop = r.Stop;
+            if (verdict == CarryOnVerdict.Go) return;
+            m_Feed.Name(r.Decider, out int di, out int dv);
+            if (verdict == CarryOnVerdict.Ease)
+            {
+                EaseShort = true;
+                EaseIndex = di; EaseVersion = dv;
+                EaseCredit = m_Feed.GetVehicle(r.Decider).BrakingCredit;
+                EaseRoom = r.Stop;
+                EaseTravel = 0f;
+                return;
+            }
+            Blocked = true; BlockerIndex = di; BlockerVersion = dv;
+            Refusal = (byte)(r.StopKnown ? LookPastRefusal.CarryOnShort : LookPastRefusal.CarryOnUnknown);
+        }
+
+        /// <summary>JR-T-088: a vehicle the sight tests hid (not seen by the car), still on its path within the sight distance: CarryOn reads it for the vehicles behind it.</summary>
+        private void FeedHidden(float rear, float len, float credit, float speed, float stop, int index, int version)
+        {
+            if (!CarryOnMode || rear > SightLeft) return;
+            m_Feed.AddCar(rear, len, credit, FeedSpeed(speed, stop), false, index, version);
+        }
+
+        /// <summary>
+        /// JR-T-088: the speed CarryOn reads (m/s). Not known (NaN, the speed-less calls): from the predicted stop travel, moving
+        /// (a nominal 100, above any walking pace) or standing (0). Open point (digest): no speed history (Speed1 / Speed2 NaN).
+        /// </summary>
+        private static float FeedSpeed(float speed, float stop) => !float.IsNaN(speed) ? speed : (stop > 0f ? 100f : 0f);
 
         /// <summary>JR-T-063: a stop point (standing / braking vehicle or queue, red stop line) read at <paramref name="rear"/>: a visible reason for every vehicle behind it.</summary>
         private void NoteReason(float rear)
@@ -1406,7 +1516,7 @@ namespace JunctionRules.Core
         /// </summary>
         private readonly bool CandidatePending()
         {
-            if (!CouldStop) return false;
+            if (!CouldStop || CarryOnMode) return false;
             float need = Needed + (EaseExtra > 0f ? EaseExtra : 0f);
             for (int k = 0; k < m_CandN; k++)
             {
@@ -1533,6 +1643,8 @@ namespace JunctionRules.Core
             if (!LookPastOn) return pathRead >= Needed + m_Occupied;
             // JR-T-029: nothing beyond the sight is read; a blocker past the packed reach (no-stop zones skipped) leaves the room
             if (pathRead >= SightLeft) return true;
+            // JR-T-088: CarryOn reads on to the sight edge (a stop point far ahead decides the vehicles behind it); a full feed ends it
+            if (CarryOnMode) return m_Feed.Overflow;
             if (!ReasonOnly && pathRead < PackedReach()) return false;
             // JR-T-063: while a short could-stop candidate waits for a visible reason, read on to the sight edge; JR-T-063f (review
             // 5): reasons only from here (ReasonOnly: what 1.7.0 never read cannot change its verdict)
