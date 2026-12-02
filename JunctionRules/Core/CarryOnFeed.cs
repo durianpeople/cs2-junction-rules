@@ -44,6 +44,11 @@ namespace JunctionRules.Core
         /// </summary>
         public bool Leaves;
         public float LeaveAt;
+        /// <summary>
+        /// JR-T-089 item 3a: 0 = it stands / drives on x's path; k > 0 = on the OWN path of read slot k-1 past that vehicle's
+        /// leave point (<see cref="CarryOnFeed.AddOwnCar"/>): a Vehicle item in that vehicle's own range only, never in x's.
+        /// </summary>
+        public int OwnPath;
     }
 
     /// <summary>
@@ -92,10 +97,16 @@ namespace JunctionRules.Core
         public readonly int OwnCount => m_OwnN;
 
         /// <summary>JR-T-088 step 4c: a vehicle read so far covers <paramref name="at"/> (scan m, its rear..front): the road there is known (it stands on it).</summary>
-        public readonly bool Covers(float at)
+        public readonly bool Covers(float at) => CoversOn(0, at);
+
+        /// <summary>JR-T-089 item 3a: a vehicle read on read slot <paramref name="slot"/>'s own path covers <paramref name="at"/> (scan m along that path).</summary>
+        public readonly bool CoversOwn(int slot, float at) => slot >= 0 && CoversOn(slot + 1, at);
+
+        private readonly bool CoversOn(int path, float at)
         {
             for (int r = 0; r < m_CarN; r++)
             {
+                if (m_Cars[r].OwnPath != path) continue;
                 CarryOnVehicle v = m_Cars[r].V;
                 if (!(at < v.Rear) && !(at > v.Front)) return true;
             }
@@ -113,7 +124,7 @@ namespace JunctionRules.Core
         /// <summary>JR-T-088 step 4a: read slot <paramref name="slot"/>'s own path leaves x's path at <paramref name="at"/> (scan m).</summary>
         public void SetLeave(int slot, float at)
         {
-            if (slot < 0 || slot >= m_CarN) return;
+            if (slot < 0 || slot >= m_CarN || m_Cars[slot].OwnPath != 0) return;   // JR-T-089 3a: one level of own paths
             CarryOnFeedCar c = m_Cars[slot];
             c.Leaves = true;
             c.LeaveAt = at;
@@ -160,6 +171,26 @@ namespace JunctionRules.Core
             };
             return true;
         }
+
+        /// <summary>
+        /// JR-T-089 item 3a: a vehicle read on read slot <paramref name="slot"/>'s OWN path past its leave point (that slot must
+        /// leave x's path: <see cref="SetLeave"/>; <paramref name="rear"/> continues along its own path in scan m). Same cap as
+        /// <see cref="AddCar"/> (F4: a vehicle past the cap sets <see cref="Overflow"/>, counted in <see cref="CarsDropped"/>).
+        /// It reads its own items from that vehicle's own range; only that vehicle reads it. False = cap full, bad slot, or
+        /// already read.
+        /// </summary>
+        public bool AddOwnCar(int slot, float rear, float length, float credit, float speed, bool seen, int index, int version)
+        {
+            if (slot < 0 || slot >= m_CarN || !m_Cars[slot].Leaves || m_Cars[slot].OwnPath != 0 || FindCar(index, version) >= 0) return false;
+            if (!AddCar(rear, length, credit, speed, seen, index, version)) return false;
+            CarryOnFeedCar c = m_Cars[m_CarN - 1];
+            c.OwnPath = slot + 1;
+            m_Cars[m_CarN - 1] = c;
+            return true;
+        }
+
+        /// <summary>JR-T-089 item 3a: read slot <paramref name="slot"/> (0 = nearest read; not the exposed far-to-near index): its name, vehicle and path.</summary>
+        public readonly CarryOnFeedCar CarAt(int slot) => m_Cars[slot];
 
         /// <summary>A further element of the last vehicle read (an artic's tractor): stretches its front to <paramref name="front"/>.</summary>
         public void ExtendLast(int index, int version, float front)
@@ -266,6 +297,7 @@ namespace JunctionRules.Core
             float far = 0f;
             for (int r = 0; r < n; r++)
             {
+                if (m_Cars[r].OwnPath != 0) continue;   // JR-T-089 3a: on another vehicle's own path (its range, below)
                 CarryOnVehicle v = m_Cars[r].V;
                 PutItem(CarryOnItem.Car(n - 1 - r, v.Rear));
                 if (v.Front > far) far = v.Front;
@@ -299,7 +331,7 @@ namespace JunctionRules.Core
             for (int r = 0; r < n; r++)
             {
                 CarryOnVehicle v = m_Cars[r].V;
-                if (m_Cars[r].Leaves || !v.Seen || !(v.Front < end)) continue;
+                if (m_Cars[r].Leaves || m_Cars[r].OwnPath != 0 || !v.Seen || !(v.Front < end)) continue;
                 float next = ClearEnd(0, fixedN, tail, n - 1 - r, in v, end);
                 if (next > v.Front && next < end + 0.001f && !(far <= v.Front)) PutItem(CarryOnItem.Clear(v.Front, next));
             }
@@ -308,6 +340,7 @@ namespace JunctionRules.Core
             for (int r = 0; r < n; r++)
             {
                 CarryOnFeedCar c = m_Cars[r];
+                if (c.OwnPath != 0) { c.V.ItemStart = 0; c.V.ItemCount = 0; m_Cars[r] = c; continue; }   // set by BuildOwn; none = nothing known
                 int start = FirstAhead(0, m_SharedN, n - 1 - r, in c.V);
                 c.V.ItemStart = start;
                 c.V.ItemCount = m_SharedN - start;
@@ -330,6 +363,7 @@ namespace JunctionRules.Core
             while (s1 < m_SharedN && GetItem(s1).A < leave) s1++;
             int own = 0;
             for (int o = 0; o < m_OwnN; o++) if (m_Own[o].Vehicle == r) own++;
+            for (int q = 0; q < m_CarN; q++) if (m_Cars[q].OwnPath == r + 1) own += m_Cars[q].V.Seen ? 2 : 1;   // JR-T-089 3a: item + gap
             int need = (s1 - s0) + own + 1;
             if (m_ItemN + need > MaxItems)
             {
@@ -352,16 +386,34 @@ namespace JunctionRules.Core
                 it.Vehicle = -1;
                 PutItem(it);
             }
+            for (int q = 0; q < m_CarN; q++)   // JR-T-089 item 3a: the vehicles read on its own path
+                if (m_Cars[q].OwnPath == r + 1) PutItem(CarryOnItem.Car(m_CarN - 1 - q, m_Cars[q].V.Rear));
             int hi = m_ItemN;
             if (c.V.Seen && c.V.Front < end)
             {
                 float next = ClearEnd(lo, hi, -1, self, in c.V, end);
                 if (next > c.V.Front) PutItem(CarryOnItem.Clear(c.V.Front, next));
             }
+            for (int q = 0; q < m_CarN; q++)   // JR-T-089 item 3a: a seen one's clear front, as on x's path
+            {
+                CarryOnVehicle v = m_Cars[q].V;
+                if (m_Cars[q].OwnPath != r + 1 || !v.Seen || !(v.Front < end)) continue;
+                float next = ClearEnd(lo, hi, -1, m_CarN - 1 - q, in v, end);
+                if (next > v.Front) PutItem(CarryOnItem.Clear(v.Front, next));
+            }
             SortItems(lo, m_ItemN);
             c.V.ItemStart = lo;
             c.V.ItemCount = m_ItemN - lo;
             m_Cars[r] = c;
+            for (int q = 0; q < m_CarN; q++)   // JR-T-089 item 3a: each reads its own range from the first item ahead of it
+            {
+                CarryOnFeedCar oc = m_Cars[q];
+                if (oc.OwnPath != r + 1) continue;
+                int start = FirstAhead(lo, m_ItemN, m_CarN - 1 - q, in oc.V);
+                oc.V.ItemStart = start;
+                oc.V.ItemCount = m_ItemN - start;
+                m_Cars[q] = oc;
+            }
         }
 
         // ---- ICarryOnData (vehicles far to near) ----

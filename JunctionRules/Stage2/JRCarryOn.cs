@@ -2,6 +2,7 @@ using Colossal.Mathematics;
 using Game.Common;
 using Game.Net;
 using Game.Objects;
+using Game.Prefabs;
 using Game.Vehicles;
 using JunctionRules.Core;
 using Unity.Collections;
@@ -178,9 +179,13 @@ namespace JunctionRules.Stage2
         /// merging, green / plain junction looked past), a yellow-box junction a Box over the node lane, and each zebra on it a
         /// Zebra (occupied = walkers on it). Reads stop at the scan's sight edge or when the own pool is full
         /// (<see cref="CarryOnFeed.OwnDropped"/>). Bounds: 16 vehicles x 11 lanes. Read-only.
+        /// JR-T-089 item 3a: the vehicles standing / driving on each own-path lane past the leave point are read too
+        /// (<see cref="OwnLaneVehicles"/>), within the feed's vehicle cap.
         /// </summary>
         private unsafe void OwnPathControls(ref RoomScan scan, ref ComponentLookup<Game.Net.CarLane> carLanes, ref ComponentLookup<Curve> curves,
-            ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects, SightWorld* sight)
+            ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects,
+            ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
+            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, Entity self, float safeTimeStep, SightWorld* sight)
         {
             if (!m_FollowLookups || !m_HasPath || !scan.CarryOnDecides) return;
             int ownLeft = HiddenRun.MaxOwnPoints;   // JR-T-088 step 4c: road points along all own paths together
@@ -192,13 +197,18 @@ namespace JunctionRules.Stage2
             for (int i = 0; i < m_Path.Length && x.Lanes.Length < OwnKeys; i++) AddXLane(ref x, m_Path[i].m_Lane);
             bool lht = (m_Mode & Stage2Mode.LeftHandTraffic) != 0;
             float sightEnd = scan.SightLeft;
-            for (int s = 0; s < feed.CarCount; s++)
+            // JR-T-089 item 3a: by read slot over the vehicles read on x's path (own-path vehicles are appended meanwhile,
+            // which shifts the exposed far-to-near index)
+            int carsOnX = feed.CarCount;
+            for (int s = 0; s < carsOnX; s++)
             {
-                feed.Name(s, out int vi, out int vv);
+                CarryOnFeedCar fc = feed.CarAt(s);
+                if (fc.OwnPath != 0) continue;
+                int vi = fc.Index, vv = fc.Version;
                 Entity v = default;
                 v.Index = vi; v.Version = vv;
                 if (!m_FollowCurrent->TryGetComponent(v, out CarCurrentLane cl) || cl.m_Lane == Entity.Null) continue;
-                float front = feed.GetVehicle(s).Front;
+                float front = fc.V.Front;
                 bool hasNav = m_FollowNav->TryGetBuffer(v, out DynamicBuffer<CarNavigationLane> nav);
                 int navLen = hasNav ? nav.Length : -1;   // review F3: the length as first read
                 int n = hasNav ? (navLen < OtherLanes ? navLen : OtherLanes) : 0;
@@ -229,12 +239,17 @@ namespace JunctionRules.Stage2
                 bool full = false;
                 // JR-T-088 step 4c: its own road from its leave point (off now: its front, the rest of its current lane)
                 HiddenRun ownRun = HiddenRun.At(offNow ? front : at);
+                if (offNow && d > 0f)   // JR-T-089 3a: vehicles first, so a point under one is known (RoomScan.RoadPoint)
+                    OwnLaneVehicles(ref scan, cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, v, self, vi, vv, safeTimeStep,
+                        ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, sight);
                 if (offNow && d > 0f) HiddenAlong(ref scan, ref ownRun, ref ownLeft, cc.m_Bezier, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, sight, true, vi, vv);
                 for (; k < n && at <= sightEnd && !full; k++)
                 {
                     CarNavigationLane nl = nav[k];
                     if (!curves.TryGetComponent(nl.m_Lane, out Curve lc)) break;
                     float span = math.abs(nl.m_CurvePosition.y - nl.m_CurvePosition.x) * lc.m_Length;
+                    OwnLaneVehicles(ref scan, nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, v, self, vi, vv, safeTimeStep,
+                        ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, sight);   // JR-T-089 3a
                     HiddenAlong(ref scan, ref ownRun, ref ownLeft, lc.m_Bezier, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, sight, true, vi, vv);
                     if (m_NodeLaneData.HasComponent(nl.m_Lane) && carLanes.TryGetComponent(nl.m_Lane, out Game.Net.CarLane carLane))
                     {
@@ -268,6 +283,49 @@ namespace JunctionRules.Stage2
                     at += span;
                 }
                 scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);   // JR-T-088 step 4c
+            }
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3a: the vehicles on one stretch of read vehicle <paramref name="owner"/>'s OWN path past its leave
+        /// point: scan m <paramref name="baseS"/> .. baseS + <paramref name="span"/> is curve <paramref name="t0"/> ..
+        /// <paramref name="t1"/> of <paramref name="lane"/>. Each lane object whose reference point lies on that stretch in the
+        /// driving direction (oncoming ones skipped, as <see cref="LaneObjectKeys"/>) is placed as the shared scan places
+        /// vehicles (<see cref="ScanLane"/>: rear = position + bounds min z, length = bounds size z, named by its controller),
+        /// with its real forward speed (<see cref="ForwardSpeed"/>; RoomScan.FeedSpeed) and its braking distance as credit.
+        /// Seen = the sight module sees its reference point (no eye: seen). Skipped: the owner and its parts, the car itself,
+        /// anything past the sight edge <paramref name="end"/>. Fed with RoomScan.FeedOwnCar (the feed's vehicle cap, F4).
+        /// </summary>
+        private static unsafe void OwnLaneVehicles(ref RoomScan scan, Entity lane, float t0, float t1, float baseS, float span, float end, Entity owner, Entity self,
+            int oi, int ov, float safeTimeStep, ref BufferLookup<LaneObject> laneObjects, ref ComponentLookup<Curve> curves, ref ComponentLookup<Moving> moving,
+            ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs, ref ComponentLookup<ObjectGeometryData> geometries,
+            ref ComponentLookup<CarData> prefabCars, SightWorld* sight)
+        {
+            if (!(span > 0f) || baseS > end || !laneObjects.TryGetBuffer(lane, out DynamicBuffer<LaneObject> objects) || objects.Length == 0) return;
+            if (!curves.TryGetComponent(lane, out Curve curve) || !(curve.m_Length > 0f)) return;
+            bool inverse = t1 < t0;
+            for (int j = 0; j < objects.Length; j++)
+            {
+                LaneObject o = objects[j];
+                float2 cp = o.m_CurvePosition;
+                if (cp.y != cp.x && (cp.y < cp.x) != inverse) continue;   // oncoming
+                float d = (inverse ? t0 - cp.x : cp.x - t0) * curve.m_Length;
+                if (d < 0f || d > span) continue;   // its reference point on this stretch only (no double read across lanes)
+                Entity e = o.m_LaneObject;
+                Entity who = controllers.TryGetComponent(e, out Controller wc) && wc.m_Controller != Entity.Null ? wc.m_Controller : e;
+                if (who == owner || who == self || e == self) continue;
+                if (!prefabRefs.TryGetComponent(e, out PrefabRef pr) || !geometries.TryGetComponent(pr.m_Prefab, out ObjectGeometryData g)) continue;
+                float rear = baseS + d + g.m_Bounds.min.z;
+                if (rear > end) continue;
+                float fwd = ForwardSpeed(e, cp.x, inverse, true, curve, ref moving);
+                float credit = fwd > 0.001f && prefabCars.TryGetComponent(pr.m_Prefab, out CarData cd) ? VehicleUtils.GetBrakingDistance(cd, fwd, safeTimeStep) : 0f;
+                bool seen = true;
+                if (sight != null)
+                {
+                    float3 p = MathUtils.Position(curve.m_Bezier, cp.x);
+                    seen = scan.Sight.PointSeen(ref sight->Buildings, ref sight->Moving, p.x, p.z, e.Index, e.Version) == SightView.Seen;
+                }
+                scan.FeedOwnCar(oi, ov, rear, MathUtils.Size(g.m_Bounds.z), credit, fwd, seen, who.Index, who.Version);
             }
         }
 

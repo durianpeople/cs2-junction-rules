@@ -92,6 +92,7 @@ namespace JunctionRules.Tests
             ("JrT088Step4ControlTests", JrT088Step4ControlTests),
             ("JrT088Step4HiddenTests", JrT088Step4HiddenTests),
             ("JrT088Step4FixTests", JrT088Step4FixTests),
+            ("JrT088OwnCarTests", JrT088OwnCarTests),
             ("JrT088Step4CaseTests", JrT088Step4CaseTests),
             ("JrT088Step5Tests", JrT088Step5Tests),
             ("G5Tests", G5Tests),

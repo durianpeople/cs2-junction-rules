@@ -1439,20 +1439,41 @@ namespace JunctionRules.Core
             return slot >= 0 && m_Feed.AddOwn(slot, item);
         }
 
+        /// <summary>
+        /// JR-T-089 item 3a (Systems feed): a vehicle standing / driving on the OWN path of the leaving vehicle named
+        /// <paramref name="ownerIndex"/> / <paramref name="ownerVersion"/>, past its leave point (<paramref name="rear"/> in scan m
+        /// along that path, placed as the shared scan places vehicles). Its speed is its real current speed (NaN -> 0, as
+        /// <see cref="FeedSpeed"/>). Within the feed's vehicle cap (F4: a cap hit counts as hidden). False = not fed (not carry-on
+        /// mode, owner not leaving, beyond the sight edge, already read, cap full).
+        /// </summary>
+        public bool FeedOwnCar(int ownerIndex, int ownerVersion, float rear, float len, float credit, float speed, bool seen, int index, int version)
+        {
+            if (!CarryOnMode || rear > SightLeft) return false;
+            int slot = m_Feed.FindCar(ownerIndex, ownerVersion);
+            if (slot < 0) return false;
+            int had = m_Feed.FindCar(index, version);
+            if (had >= 0)   // read already: a further part of the last own-path vehicle (an artic) stretches it
+            {
+                if (had == m_Feed.CarCount - 1 && m_Feed.CarAt(had).OwnPath == slot + 1) m_Feed.ExtendLast(index, version, rear + len);
+                return false;
+            }
+            return m_Feed.AddOwnCar(slot, rear, len, credit, FeedSpeed(speed), seen, index, version);
+        }
+
         /// <summary>JR-T-088 step 4: an item on the car's own path every vehicle following it reads (a hidden span).</summary>
         public bool FeedShared(CarryOnItem item) => CarryOnMode && m_Feed.AddShared(item);
 
         /// <summary>
         /// JR-T-088 step 4c: the road point at <paramref name="run"/>.Next read by the sight module (<paramref name="why"/> =
-        /// SightView.PointSeen). Along the car's path (<paramref name="own"/> false) a point under a vehicle read so far is
-        /// known (it stands there); a run of hidden points goes to the feed as a Hidden span (shared, or on the vehicle
+        /// SightView.PointSeen). A point under a vehicle read so far on the same path (the car's, or JR-T-089 3a the vehicle's
+        /// own path) is known (it stands there); a run of hidden points goes to the feed as a Hidden span (shared, or on the vehicle
         /// <paramref name="index"/> / <paramref name="version"/>'s own path). Beyond the radius: the run ends there.
         /// </summary>
         public void RoadPoint(ref HiddenRun run, byte why, bool own, int index, int version)
         {
             if (why == SightView.Beyond) { RoadEnd(ref run, run.Next, own, index, version); return; }
             bool hidden = why == SightView.HiddenByVehicle || why == SightView.HiddenByBuilding;
-            if (hidden && !own && m_Feed.Covers(run.Next)) hidden = false;
+            if (hidden && (own ? m_Feed.CoversOwn(m_Feed.FindCar(index, version), run.Next) : m_Feed.Covers(run.Next))) hidden = false;   // JR-T-089 3a: own path too
             if (run.Point(hidden, out CarryOnItem span)) FeedSpan(span, own, index, version);
         }
 
