@@ -1393,8 +1393,8 @@ namespace JunctionRules.Tests
                 && sys.Contains("AccessClear.RoomShort(forward, wlo, whi, false,") && sys.Contains("OwnSide(person, ref lane, curve, m, geometry, wlo, whi, forward)")
                 && sys.Contains("int onIdx = m.IndexOn(p);"),
                 "JR-T-051c: give-way on the game's car span; places, standing counters, room and own-side places on the widened span");
-            Check(set.Contains("the whole width of the drive") && File.ReadAllText(Path.Combine(root, "JunctionRules", "Properties", "PublishConfiguration.xml")).Contains("the whole drive is now kept clear")
-                && dev.Contains("JR-T-051b"), "JR-T-051b: locale, changelog and DEVIATIONS mention the widened drive");
+            // No changelog clause: since 57c6787 (1.13.0) the ChangeLog is a per-release summary (since 1.8.0, 5000-char page limit); the widened drive shipped in 1.6.1
+            Check(set.Contains("the whole width of the drive") && dev.Contains("JR-T-051b"), "JR-T-051b: locale and DEVIATIONS mention the widened drive");
         }
     }
 }
