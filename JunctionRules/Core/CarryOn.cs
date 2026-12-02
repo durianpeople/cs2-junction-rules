@@ -182,7 +182,8 @@ namespace JunctionRules.Core
                         CarryOnAnswer na = new CarryOnAnswer { Kind = CarryOnAnswerKind.NotYes, Reason = CarryOnReason.FollowsNotYes, Via = j, ViaHidden = hidden };
                         if (!hidden && aj.StopKnown)
                         {
-                            float rear = PackRear(ref data, v.ItemStart, k - v.ItemStart, aj.Stop - Spacing, v.Length);
+                            // JR-T-089 3c: A - B = the shift from j's own scan m into this range's (0 but on a rejoined stretch)
+                            float rear = PackRear(ref data, v.ItemStart, k - v.ItemStart, aj.Stop + (it.A - it.B) - Spacing, v.Length);
                             na.Stop = rear > v.Rear ? rear : v.Rear;
                             na.StopKnown = true;
                         }
@@ -271,6 +272,7 @@ namespace JunctionRules.Core
         public int Vehicle;
         public float A, B;
 
+        /// <summary>A vehicle at its rear <paramref name="at"/>. JR-T-089 3c: B = its rear in its own scan m (A - B = shift into the reader's range).</summary>
         public static CarryOnItem Car(int index, float at) => new CarryOnItem { Kind = CarryOnItemKind.Vehicle, Vehicle = index, A = at, B = at };
         public static CarryOnItem Light(CarryOnSignal state, float at) => new CarryOnItem { Kind = CarryOnItemKind.Signal, State = state, A = at, B = at };
         public static CarryOnItem Stop(float at) => new CarryOnItem { Kind = CarryOnItemKind.StopLine, A = at, B = at };

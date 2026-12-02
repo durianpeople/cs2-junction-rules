@@ -49,6 +49,22 @@ namespace JunctionRules.Core
         /// leave point (<see cref="CarryOnFeed.AddOwnCar"/>): a Vehicle item in that vehicle's own range only, never in x's.
         /// </summary>
         public int OwnPath;
+        /// <summary>
+        /// JR-T-089 item 3c: a rejoin past the cap (<see cref="CarryOnFeed.AddRejoin"/>): its own path from <see cref="CutAt"/>
+        /// (own scan m) on is not known (F4: a hidden span in its own range).
+        /// </summary>
+        public bool Cut;
+        public float CutAt;
+    }
+
+    /// <summary>
+    /// JR-T-089 item 3c: a leaving vehicle's path is back on x's path from own scan m <see cref="OwnAt"/> (= x's scan m
+    /// <see cref="XAt"/>) until x's scan m <see cref="XLeave"/> (it leaves again there; +inf = to the end of x's scan).
+    /// </summary>
+    public struct CarryOnRejoin
+    {
+        public int Slot;
+        public float OwnAt, XAt, XLeave;
     }
 
     /// <summary>
@@ -73,12 +89,16 @@ namespace JunctionRules.Core
         public const int MaxItems = 4 * CarryOnSlots<CarryOnItem>.Capacity;
         /// <summary>JR-T-088 step 4a: own-path items (all vehicles together).</summary>
         public const int MaxOwn = CarryOnSlots<CarryOnItem>.Capacity;
+        /// <summary>JR-T-089 item 3c: rejoined stretches (all vehicles together).</summary>
+        public const int MaxJoins = CarryOnSlots<CarryOnRejoin>.Capacity;
 
         private CarryOnSlots<CarryOnFeedCar> m_Cars;   // read order (nearest first)
         private CarryOnSlots<CarryOnAnswer> m_Answers; // exposed order (furthest first)
         private CarryOnSlots<CarryOnItem> m_ItemsA, m_ItemsB, m_ItemsC, m_ItemsD;
         private CarryOnSlots<CarryOnItem> m_Own;       // own-path items; Vehicle = the owner's read slot
         private CarryOnSlots<CarryOnItem> m_Shared;    // extra shared items on x's path (hidden spans, 4c)
+        private CarryOnSlots<CarryOnRejoin> m_Joins;   // JR-T-089 3c: rejoined stretches, in feed order per vehicle
+        private int m_JoinN;
         private float m_L0, m_L1, m_L2, m_L3;
         private int m_CarN, m_LightN, m_ItemN, m_OwnN, m_SharedExtraN, m_SharedN;
         /// <summary>A vehicle was read with every slot full: the road past the last one kept counts as hidden.</summary>
@@ -95,6 +115,8 @@ namespace JunctionRules.Core
         /// <summary>JR-T-088 step 4a: the shared items (x's path) are 0..SharedCount-1; x reads only these.</summary>
         public readonly int SharedCount => m_SharedN;
         public readonly int OwnCount => m_OwnN;
+        /// <summary>JR-T-089 item 3c: rejoined stretches fed.</summary>
+        public readonly int JoinCount => m_JoinN;
 
         /// <summary>JR-T-088 step 4c: a vehicle read so far covers <paramref name="at"/> (scan m, its rear..front): the road there is known (it stands on it).</summary>
         public readonly bool Covers(float at) => CoversOn(0, at);
@@ -129,6 +151,85 @@ namespace JunctionRules.Core
             c.Leaves = true;
             c.LeaveAt = at;
             m_Cars[slot] = c;
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3c: read slot <paramref name="slot"/>'s own path (it leaves x's path: <see cref="SetLeave"/>) comes back
+        /// onto x's path at own scan m <paramref name="ownAt"/> = x's scan m <paramref name="xAt"/>. From there it reads x's
+        /// shared items (shifted by ownAt - xAt) until it leaves again (<see cref="LeaveAgain"/>). Needs the last stretch to be
+        /// its own (not already rejoined) and ownAt past its leave point / last leave-again. False = a bad call, or the store
+        /// is full (F4: counted in <see cref="OwnDropped"/>; its path from ownAt on counts as hidden).
+        /// </summary>
+        public bool AddRejoin(int slot, float ownAt, float xAt)
+        {
+            if (slot < 0 || slot >= m_CarN || !m_Cars[slot].Leaves || m_Cars[slot].OwnPath != 0 || m_Cars[slot].Cut) return false;
+            float after = m_Cars[slot].LeaveAt;
+            for (int j = 0; j < m_JoinN; j++)
+            {
+                if (m_Joins[j].Slot != slot) continue;
+                if (float.IsPositiveInfinity(m_Joins[j].XLeave)) return false;          // still on x's path
+                after = m_Joins[j].OwnAt + (m_Joins[j].XLeave - m_Joins[j].XAt);
+            }
+            if (!(ownAt >= after) || float.IsNaN(xAt)) return false;   // equal: a zero-length lane between
+            if (m_JoinN >= MaxJoins)
+            {
+                OwnDropped++;
+                CarryOnFeedCar c = m_Cars[slot];
+                c.Cut = true;
+                c.CutAt = ownAt;
+                m_Cars[slot] = c;
+                return false;
+            }
+            m_Joins[m_JoinN++] = new CarryOnRejoin { Slot = slot, OwnAt = ownAt, XAt = xAt, XLeave = float.PositiveInfinity };
+            return true;
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3c: read slot <paramref name="slot"/>, back on x's path (<see cref="AddRejoin"/>), leaves it again at
+        /// own scan m <paramref name="ownAt"/>; own items past it follow (<see cref="AddOwn"/>). False = not rejoined / bad.
+        /// </summary>
+        public bool LeaveAgain(int slot, float ownAt)
+        {
+            for (int j = m_JoinN - 1; j >= 0; j--)
+            {
+                if (m_Joins[j].Slot != slot) continue;
+                CarryOnRejoin r = m_Joins[j];
+                if (!float.IsPositiveInfinity(r.XLeave) || !(ownAt >= r.OwnAt)) return false;
+                r.XLeave = r.XAt + (ownAt - r.OwnAt);
+                m_Joins[j] = r;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3c: shared item <paramref name="it"/> as read on rejoined stretch <paramref name="j"/> (own scan m),
+        /// false = not on it. Spans and zones are clipped to the stretch; a vehicle on it (not <paramref name="self"/>) keeps
+        /// its own position in B (the evaluator follows its stop shifted by A - B); point items lie in [XAt, XLeave).
+        /// </summary>
+        private readonly bool OnJoin(in CarryOnRejoin j, int self, ref CarryOnItem it)
+        {
+            float off = j.OwnAt - j.XAt;
+            switch (it.Kind)
+            {
+                case CarryOnItemKind.Vehicle:
+                    if (it.Vehicle == self || !(it.A < j.XLeave) || !(GetVehicle(it.Vehicle).Front > j.XAt)) return false;
+                    it.A += off;                         // B stays its rear on x's path
+                    return true;
+                case CarryOnItemKind.ClearTo:
+                case CarryOnItemKind.Hidden:
+                case CarryOnItemKind.Box:
+                case CarryOnItemKind.Zebra:
+                    if (!(it.A < j.XLeave) || !(it.B > j.XAt)) return false;
+                    if (it.A < j.XAt) it.A = j.XAt;
+                    if (it.B > j.XLeave) it.B = j.XLeave;
+                    it.A += off; it.B += off;
+                    return true;
+                default:
+                    if (it.A < j.XAt || !(it.A < j.XLeave)) return false;
+                    it.A += off; it.B += off;
+                    return true;
+            }
         }
 
         /// <summary>
@@ -364,6 +465,12 @@ namespace JunctionRules.Core
             int own = 0;
             for (int o = 0; o < m_OwnN; o++) if (m_Own[o].Vehicle == r) own++;
             for (int q = 0; q < m_CarN; q++) if (m_Cars[q].OwnPath == r + 1) own += m_Cars[q].V.Seen ? 2 : 1;   // JR-T-089 3a: item + gap
+            for (int j = 0; j < m_JoinN; j++)   // JR-T-089 3c: x's items on its rejoined stretches
+            {
+                if (m_Joins[j].Slot != r) continue;
+                for (int k = 0; k < m_SharedN; k++) { CarryOnItem it = GetItem(k); if (OnJoin(m_Joins[j], self, ref it)) own++; }
+            }
+            if (c.Cut) own++;
             int need = (s1 - s0) + own + 1;
             if (m_ItemN + need > MaxItems)
             {
@@ -386,6 +493,12 @@ namespace JunctionRules.Core
                 it.Vehicle = -1;
                 PutItem(it);
             }
+            for (int j = 0; j < m_JoinN; j++)   // JR-T-089 item 3c: back on x's path: x's shared items there, in own scan m
+            {
+                if (m_Joins[j].Slot != r) continue;
+                for (int k = 0; k < m_SharedN; k++) { CarryOnItem it = GetItem(k); if (OnJoin(m_Joins[j], self, ref it)) PutItem(it); }
+            }
+            if (c.Cut) PutItem(CarryOnItem.HiddenSpan(c.CutAt, end > c.CutAt ? end : c.CutAt));   // F4: rejoin cap
             for (int q = 0; q < m_CarN; q++)   // JR-T-089 item 3a: the vehicles read on its own path
                 if (m_Cars[q].OwnPath == r + 1) PutItem(CarryOnItem.Car(m_CarN - 1 - q, m_Cars[q].V.Rear));
             int hi = m_ItemN;

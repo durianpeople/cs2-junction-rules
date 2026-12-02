@@ -1431,6 +1431,27 @@ namespace JunctionRules.Core
             return true;
         }
 
+        /// <summary>
+        /// JR-T-089 item 3c (Systems feed): that leaving vehicle's own path comes back onto the car's path at own scan m
+        /// <paramref name="ownAt"/> = the car's scan m <paramref name="xAt"/>; it reads the car's shared items from there (never
+        /// fed twice) until <see cref="FeedLeaveAgain"/>. False = not fed (not carry-on mode, not read / not leaving, bad order,
+        /// or the rejoin store full: F4, its path from ownAt counts as hidden; the caller stops its walk).
+        /// </summary>
+        public bool FeedRejoin(int index, int version, float ownAt, float xAt)
+        {
+            if (!CarryOnMode) return false;
+            int slot = m_Feed.FindCar(index, version);
+            return slot >= 0 && m_Feed.AddRejoin(slot, ownAt, xAt);
+        }
+
+        /// <summary>JR-T-089 item 3c: that rejoined vehicle leaves the car's path again at own scan m <paramref name="ownAt"/>; own items follow.</summary>
+        public bool FeedLeaveAgain(int index, int version, float ownAt)
+        {
+            if (!CarryOnMode) return false;
+            int slot = m_Feed.FindCar(index, version);
+            return slot >= 0 && m_Feed.LeaveAgain(slot, ownAt);
+        }
+
         /// <summary>JR-T-088 step 4: an item on that vehicle's own path past its leave point (scan m along its own path).</summary>
         public bool FeedOwn(int index, int version, CarryOnItem item)
         {

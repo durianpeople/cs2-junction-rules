@@ -1098,6 +1098,8 @@ namespace JunctionRules.Stage2
             }
             if (hasEye && curves.TryGetComponent(lane, out Curve boxCurve))
                 SightCut(ref scan, boxCurve, StretchGeometry.ToDriving(fromDriving, inverse), inverse ? 0f : 1f, length, 0f);   // JR-T-022b
+            XMap xmap = default;   // JR-T-089 3c: the car's scanned stretches (own-path rejoins map onto them)
+            if (scan.CarryOnDecides) AddXStretch(ref xmap, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f);
             ScanLane(ref scan, lane, StretchGeometry.ToDriving(fromDriving, inverse), inverse, length, read, 0f, false, self, safeTimeStep, ref laneObjects, ref curves,
                 ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, ref unsorted, sight: sight, frames: frames);
             // JR-T-088 step 4c: road points along the car's path (sight point tests -> Hidden spans in the feed; CarryOn only)
@@ -1143,6 +1145,7 @@ namespace JunctionRules.Stage2
                     if (sampleRoad && !inBox)
                         HiddenAlong(ref scan, ref pathRun, ref pathLeft, navCurve.m_Bezier, nav.m_CurvePosition.x, nav.m_CurvePosition.y, read, span, scan.SightLeft,
                             sight, false, 0, 0);
+                    if (!inBox && scan.CarryOnDecides) AddXStretch(ref xmap, nav.m_Lane, nav.m_CurvePosition.x, navInverse, navCurve.m_Length, span, read);
                     if (!inBox) read += span;
                 }
             }
@@ -1156,7 +1159,7 @@ namespace JunctionRules.Stage2
                 // JR-T-088 step 4b: the controls along the read vehicles' own paths once they leave the car's
                 if (sampleRoad) scan.RoadEnd(ref pathRun, math.min(read, scan.SightLeft), false, 0, 0);   // JR-T-088 step 4c
                 if (scan.CarryOnDecides && !scan.Blocked) OwnPathControls(ref scan, ref carLanes, ref curves, ref overlapData, ref pedestrianLanes, ref laneObjects,
-                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, self, safeTimeStep, sampleRoad ? sight : null);
+                    ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, self, safeTimeStep, sampleRoad ? sight : null, ref xmap);
                 // JR-T-040 (rulings 3 / 4): no building or vehicle test of the room's end; hidden vehicles were not read at all
                 scan.FinishLookPast();
                 if (m_WhyOn) { m_WhyHidV = scan.HiddenByVehicle; m_WhyHidB = scan.HiddenByBuilding; m_WhyOcc = JunctionWatch.Key(scan.OccluderIndex, scan.OccluderVersion); m_WhyFeedCap = scan.FeedCapHits; m_WhyReadM = math.min(read, scan.SightLeft); }

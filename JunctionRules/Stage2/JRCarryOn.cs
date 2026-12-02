@@ -171,6 +171,55 @@ namespace JunctionRules.Stage2
         }
 
         /// <summary>
+        /// JR-T-089 item 3c: one stretch of the car's scanned path (the box lane, then each lane read past the box): lane key,
+        /// edge-owner key (edge lanes only), scan m at its start, curve position at its start, driving direction, lane length
+        /// and the metres read. Maps a vehicle's rejoin point on the car's path to the car's scan m (as ScanLane places
+        /// objects: base + (t - t0) x length, reversed on an inverse lane).
+        /// </summary>
+        public struct XStretch
+        {
+            public long Key, Edge;
+            public float Base, T0, Len, Span;
+            public bool Inverse;
+        }
+
+        /// <summary>JR-T-089 item 3c: the car's scanned stretches in scan order (MaxLookLanes + the box lane fit; 40 B each).</summary>
+        public struct XMap
+        {
+            public Unity.Collections.FixedList4096Bytes<XStretch> S;
+        }
+
+        private void AddXStretch(ref XMap m, Entity lane, float t0, bool inverse, float len, float span, float baseS)
+        {
+            if (lane == Entity.Null || m.S.Length >= m.S.Capacity) return;
+            long e = !m_NodeLaneData.HasComponent(lane) && m_OwnerData.TryGetComponent(lane, out Owner o) ? OwnerKey(o.m_Owner) : 0L;
+            m.S.Add(new XStretch { Key = LaneKey(lane), Edge = e, Base = baseS, T0 = t0, Len = len, Span = span, Inverse = inverse });
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3c: the car's scan m of curve position <paramref name="t"/> on <paramref name="lane"/> (the same lane read
+        /// by the scan; else a parallel lane of a road stretch read, approximated with that stretch's lane: the edge-owner rule
+        /// of OnXPath). False = not on a stretch the scan read (behind the box, past the read, inside the box).
+        /// </summary>
+        private bool XAt(ref XMap m, Entity lane, float t, out float xAt)
+        {
+            xAt = 0f;
+            long k = LaneKey(lane);
+            long e = !m_NodeLaneData.HasComponent(lane) && m_OwnerData.TryGetComponent(lane, out Owner o) ? OwnerKey(o.m_Owner) : 0L;
+            for (int pass = 0; pass < 2; pass++)
+                for (int i = 0; i < m.S.Length; i++)
+                {
+                    XStretch x = m.S[i];
+                    if (pass == 0 ? x.Key != k : (e == 0L || x.Edge != e)) continue;
+                    float d = (x.Inverse ? x.T0 - t : t - x.T0) * x.Len;
+                    if (d < -0.5f || d > x.Span + 0.5f) continue;
+                    xAt = x.Base + math.clamp(d, 0f, x.Span);
+                    return true;
+                }
+            return false;
+        }
+
+        /// <summary>
         /// JR-T-088 step 4b (owner's carry-on rule, 1 Dec 2026): the controls along each read vehicle's OWN path once it leaves
         /// the car's. For every vehicle in the feed: its current lane and up to <see cref="OtherLanes"/> navigation lanes; the
         /// first lane not on the car's path is its leave point (scan m = its front + the road left before that lane:
@@ -181,11 +230,15 @@ namespace JunctionRules.Stage2
         /// (<see cref="CarryOnFeed.OwnDropped"/>). Bounds: 16 vehicles x 11 lanes. Read-only.
         /// JR-T-089 item 3a: the vehicles standing / driving on each own-path lane past the leave point are read too
         /// (<see cref="OwnLaneVehicles"/>), within the feed's vehicle cap.
+        /// JR-T-089 item 3c: a nav lane back on the car's path after the leave is a REJOIN (RoomScan.FeedRejoin, own scan m ->
+        /// the car's scan m via <paramref name="xmap"/>): nothing is fed for it while it stays on the car's path (it reads the
+        /// shared items there); the next lane off it is a further leave (FeedLeaveAgain) and own feeding resumes. A rejoin that
+        /// cannot be mapped or fed (store full, F4) ends the walk with the rest of its path hidden.
         /// </summary>
         private unsafe void OwnPathControls(ref RoomScan scan, ref ComponentLookup<Game.Net.CarLane> carLanes, ref ComponentLookup<Curve> curves,
             ref BufferLookup<LaneOverlap> overlapData, ref ComponentLookup<Game.Net.PedestrianLane> pedestrianLanes, ref BufferLookup<LaneObject> laneObjects,
             ref ComponentLookup<Moving> moving, ref ComponentLookup<Controller> controllers, ref ComponentLookup<PrefabRef> prefabRefs,
-            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, Entity self, float safeTimeStep, SightWorld* sight)
+            ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<CarData> prefabCars, Entity self, float safeTimeStep, SightWorld* sight, ref XMap xmap)
         {
             if (!m_FollowLookups || !m_HasPath || !scan.CarryOnDecides) return;
             int ownLeft = HiddenRun.MaxOwnPoints;   // JR-T-088 step 4c: road points along all own paths together
@@ -245,11 +298,36 @@ namespace JunctionRules.Stage2
                 if (offNow && d > 0f) HiddenAlong(ref scan, ref ownRun, ref ownLeft, cc.m_Bezier, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, sight, true, vi, vv);
                 if (offNow && d > 0f && !OwnEdgeBands(ref scan, cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, sightEnd, vi, vv, ref carLanes, ref curves))
                     full = true;   // JR-T-089 3b
+                bool onX = false, stopped = false;   // JR-T-089 3c: back on the car's path (reads the shared items there) / walk ended
                 for (; k < n && at <= sightEnd && !full; k++)
                 {
                     CarNavigationLane nl = nav[k];
                     if (!curves.TryGetComponent(nl.m_Lane, out Curve lc)) break;
                     float span = math.abs(nl.m_CurvePosition.y - nl.m_CurvePosition.x) * lc.m_Length;
+                    bool laneOnX = OnXPath(ref x, nl.m_Lane);
+                    if (laneOnX && !onX)   // JR-T-089 3c: rejoins the car's path
+                    {
+                        scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);
+                        if (!XAt(ref xmap, nl.m_Lane, nl.m_CurvePosition.x, out float xAt) || !scan.FeedRejoin(vi, vv, at, xAt))
+                        {
+                            scan.FeedOwn(vi, vv, CarryOnItem.HiddenSpan(at, sightEnd > at ? sightEnd : at));   // F4: the rest not known
+                            stopped = true;
+                            break;
+                        }
+                        onX = true;
+                    }
+                    if (laneOnX) { at += span; continue; }   // shared items cover it: never fed twice
+                    if (onX)   // JR-T-089 3c: leaves the car's path again
+                    {
+                        onX = false;
+                        if (!scan.FeedLeaveAgain(vi, vv, at))
+                        {
+                            scan.FeedOwn(vi, vv, CarryOnItem.HiddenSpan(at, sightEnd > at ? sightEnd : at));   // F4
+                            stopped = true;
+                            break;
+                        }
+                        ownRun = HiddenRun.At(at);
+                    }
                     OwnLaneVehicles(ref scan, nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, v, self, vi, vv, safeTimeStep,
                         ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, sight);   // JR-T-089 3a
                     HiddenAlong(ref scan, ref ownRun, ref ownLeft, lc.m_Bezier, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, sight, true, vi, vv);
@@ -285,7 +363,7 @@ namespace JunctionRules.Stage2
                     }
                     at += span;
                 }
-                scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);   // JR-T-088 step 4c
+                if (!onX && !stopped) scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);   // JR-T-088 step 4c
             }
         }
 
