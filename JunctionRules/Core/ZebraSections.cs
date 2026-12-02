@@ -1440,6 +1440,22 @@ namespace JunctionRules.Core
         }
 
         /// <summary>
+        /// JR-T-089 item 3b: an exit / entrance yellow box band on a ROAD lane of that vehicle's own path past its leave point,
+        /// clipped to the stretch exactly as <see cref="NoStopOnLane"/> clips x's bands: band <paramref name="s"/> ..
+        /// <paramref name="e"/> and stretch <paramref name="startD"/> .. <paramref name="endD"/> in driving offsets of a lane of
+        /// <paramref name="laneLength"/> m whose stretch starts at scan m <paramref name="baseS"/> along the own path. Fed as a
+        /// Box item (looked past like any box). True = fed or nothing to feed (the band lies off the stretch); false = not fed
+        /// (not carry-on mode, the vehicle not read, the own pool full: F4, counted).
+        /// </summary>
+        public bool FeedOwnBand(int index, int version, float s, float e, float startD, float endD, float laneLength, float baseS)
+        {
+            if (!(e > startD) || !(s < endD)) return true;
+            float a = baseS + ((s > startD ? s : startD) - startD) * laneLength;
+            float b = baseS + ((e < endD ? e : endD) - startD) * laneLength;
+            return FeedOwn(index, version, CarryOnItem.BoxAt(a, b));
+        }
+
+        /// <summary>
         /// JR-T-089 item 3a (Systems feed): a vehicle standing / driving on the OWN path of the leaving vehicle named
         /// <paramref name="ownerIndex"/> / <paramref name="ownerVersion"/>, past its leave point (<paramref name="rear"/> in scan m
         /// along that path, placed as the shared scan places vehicles). Its speed is its real current speed (NaN -> 0, as

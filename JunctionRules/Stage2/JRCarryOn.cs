@@ -243,6 +243,8 @@ namespace JunctionRules.Stage2
                     OwnLaneVehicles(ref scan, cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, v, self, vi, vv, safeTimeStep,
                         ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, sight);
                 if (offNow && d > 0f) HiddenAlong(ref scan, ref ownRun, ref ownLeft, cc.m_Bezier, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, d, sightEnd, sight, true, vi, vv);
+                if (offNow && d > 0f && !OwnEdgeBands(ref scan, cl.m_Lane, cl.m_CurvePosition.x, cl.m_CurvePosition.z, front, sightEnd, vi, vv, ref carLanes, ref curves))
+                    full = true;   // JR-T-089 3b
                 for (; k < n && at <= sightEnd && !full; k++)
                 {
                     CarNavigationLane nl = nav[k];
@@ -251,6 +253,7 @@ namespace JunctionRules.Stage2
                     OwnLaneVehicles(ref scan, nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, v, self, vi, vv, safeTimeStep,
                         ref laneObjects, ref curves, ref moving, ref controllers, ref prefabRefs, ref geometries, ref prefabCars, sight);   // JR-T-089 3a
                     HiddenAlong(ref scan, ref ownRun, ref ownLeft, lc.m_Bezier, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, span, sightEnd, sight, true, vi, vv);
+                    if (!OwnEdgeBands(ref scan, nl.m_Lane, nl.m_CurvePosition.x, nl.m_CurvePosition.y, at, sightEnd, vi, vv, ref carLanes, ref curves)) full = true;   // JR-T-089 3b
                     if (m_NodeLaneData.HasComponent(nl.m_Lane) && carLanes.TryGetComponent(nl.m_Lane, out Game.Net.CarLane carLane))
                     {
                         LaneSignal sig = default;
@@ -284,6 +287,29 @@ namespace JunctionRules.Stage2
                 }
                 scan.RoadEnd(ref ownRun, math.min(at, sightEnd), true, vi, vv);   // JR-T-088 step 4c
             }
+        }
+
+        /// <summary>
+        /// JR-T-089 item 3b: the exit / entrance yellow box bands on one ROAD (edge) lane stretch of read vehicle
+        /// <paramref name="oi"/>/<paramref name="ov"/>'s OWN path past its leave point (curve <paramref name="t0"/> ..
+        /// <paramref name="t1"/>, starting at scan m <paramref name="baseS"/>), read exactly as x's path reads them
+        /// (JRWholeJunction NoStopZones: same gates, LaneBands, the NoStopOnLane clip) and fed as Box items
+        /// (RoomScan.FeedOwnBand). Nothing beyond the sight edge. False = the own pool is full (F4, as FeedOwn).
+        /// </summary>
+        private unsafe bool OwnEdgeBands(ref RoomScan scan, Entity lane, float t0, float t1, float baseS, float end, int oi, int ov,
+            ref ComponentLookup<Game.Net.CarLane> carLanes, ref ComponentLookup<Curve> curves)
+        {
+            if (baseS > end || !m_BoxEntrances || m_BoxEdges == null || !m_EdgeLaneData.HasComponent(lane) || !m_OwnerData.TryGetComponent(lane, out Owner eo)
+                || !carLanes.TryGetComponent(lane, out Game.Net.CarLane cl) || !curves.TryGetComponent(lane, out Curve c) || !(c.m_Length > 0f)) return true;
+            bool inverse = t1 < t0;
+            if (!LaneBands(lane, eo.m_Owner, c.m_Length, inverse, cl.m_CarriagewayGroup, ref curves, out FixedList128Bytes<float2> bands)) return true;
+            float startD = StretchGeometry.ToDriving(t0, inverse), endD = StretchGeometry.ToDriving(t1, inverse);
+            for (int i = 0; i < bands.Length; i++)
+            {
+                if (baseS + (bands[i].x - startD) * c.m_Length > end) continue;   // past the sight edge
+                if (!scan.FeedOwnBand(oi, ov, bands[i].x, bands[i].y, startD, endD, c.m_Length, baseS)) return false;
+            }
+            return true;
         }
 
         /// <summary>
