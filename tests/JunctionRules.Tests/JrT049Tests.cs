@@ -93,7 +93,7 @@ namespace JunctionRules.Tests
             var store = new WhyArrayStore(new long[WhySlot.Length]);
             WhyRecord r = default; r.Rule = WhyRule.Free; r.Limit = 1f;
             WhySlot.Write(ref store, 1, 77, in r, 1f, 0f, 0f, 1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5);
-            Check(WhySlot.SightBudgetHits == 17 && WhySlot.Length == 19 && WhySlot.TryRead(ref store, out WhySample ws) && ws.SightBudgetHits == 5 && ws.GiveWayBeyond == 0,
+            Check(WhySlot.SightBudgetHits == 17 && WhySlot.Length == 20 && WhySlot.TryRead(ref store, out WhySample ws) && ws.SightBudgetHits == 5 && ws.GiveWayBeyond == 0,
                 "F1: why slowed slot 17 (appended) carries the budget cuts");
             Check(js.Contains("t.SightBudgetHits = m_SightBudgetHits;"), "F1: the tracked car's why record takes the cuts (box and give-way)");
 

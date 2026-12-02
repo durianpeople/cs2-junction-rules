@@ -1479,6 +1479,8 @@ namespace JunctionRules.Core
 
         /// <summary>JR-T-088 step 4 (tests / probe): the carry-on feed as read so far.</summary>
         public readonly CarryOnFeed Feed => m_Feed;
+        /// <summary>JR-T-089: the feed by reference (no copy of the large struct; read-only).</summary>
+        public static ref readonly CarryOnFeed FeedOf(ref RoomScan scan) => ref scan.m_Feed;
 
         /// <summary>JR-T-088: a vehicle the sight tests hid (not seen by the car), still on its path within the sight distance: CarryOn reads it for the vehicles behind it.</summary>
         private void FeedHidden(float rear, float len, float credit, float speed, float stop, int index, int version)

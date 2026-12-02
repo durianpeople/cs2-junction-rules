@@ -133,7 +133,8 @@ namespace JunctionRules.Stage2
             gate.Exit = PathFollow.ExitIndex(ref gate.X, laneIndex, OwnerKey(boxNode));
             return gate.Exit >= 0;
         }
-            /// <summary>
+
+        /// <summary>
         /// JR-T-088 step 4b: the car's own path as lane keys (every lane) and edge-owner keys (edge lanes only: a vehicle on a
         /// parallel lane of the same road is still on the car's path). The current lanes, then the path, at most OwnKeys each.
         /// </summary>
@@ -183,7 +184,7 @@ namespace JunctionRules.Stage2
         {
             if (!m_FollowLookups || !m_HasPath || !scan.CarryOnDecides) return;
             int ownLeft = HiddenRun.MaxOwnPoints;   // JR-T-088 step 4c: road points along all own paths together
-            CarryOnFeed feed = scan.Feed;
+            ref readonly CarryOnFeed feed = ref RoomScan.FeedOf(ref scan);   // JR-T-089 F6: by reference, no per-call copy
             if (feed.CarCount == 0) return;
             XLanes x = default;
             AddXLane(ref x, m_CurrentLane);

@@ -49,7 +49,9 @@ namespace JunctionRules.Tests
             Check(first && sight == 100 && version == 1, "JR-T-088 s5 migration: 100 -> 200 on the first load only; a later 100 survives the next load");
 
             // ---- wiring (source text): hidden schema not reset in SetDefaults, migration run at load, default follows the const
-            string src = Path.Combine(RepoRoot(), "JunctionRules");
+            string root = RepoRoot();
+            if (root == null) { Check(false, "repo root found"); return; }
+            string src = Path.Combine(root, "JunctionRules");
             string set = File.ReadAllText(Path.Combine(src, "Settings", "JunctionRulesSettings.cs"));
             string mod = File.ReadAllText(Path.Combine(src, "Mod.cs"));
             int defs = set.IndexOf("public override void SetDefaults()", System.StringComparison.Ordinal);

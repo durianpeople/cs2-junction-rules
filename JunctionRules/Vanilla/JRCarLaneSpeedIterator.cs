@@ -1161,7 +1161,7 @@ public struct JRCarLaneSpeedIterator
 				m_BlockerType = BlockerType.Continuing;
 				if (m_WhyOn) m_Why.Bind(m_JR.WhyRuleOr(JunctionRules.Core.WhyRule.JrBoxRoom), m_MaxSpeed, JunctionRules.Stage2.JRWhy.Key(m_Blocker), JunctionRules.Stage2.JRWhy.Key(m_Lane), m_JR.WhyDistance, m_JR.WhyExtra);   // JR-T-025
 			}
-			if (m_WhyOn) { m_Why.NoteHidden(m_JR.WhyHiddenVehicles, m_JR.WhyHiddenBuildings, m_JR.WhyOccluder); m_Why.NoteFeedCap(m_JR.WhyFeedCapHits); }   // JR-T-040: what the look-past did not read (information); JR-T-088 4e feed caps
+			if (m_WhyOn) { m_Why.NoteHidden(m_JR.WhyHiddenVehicles, m_JR.WhyHiddenBuildings, m_JR.WhyOccluder); m_Why.NoteFeedCap(m_JR.WhyFeedCapHits); m_Why.NoteSightRead(m_JR.WhySightReadMetres); }   // JR-T-040: what the look-past did not read (information); JR-T-088 4e feed caps; JR-T-089 F2(d) read metres
 		}
 		// JR-STAGE2 END
 		if (!m_LaneObjectData.TryGetBuffer(m_Lane, out var bufferData) || bufferData.Length == 0)
@@ -1203,7 +1203,7 @@ public struct JRCarLaneSpeedIterator
 				m_BlockerType = BlockerType.Continuing;
 				if (m_WhyOn) m_Why.Bind(m_JR.WhyRuleOr(JunctionRules.Core.WhyRule.JrBoxRoom), m_MaxSpeed, JunctionRules.Stage2.JRWhy.Key(m_Blocker), JunctionRules.Stage2.JRWhy.Key(m_Lane), m_JR.WhyDistance, m_JR.WhyExtra);   // JR-T-025
 			}
-			if (m_WhyOn) { m_Why.NoteHidden(m_JR.WhyHiddenVehicles, m_JR.WhyHiddenBuildings, m_JR.WhyOccluder); m_Why.NoteFeedCap(m_JR.WhyFeedCapHits); }   // JR-T-040: what the look-past did not read (information); JR-T-088 4e feed caps
+			if (m_WhyOn) { m_Why.NoteHidden(m_JR.WhyHiddenVehicles, m_JR.WhyHiddenBuildings, m_JR.WhyOccluder); m_Why.NoteFeedCap(m_JR.WhyFeedCapHits); m_Why.NoteSightRead(m_JR.WhySightReadMetres); }   // JR-T-040: what the look-past did not read (information); JR-T-088 4e feed caps; JR-T-089 F2(d) read metres
 		}
 		// JR-STAGE2 END
 		if (!m_LaneObjectData.TryGetBuffer(m_Lane, out var bufferData) || bufferData.Length == 0)

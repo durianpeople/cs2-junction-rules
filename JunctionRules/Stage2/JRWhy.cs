@@ -50,7 +50,7 @@ namespace JunctionRules.Stage2
             PtrStore s = default;
             s.p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(slot);
             WhySlot.Write(ref s, frame, Key(car), in t.Bound, speed, x, z, finalLimit, Key(gameBlocker), (int)gameType, t.HiddenVehicles, t.HiddenBuildings, t.Occluder,
-                t.GiveWayHiddenVehicles, t.GiveWayHiddenBuildings, t.GiveWayBeyond, t.GiveWayOccluder, t.SightBudgetHits, t.FeedCapHits);   // JR-T-045; JR-T-049 budget cuts; JR-T-088 4e feed caps
+                t.GiveWayHiddenVehicles, t.GiveWayHiddenBuildings, t.GiveWayBeyond, t.GiveWayOccluder, t.SightBudgetHits, t.FeedCapHits, t.SightReadMetres);   // JR-T-045; JR-T-049 budget cuts; JR-T-088 4e feed caps; JR-T-089 F2(d) read metres
         }
     }
 
@@ -83,6 +83,7 @@ namespace JunctionRules.Stage2
             m_WhyRefusal = 0;
             m_WhyHidV = 0; m_WhyHidB = 0; m_WhyOcc = 0;   // JR-T-040
             m_WhyFeedCap = 0;   // JR-T-088 4e
+            m_WhyReadM = 0f;   // JR-T-089 F2(d)
         }
 
         private void WhyNote(WhyRule rule, float distance, float extra)

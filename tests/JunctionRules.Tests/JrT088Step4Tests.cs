@@ -367,8 +367,19 @@ namespace JunctionRules.Tests
             wt.NoteFeedCap(2); wt.NoteFeedCap(1);
             var store = new WhyArrayStore(new long[WhySlot.Length]);
             WhySlot.Write(ref store, 5u, 1L, in wt.Bound, 1f, 0f, 0f, 1f, 0L, 0, 0, 0, 0L, 0, 0, 0, 0L, 0, wt.FeedCapHits);
-            Check(wt.FeedCapHits == 2 && WhySlot.FeedCapHits == 18 && WhySlot.Length == 19 && WhySlot.TryRead(ref store, out WhySample ws) && ws.FeedCapHits == 2,
+            Check(wt.FeedCapHits == 2 && WhySlot.FeedCapHits == 18 && WhySlot.Length == 20 && WhySlot.TryRead(ref store, out WhySample ws) && ws.FeedCapHits == 2,
                 "JR-T-088 4e cap: the why-note keeps the step's largest feed-cap count and the slot carries it (feedCapHits)");
+            // JR-T-089 F2(d): the metres the look-past read along the path (last look-past that read wins; 0 / no read keeps it)
+            WhyTrack wr = default; wr.Begin(10f);
+            wr.NoteSightRead(200f); wr.NoteSightRead(118.25f); wr.NoteSightRead(0f); wr.NoteSightRead(float.PositiveInfinity);
+            var store2 = new WhyArrayStore(new long[WhySlot.Length]);
+            WhySlot.Write(ref store2, 6u, 1L, in wr.Bound, 1f, 0f, 0f, 1f, 0L, 0, 0, 0, 0L, 0, 0, 0, 0L, 0, 0, wr.SightReadMetres);
+            Check(wr.SightReadMetres == 118.25f && WhySlot.SightRead == 19 && WhySlot.TryRead(ref store2, out WhySample wsr) && Math.Abs(wsr.SightReadMetres - 118.25f) < 1e-3f,
+                "JR-T-089 F2(d): the why-note keeps the last look-past's read metres (a no-read hook keeps it) and the slot carries it (sightReadMetres)");
+            wr.Begin(10f);
+            WhySlot.Write(ref store2, 7u, 1L, in wr.Bound, 1f, 0f, 0f, 1f, 0L, 0, 0, 0, 0L, 0, 0, 0, 0L, 0, 3);
+            Check(wr.SightReadMetres == 0f && WhySlot.TryRead(ref store2, out WhySample wsr0) && wsr0.SightReadMetres == 0f && wsr0.FeedCapHits == 3,
+                "JR-T-089 F2(d): a new step starts at 0 m (none) and the older Write overload stores 0");
 
             // ---- 5. the carry-on hysteresis that turns Go into Ease is at most BoxEase.LiftMargin
             Check(RoomScan.CarryOnEaseExtra(5f) == BoxEase.LiftMargin && T88Near(RoomScan.CarryOnEaseExtra(1f), 1f) && RoomScan.CarryOnEaseExtra(-1f) == 0f

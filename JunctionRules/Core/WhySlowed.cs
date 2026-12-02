@@ -416,6 +416,18 @@ namespace JunctionRules.Core
             if (hits > FeedCapHits) FeedCapHits = hits;
         }
 
+        /// <summary>
+        /// JR-T-089 F2(d) (information only): the metres the carry-on look-past actually read along the car's path (from the
+        /// window start; the lane / point caps or the sight cut it short of the sight setting); 0 = no look-past read.
+        /// </summary>
+        public float SightReadMetres;
+
+        /// <summary>JR-T-089 F2(d): a look-past's read metres (the last look-past of the step that read wins, as <see cref="NoteHidden"/>).</summary>
+        public void NoteSightRead(float metres)
+        {
+            if (metres > 0f && !float.IsInfinity(metres)) SightReadMetres = metres;
+        }
+
         /// <summary>JR-T-045: the give-way totals of this step so far (the car's one give-way view: set, never added; idempotent).</summary>
         public void NoteGiveWay(int byVehicle, int byBuilding, int beyond, long occluder)
         {
@@ -444,6 +456,7 @@ namespace JunctionRules.Core
             GiveWayHiddenVehicles = 0; GiveWayHiddenBuildings = 0; GiveWayBeyond = 0; GiveWayOccluder = 0;
             SightBudgetHits = 0;
             FeedCapHits = 0;
+            SightReadMetres = 0f;
         }
 
         public void Bind(WhyRule rule, float limit, long blocker, long lane, float distance, float extra)
@@ -533,7 +546,9 @@ namespace JunctionRules.Core
         public const int SightBudgetHits = 17;
         /// <summary>JR-T-088 step 4e: carry-on feed cap hits (appended).</summary>
         public const int FeedCapHits = 18;
-        public const int Length = 19;
+        /// <summary>JR-T-089 F2(d): metres the carry-on look-past read along the path, in mm (appended).</summary>
+        public const int SightRead = 19;
+        public const int Length = 20;
 
         /// <summary>NaN / out of range stored as this.</summary>
         public const int NaNFixed = int.MinValue;
@@ -589,6 +604,14 @@ namespace JunctionRules.Core
             int hiddenByVehicle, int hiddenByBuilding, long occluder, int gwHiddenByVehicle, int gwHiddenByBuilding, int gwBeyond, long gwOccluder, int sightBudgetHits,
             int feedCapHits)
             where S : struct, IWhySlotStore
+            => Write(ref store, frame, car, in r, speed, x, z, finalLimit, gameBlocker, gameType, hiddenByVehicle, hiddenByBuilding, occluder,
+                gwHiddenByVehicle, gwHiddenByBuilding, gwBeyond, gwOccluder, sightBudgetHits, feedCapHits, 0f);
+
+        /// <summary>JR-T-089 F2(d): as above with the metres the carry-on look-past read along the path (0 = none).</summary>
+        public static void Write<S>(ref S store, uint frame, long car, in WhyRecord r, float speed, float x, float z, float finalLimit, long gameBlocker, int gameType,
+            int hiddenByVehicle, int hiddenByBuilding, long occluder, int gwHiddenByVehicle, int gwHiddenByBuilding, int gwBeyond, long gwOccluder, int sightBudgetHits,
+            int feedCapHits, float sightReadMetres)
+            where S : struct, IWhySlotStore
         {
             long seq = store.Read(Seq);
             if ((seq & 1) == 0) seq++;
@@ -610,6 +633,7 @@ namespace JunctionRules.Core
             store.Write(GiveWayOccluder, gwOccluder);
             store.Write(SightBudgetHits, sightBudgetHits);
             store.Write(FeedCapHits, feedCapHits);
+            store.Write(SightRead, ToFixed(sightReadMetres, MilliScale));
             store.WriteSeq(seq + 1);   // even: done
         }
 
@@ -646,6 +670,8 @@ namespace JunctionRules.Core
             s.GiveWayOccluder = store.Read(GiveWayOccluder);
             s.SightBudgetHits = (int)store.Read(SightBudgetHits);
             s.FeedCapHits = (int)store.Read(FeedCapHits);
+            int sr = (int)store.Read(SightRead);
+            s.SightReadMetres = sr == NaNFixed ? 0f : FromFixed(sr, MilliScale);
             return store.Read(Seq) == a;
         }
     }
@@ -684,6 +710,8 @@ namespace JunctionRules.Core
         public int SightBudgetHits;
         /// <summary>JR-T-088 step 4e (information): vehicles / lights the carry-on feed dropped at its caps (the dropped vehicles read as hidden).</summary>
         public int FeedCapHits;
+        /// <summary>JR-T-089 F2(d) (information): metres the carry-on look-past read along the car's path (0 = none); compare with the sight setting.</summary>
+        public float SightReadMetres;
         /// <summary>Filled on the main thread (entity components): what the blocker is and where.</summary>
         public WhyKind BlockerKind;
         public float BlockerX, BlockerZ;
@@ -910,6 +938,7 @@ namespace JunctionRules.Core
             // JR-T-049 (review F1): sight lines cut short by the moving-vehicle budget (information; 0 = none)
             j.Prop("sightBudgetHits", (double)s.SightBudgetHits, 0);
             j.Prop("feedCapHits", (double)s.FeedCapHits, 0);   // JR-T-088 step 4e: carry-on feed caps hit (information; 0 = none)
+            j.Prop("sightReadMetres", (double)s.SightReadMetres, 1);   // JR-T-089 F2(d): metres the look-past read along the path (information; 0 = none)
             j.EndObject();
         }
 
