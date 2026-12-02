@@ -94,6 +94,7 @@ namespace JunctionRules.Tests
             ("JrT088Step4FixTests", JrT088Step4FixTests),
             ("JrT088OwnCarTests", JrT088OwnCarTests),
             ("JrT089BoxBandTests", JrT089BoxBandTests),
+            ("JrT089RejoinTests", JrT089RejoinTests),
             ("JrT088Step4CaseTests", JrT088Step4CaseTests),
             ("JrT088Step5Tests", JrT088Step5Tests),
             ("G5Tests", G5Tests),
