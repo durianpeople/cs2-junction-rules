@@ -452,6 +452,12 @@ public class JRCarNavigationSystem : GameSystemBase
 		[NativeDisableParallelForRestriction]
 		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
 		public NativeArray<JunctionRules.Core.WhyTrack> m_JRWhyScratch;
+		// JR-T-091: give-way debug ring of the tracked car (dev-only, off by default; off = a 1-long placeholder, never written)
+		public bool m_JRDebugOn;
+
+		[NativeDisableParallelForRestriction]
+		[Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+		public NativeArray<long> m_JRDebugRing;
 		// JR-STAGE2 END
 		// JR-STAGE2 BEGIN S2-62: zipper merge (JR-T-067, 1.10.0): the planner's per-car verdicts and the active groups' source-lane pairs (Zipper/ZipperNative.cs, read-only here)
 		[ReadOnly]
@@ -567,6 +573,7 @@ public class JRCarNavigationSystem : GameSystemBase
 					if (m_JRWhyEntity != Entity.Null && entity2 == m_JRWhyEntity)
 					{
 						JunctionRules.Stage2.JRWhy.Write(m_JRWhySlot, m_JRWhyScratch, navigation.m_MaxSpeed, m_SimulationFrame, entity2, math.length(moving2.m_Velocity), transform2.m_Position.x, transform2.m_Position.z, blocker2.m_Blocker, blocker2.m_Type);
+						if (m_JRDebugOn) JunctionRules.Stage2.JRGiveWayDebug.Finish(m_JRDebugRing, m_JRWhyScratch, navigation.m_MaxSpeed, math.length(moving2.m_Velocity));   // JR-T-091
 					}
 					// JR-STAGE2 END
 					ReserveNavigationLanes(ref random, priority, entity2, prefabCarData, objectGeometryData2, car, ref navigation, ref currentLane2, navigationLanes2);
@@ -1688,6 +1695,7 @@ public class JRCarNavigationSystem : GameSystemBase
 			{
 				carLaneSpeedIterator.m_Why.Begin(speedRange.max);
 				JunctionRules.Stage2.JRWhy.Ref(m_JRWhyScratch).Begin(speedRange.max);
+				if (m_JRDebugOn) JunctionRules.Stage2.JRGiveWayDebug.Begin(m_JRDebugRing, m_SimulationFrame, entity, ref carLaneSpeedIterator.m_JR);   // JR-T-091
 			}
 			// JR-STAGE2 END
 			// JR-STAGE2 BEGIN S2-26: 0.4.1 cars never stop on a zebra / 0.4.2 cars obey yellow boxes: the navigation lanes for the room-past scan; whole vehicle length (trailers incl.) also with the stock gap rule; 0.4.2 the box lookups
@@ -3460,6 +3468,8 @@ public class JRCarNavigationSystem : GameSystemBase
 		jobData.m_JRWhyEntity = JunctionRules.Stage2.JRStage2Bridge.WhyEntity;   // JR-T-025 (Entity.Null = nothing tracked)
 		jobData.m_JRWhySlot = JunctionRules.Stage2.JRStage2Bridge.WhySlot;
 		jobData.m_JRWhyScratch = JunctionRules.Stage2.JRStage2Bridge.WhyScratch;
+		jobData.m_JRDebugOn = JunctionRules.Stage2.JRStage2Bridge.DebugOn;   // JR-T-091 (false = nothing recorded)
+		jobData.m_JRDebugRing = JunctionRules.Stage2.JRStage2Bridge.DebugRing;
 		// JR-STAGE2 END
 		// JR-STAGE2 BEGIN S2-62: zipper merge: the planner's containers (written on the main thread before this system; read-only in the job)
 		jobData.m_JRZipVerdicts = JunctionRules.Zipper.ZipperBridge.Verdicts;

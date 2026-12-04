@@ -2144,29 +2144,29 @@ namespace JunctionRules.Stage2
             ref ComponentLookup<ObjectGeometryData> geometries, ref ComponentLookup<LaneReservation> reservations,
             CarData car, float safeTimeStep, Bounds1 speedRange, float currentMax)
         {
-            if (!Projecting) return float.MaxValue;
+            if (!Projecting) return DbgFeed(GwFeed.NotProjecting, float.MaxValue);
             // 0.3.3 (JR-T-005): never for an Unsafe conflicting lane (unsafe U-turn etc.): its feeding cars are not taking it.
             if (carLanes.TryGetComponent(other, out Game.Net.CarLane unsafeTest) && FeedingScan.SkipsConflictingLane((uint)unsafeTest.m_Flags))
             {
                 if (Counting) m_FeedUnsafeSkip = true;
-                return float.MaxValue;
+                return DbgFeed(GwFeed.UnsafeLane, float.MaxValue);
             }
             // JR-T-002g: no stock car priority can win against num6 (e.g. a main-road car): nothing on a feeding lane counts.
-            if (!ArrivalProjection.WinsPriority(ArrivalProjection.MaxCarPriority, num6)) return float.MaxValue;
+            if (!ArrivalProjection.WinsPriority(ArrivalProjection.MaxCarPriority, num6)) return DbgFeed(GwFeed.CannotWin, float.MaxValue);
             // 0.2.4 cheap scan: only the deciding car (not a follower) or the crossing car's own re-check; not when it is
             // already held as hard (also every car further from W than its braking distance); not when the conflicting
             // lane's own reservation already makes stock hold it the same way (the stock test right after this block).
             float hold = MathUtils.Clamp(VehicleUtils.GetMaxBrakingSpeed(car, m_OvStopWait, safeTimeStep), speedRange);
-            if (!(hold < currentMax)) return float.MaxValue;
+            if (!(hold < currentMax)) return DbgFeed(GwFeed.NotHarder, float.MaxValue);
             bool reservationBlocks = reservations.TryGetComponent(other, out LaneReservation reservation)
                 && ArrivalProjection.ReservationBlocks(reservation.GetOffset(), num10, reservation.GetPriority(), num6);
             bool ahead = m_OvPhase == PointPhase.Deciding && HasCarAhead(ref laneObjects, ref controllers, ref cars, self);
             if (!FeedingScan.ShouldScan(m_OvPhase, ahead, hold, currentMax, reservationBlocks))
             {
                 if (Counting && ahead) m_FeedFollowerSkips++;
-                return float.MaxValue;
+                return DbgFeed(GwFeed.NoScan, float.MaxValue);
             }
-            if (!m_LaneData.TryGetComponent(other, out Lane otherLane) || !m_OwnerData.TryGetComponent(other, out Owner owner)) return float.MaxValue;
+            if (!m_LaneData.TryGetComponent(other, out Lane otherLane) || !m_OwnerData.TryGetComponent(other, out Owner owner)) return DbgFeed(GwFeed.NoSource, float.MaxValue);
             PathNode start = otherLane.m_StartNode;
             if (!m_OwnStartRead)
             {
@@ -2175,17 +2175,17 @@ namespace JunctionRules.Stage2
                 m_OwnStart = ownLane.m_StartNode;
             }
             // Fed from the car's own approach (a sibling lane): cars there are behind it (stock queueing).
-            if (m_HasOwnStart && start.Equals(m_OwnStart)) return float.MaxValue;
+            if (m_HasOwnStart && start.Equals(m_OwnStart)) return DbgFeed(GwFeed.NoSource, float.MaxValue);
             // 0.2.4: a finished scan of the same source in this car-update bounds what any car there could do.
             if (m_FeedMemo.TryGet(start, out int memoPriority, out float memoReach, out float memoSpeed))
             {
                 if (FeedingScan.NothingCanCount(memoPriority, memoReach, memoSpeed, num6, m_OvDelta))
                 {
                     if (Counting) m_FeedMemoSkips++;
-                    return float.MaxValue;
+                    return DbgFeed(GwFeed.Memo, float.MaxValue);
                 }
             }
-            if (m_FeedCarsRead >= FeedingScan.MaxCarsPerUpdate) return float.MaxValue;
+            if (m_FeedCarsRead >= FeedingScan.MaxCarsPerUpdate) return DbgFeed(GwFeed.Cap, float.MaxValue);
             Entity source = Entity.Null;
             if (m_ConnectedEdges.TryGetBuffer(owner.m_Owner, out DynamicBuffer<ConnectedEdge> edges))
             {
@@ -2196,7 +2196,7 @@ namespace JunctionRules.Stage2
                 }
             }
             if (source == Entity.Null && new PathNode(owner.m_Owner, 0).OwnerEquals(start)) source = owner.m_Owner;
-            if (source == Entity.Null || !m_SubLanes.TryGetBuffer(source, out DynamicBuffer<Game.Net.SubLane> subLanes)) return float.MaxValue;
+            if (source == Entity.Null || !m_SubLanes.TryGetBuffer(source, out DynamicBuffer<Game.Net.SubLane> subLanes)) return DbgFeed(GwFeed.NoSource, float.MaxValue);
             if (Counting) m_FeedScans++;
             // 0.2.4: the junction lane's signal as the feeding cars see it (stock reads it only on a signalled lane).
             int signal = (int)otherSignal.m_Signal;
@@ -2214,7 +2214,7 @@ namespace JunctionRules.Stage2
                 Entity feed = subLanes[i].m_SubLane;
                 if (feed == other || feed == m_CurrentLane || feed == m_CurrentLane2) continue;
                 if (!m_LaneData.TryGetComponent(feed, out Lane feedLane) || !feedLane.m_EndNode.Equals(start)) continue;
-                if (++lanes > FeedingScan.MaxLanesPerScan) { CapHit(); return float.MaxValue; }
+                if (++lanes > FeedingScan.MaxLanesPerScan) { CapHit(); return DbgFeed(GwFeed.Cap, float.MaxValue); }
                 if (!laneObjects.TryGetBuffer(feed, out DynamicBuffer<LaneObject> objects) || objects.Length == 0 || !curves.TryGetComponent(feed, out Curve feedCurve)) continue;
                 bool applies = false;
                 if (junctionSignalled)
@@ -2236,7 +2236,7 @@ namespace JunctionRules.Stage2
                     float speed = math.dot(m.m_Velocity, math.normalizesafe(MathUtils.Tangent(feedCurve.m_Bezier, x)));
                     if (!(speed > 0f)) continue;
                     if (!prefabRefs.TryGetComponent(e, out PrefabRef pr) || !prefabCars.TryGetComponent(pr.m_Prefab, out CarData otherData)) continue;
-                    if (++m_FeedCarsRead > FeedingScan.MaxCarsPerUpdate) { CapHit(); return float.MaxValue; }
+                    if (++m_FeedCarsRead > FeedingScan.MaxCarsPerUpdate) { CapHit(); return DbgFeed(GwFeed.Cap, float.MaxValue); }
                     int otherPriority = VehicleUtils.GetPriority(otherCar);
                     float bd = VehicleUtils.GetBrakingDistance(otherData, speed, ReservationTimeStep);
                     float remaining = (1f - x) * feedCurve.m_Length;
@@ -2258,13 +2258,19 @@ namespace JunctionRules.Stage2
                     if (offset < 0f || !ArrivalProjection.FeedingCarBlocks(offset, num10, otherPriority, num6)) continue;
                     // JR-T-045 (ruling 6): a feeding car is always a projection: read only when the driver sees it (Core SightView);
                     // JR-T-049 (F4): within the module's near band (10 m from its front to the conflict) always read
-                    if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e, GiveWaySight.FeedingGap(remaining, geometries.TryGetComponent(pr.m_Prefab, out ObjectGeometryData gwGeometry) ? gwGeometry.m_Bounds.max.z : 0f, num10, otherLength))) continue;
+                    if (GiveWaySight.FeedingLanes)
+                    {
+                        float gwGap = GiveWaySight.FeedingGap(remaining, geometries.TryGetComponent(pr.m_Prefab, out ObjectGeometryData gwGeometry) ? gwGeometry.m_Bounds.max.z : 0f, num10, otherLength);
+                        bool gwSees = GiveWaySees(self, e, e, gwGap);
+                        DbgFeedVehicle(feed, e, gwSees, gwGap);   // JR-T-091 (debug ring only)
+                        if (!gwSees) continue;
+                    }
                     if (Counting) m_FeedingLaneHit = true;
-                    return MathUtils.Clamp(Apply(StretchState.ForPrediction(m_OvPhase), float.MaxValue, car, safeTimeStep, speedRange), speedRange);
+                    return DbgFeed(GwFeed.Held, MathUtils.Clamp(Apply(StretchState.ForPrediction(m_OvPhase), float.MaxValue, car, safeTimeStep, speedRange), speedRange));
                 }
             }
             m_FeedMemo.Put(start, maxPriority, maxReach, maxSpeed);
-            return float.MaxValue;
+            return DbgFeed(GwFeed.NoneFound, float.MaxValue);
         }
 
         private void CapHit()

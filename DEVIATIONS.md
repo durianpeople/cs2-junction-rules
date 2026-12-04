@@ -621,3 +621,12 @@ for (`JunctionRulesApi.WhySlowed`). Output: JR log lines (tracking change, each 
 and the API (current reason and the last 20 changes per car). A Junction Rules hold whose hook named no rule reports as
 "jr_other". The readout (tracked API car, histories) is reset on every city load and on the copy's release, so a reused
 entity id never maps to an old car. No info-panel line in 1.1.1.
+
+**JR-T-091 (1.14.3, JR-T-090 diagnostics, dev-only, default OFF): give-way debug ring.** No new blocks; record lines added
+inside existing blocks, each behind `m_JR.DbgOn` (a null-pointer test; the pointer is set in S2-21 only for the why-tracked
+car while the ring is switched on) or the job flag `m_JRDebugOn`: S2-04 (lane: its LaneSignal + yield override), S2-06 /
+S2-07 / S2-12 / S2-56 (branch that bound), S2-10 (the sight-filter call split into `jrAsks` / `jrSees` locals with the same
+short-circuit, plus the vehicle record; the skip is unchanged), S2-11b (vehicle lowered the limit), S2-12 (reservation and
+final own priority), S2-13 (overlap) in the iterator; S2-21 (Begin), S2-59 (Finish), the job fields and the schedule in the
+nav system. No driving effect. Layout and decode `Core/GiveWayDebug.cs`, job side `Stage2/JRGiveWayDebug.cs`, switch:
+`ModsData/JunctionRules/why-debug.flag` or the why API's `{"debug":true|false|null}`; output: the why answer's `debug` field.

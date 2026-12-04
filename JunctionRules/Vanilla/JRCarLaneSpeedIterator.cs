@@ -1265,6 +1265,7 @@ public struct JRCarLaneSpeedIterator
 			num2 = math.select(num2, 106, priority >= 108 && 106 > num2);
 		}
 		// JR-STAGE2 BEGIN S2-04: junction lane: entry spot, where the car is, its motion for the arrival time (0.2.3)
+		if (m_JR.DbgOn) m_JR.DbgLane(lane, ref m_LaneSignalData, yieldOverride, requestSpace);   // JR-T-091: give-way debug ring (tracked car, ring on)
 		if (m_JR.m_Mode != 0)
 		{
 			m_JR.BeginLane(lane, bufferData, ref m_LaneSignalData, ref m_CarLaneData, ref m_LaneConditionData, curveOffset.x, length, origDistance, num, inverse, m_PrefabCar, m_CurrentSpeed, m_TimeStep, speedLimit);
@@ -1420,6 +1421,7 @@ public struct JRCarLaneSpeedIterator
 					num6 -= num9;
 					// JR-STAGE2 BEGIN S2-13: turning across oncoming traffic gives way (0.2.4, owner ruling 14 Nov 2026): rule's priority delta for a turn across the oncoming straight
 					num6 = m_JR.TurnAcrossPriority(jrInScope, m_Lane, num6, num8, num9, requestSpace, ref m_CarLaneData, ref m_LaneReservationData);
+					if (m_JR.DbgOn) m_JR.DbgOverlap(lane, m_Lane, ref m_LaneSignalData, num8, num9, laneOverlap.m_PriorityDelta, num6, jrInScope);   // JR-T-091: give-way debug ring
 					// JR-STAGE2 END
 					// JR-STAGE2 BEGIN S2-61: zipper merge turn-taking: between two source lanes of an active zipper group the stock merge delta is swapped for the zipper's (my turn -1, yield +1; a traffic signal / yield override (num8) wins; sign priority between the two lanes is replaced; Zipper/Core/ZipPriority.cs); JR-T-067f: the local laneOverlap copy (never the buffer) takes the same zipper delta for the stock ease-off branch below
 					if (m_Zip.m_On)
@@ -1429,11 +1431,13 @@ public struct JRCarLaneSpeedIterator
 					}
 					// JR-STAGE2 END
 					// JR-STAGE2 BEGIN S2-12: arrival-time projection (0.2.3): cars on the lanes feeding this conflicting lane as virtual reservations, stock reservation test (0.2.4: minus cars stopping at this lane's red / amber; deciding car only, memo, cap)
+					if (m_JR.DbgOn) m_JR.DbgReservation(num6, m_LaneReservationData.TryGetComponent(m_Lane, out LaneReservation jrDbgRes), jrDbgRes.GetPriority());   // JR-T-091: give-way debug ring
 					if (jrInScope && m_JR.Projecting && m_LaneReservationData.HasComponent(m_Lane))
 					{
 						float jrFeedSpeed = m_JR.FeedingLaneYield(m_Lane, m_Curve.m_Length, math.select(math.max(num3 + @float.z, m_CurveOffset.x), 0f, inverse), num6, componentData2, m_Entity, ref m_LaneObjectData, ref m_CurveData, ref m_MovingData, ref m_CarData, ref m_ControllerData, ref m_PrefabRefData, ref m_PrefabCarData, ref m_CarLaneData, ref m_PrefabObjectGeometryData, ref m_LaneReservationData, m_PrefabCar, m_SafeTimeStep, m_SpeedRange, m_MaxSpeed);
 						if (jrFeedSpeed < m_MaxSpeed)
 						{
+							if (m_JR.DbgOn) m_JR.DbgBranch(JunctionRules.Core.GwBranch.FeedHeld, jrFeedSpeed);   // JR-T-091
 							m_MaxSpeed = jrFeedSpeed;
 							m_Blocker = Entity.Null;
 							m_BlockerType = blockerType;
@@ -1452,6 +1456,7 @@ public struct JRCarLaneSpeedIterator
 							// JR-STAGE2 BEGIN S2-06: blocking reservation: stop at the spot / safety stop / no give-way while crossing
 							float jrWhyStock = maxBrakingSpeed;
 							maxBrakingSpeed = m_JR.Yield(jrInScope, maxBrakingSpeed, jrStart, m_PrefabCar, m_SafeTimeStep, m_SpeedRange);
+							if (m_JR.DbgOn) m_JR.DbgBranch(maxBrakingSpeed != jrWhyStock ? JunctionRules.Core.GwBranch.JrChanged : JunctionRules.Core.GwBranch.StockGiveWay, MathUtils.Clamp(maxBrakingSpeed, m_SpeedRange));   // JR-T-091 (jr_changed + no limit = suppressed while crossing)
 							if (m_WhyOn && MathUtils.Clamp(maxBrakingSpeed, m_SpeedRange) < m_MaxSpeed) { JunctionRules.Core.WhyRule jrWhyGw = JunctionRules.Core.WhyRules.GiveWay(maxBrakingSpeed != jrWhyStock, m_JR.WhySafetyPhase, JunctionRules.Core.WhyRule.StockGiveWay); m_Why.Bind(m_JR.WhyGap(jrWhyGw), MathUtils.Clamp(maxBrakingSpeed, m_SpeedRange), 0, JunctionRules.Stage2.JRWhy.Key(m_Lane), maxBrakingSpeed != jrWhyStock ? m_JR.m_OvStopWait : num5, m_JR.WhyGapExtra(jrWhyGw, priority2 - num6)); }   // JR-T-025 (the stock lines below set this value); JR-T-033 drive-up window
 							// JR-STAGE2 END
 							maxBrakingSpeed = MathUtils.Clamp(maxBrakingSpeed, m_SpeedRange);
@@ -1475,6 +1480,7 @@ public struct JRCarLaneSpeedIterator
 								m_BlockerType = blockerType;
 								// JR-STAGE2 BEGIN S2-56: JR-T-025 why slowed (tracked car only): the game's slow-down at a priority overlap
 								if (m_WhyOn) m_Why.Bind(JunctionRules.Core.WhyRule.StockGiveWaySlow, m_MaxSpeed, 0, JunctionRules.Stage2.JRWhy.Key(m_Lane), num5, float.NaN);
+								if (m_JR.DbgOn) m_JR.DbgBranch(JunctionRules.Core.GwBranch.EaseOff, m_MaxSpeed);   // JR-T-091
 								// JR-STAGE2 END
 							}
 						}
@@ -1484,6 +1490,7 @@ public struct JRCarLaneSpeedIterator
 							// JR-STAGE2 BEGIN S2-07: car asking for space: stop at the waiting spot / no give-way while crossing
 							float jrWhyStock3 = maxBrakingSpeed3;
 							maxBrakingSpeed3 = m_JR.SpaceYield(jrInScope, maxBrakingSpeed3, jrStart, m_PrefabCar, m_SafeTimeStep, m_SpeedRange);
+							if (m_JR.DbgOn) m_JR.DbgBranch(JunctionRules.Core.GwBranch.Space, maxBrakingSpeed3);   // JR-T-091
 							if (m_WhyOn && maxBrakingSpeed3 < m_MaxSpeed) m_Why.Bind(JunctionRules.Core.WhyRules.GiveWay(maxBrakingSpeed3 != jrWhyStock3, m_JR.WhySafetyPhase, JunctionRules.Core.WhyRule.StockGiveWaySpace), maxBrakingSpeed3, JunctionRules.Stage2.JRWhy.Key(blocker), JunctionRules.Stage2.JRWhy.Key(m_Lane), maxBrakingSpeed3 != jrWhyStock3 ? m_JR.m_OvStopWait : num5, priority2 - num6);   // JR-T-025 (the stock lines below set this value)
 							// JR-STAGE2 END
 							if (maxBrakingSpeed3 < m_MaxSpeed)
@@ -1589,8 +1596,10 @@ public struct JRCarLaneSpeedIterator
 				// JR-STAGE2 BEGIN S2-10: while crossing (no safety stop): no look-ahead give-way; deciding / re-check: look-ahead 2 s + own arrival time (0.2.3)
 				curvePosition.y = m_JR.AfterProjection(jrInScope, jrY, curvePosition.y, flag2 ? (jrY < @float.w) : (jrY > @float.z), flag2, flag2 ? (@float.w - num3) : (@float.z + num3));
 				bool jrProjected = curvePosition.y != jrY && (flag2 ? (jrY >= @float.w - num3) : (jrY <= @float.z + num3));
-				if (jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected, flag2 ? (curvePosition.y < @float.w - num3) : (curvePosition.y > @float.z + num3), m_TrainData.HasComponent(laneObject.m_LaneObject), m_PedestrianLaneData.HasComponent(m_Lane))
-					&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)))) continue;   // JR-T-045: a projected car the driver does not see is not waited for; JR-T-049 (F4): within 10 m of the conflict always read
+				bool jrAsks = jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected, flag2 ? (curvePosition.y < @float.w - num3) : (curvePosition.y > @float.z + num3), m_TrainData.HasComponent(laneObject.m_LaneObject), m_PedestrianLaneData.HasComponent(m_Lane));
+				bool jrSees = !jrAsks || m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)));   // JR-T-045: a projected car the driver does not see is not waited for; JR-T-049 (F4): within 10 m of the conflict always read
+				if (m_JR.DbgOn) m_JR.DbgVehicle(m_Lane, entity, jrAsks, jrSees, jrProjected, flag2 ? (curvePosition.y >= @float.w - num3) : (curvePosition.y <= @float.z + num3), JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)));   // JR-T-091: give-way debug ring
+				if (!jrSees) continue;
 				// JR-STAGE2 END
 				if (flag2)
 				{
@@ -1615,6 +1624,7 @@ public struct JRCarLaneSpeedIterator
 				UpdateMaxSpeed(laneObject.m_LaneObject, blockerType, objectSpeed, curvePosition.x, distanceFactor, num5, num4, laneOffset, laneObject.m_LaneObject == m_Ignore, inverse, flag2, inverseLaneOffset, currentPos);
 				// JR-STAGE2 BEGIN S2-11b: restore the game's distance and (0.3.2) the ignored blocker; counters
 				if (m_WhyOn && m_MaxSpeed < jrMaxBefore) { JunctionRules.Core.WhyRule jrWhyV = m_Ignore != jrIgnore && laneObject.m_LaneObject == jrIgnore ? JunctionRules.Core.WhyRule.JrNoPushCyclist : num5 != jrNum5 ? (m_JR.WhySafetyPhase ? JunctionRules.Core.WhyRule.JrSafetyRecheck : JunctionRules.Core.WhyRule.JrWholeJunctionGap) : JunctionRules.Core.WhyRule.StockConflictVehicle; m_Why.Bind(m_JR.WhyGap(jrWhyV), m_MaxSpeed, JunctionRules.Stage2.JRWhy.Key(laneObject.m_LaneObject), JunctionRules.Stage2.JRWhy.Key(m_Lane), num5, m_JR.WhyGapExtra(jrWhyV, blockerType == BlockerType.Continuing ? 1f : float.NaN)); }   // JR-T-025; JR-T-033 drive-up window
+				if (m_JR.DbgOn && m_MaxSpeed < jrMaxBefore) m_JR.DbgVehicleLimited();   // JR-T-091
 				num5 = jrNum5;
 				m_Ignore = jrIgnore;
 				m_JR.AfterVehicle(jrInScope, jrMaxBefore, m_MaxSpeed, jrProjected, blockerType == BlockerType.Continuing, jrStart);

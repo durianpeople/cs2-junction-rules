@@ -873,7 +873,10 @@ namespace JunctionRules.Core
         /// The API answer (WhySlowed): the tracked car, its current reading and the reason changes (newest first) of
         /// <paramref name="historyCar"/> (0 = the tracked car), and the cars with a kept history. notes: lines for the caller.
         /// </summary>
-        public string Json(string modVersion, IList<string> notes, long historyCar = 0)
+        public string Json(string modVersion, IList<string> notes, long historyCar = 0) => Json(modVersion, notes, historyCar, null, false, "off", 0);
+
+        /// <summary>JR-T-091: as above, plus the "debug" field last: the give-way debug ring's records (on/off and the newest <paramref name="debugCount"/>).</summary>
+        public string Json(string modVersion, IList<string> notes, long historyCar, GwDebugBook debug, bool debugOn, string debugSource, int debugCount)
         {
             JsonOut j = BoxApi.Begin(true, modVersion, "why_slowed");
             j.Name("tracking").BeginObject().Prop("car", Car == 0 ? null : KeyText(Car)).Prop("source", Source).EndObject();
@@ -891,6 +894,8 @@ namespace JunctionRules.Core
             j.Name("notes").BeginArray();
             if (notes != null) foreach (string n in notes) j.Value(n);
             j.EndArray();
+            j.Name("debug");   // JR-T-091 (dev aid, default off): {on, source, car, kept, lost, records:[newest first]}
+            (debug ?? new GwDebugBook()).Write(j, debugOn, debugSource, debugCount);
             return j.EndObject().ToString();
         }
 
@@ -949,7 +954,17 @@ namespace JunctionRules.Core
         /// False with a reason on bad input.
         /// </summary>
         public static bool ParseArgs(string json, out bool set, out long car, out long history, out string error)
+            => ParseArgs(json, out set, out car, out history, out _, out _, out error);
+
+        /// <summary>
+        /// JR-T-091: as above, plus the give-way debug ring's switch: {"debug":true|false} = on / off (overrides the flag file),
+        /// {"debug":null} = follow the flag file again (<paramref name="debug"/>: -2 = not given, -1 = null, 0 = off, 1 = on);
+        /// {"debugCount":N} (1..600) = how many records the answer carries (0 = not given: the default 40).
+        /// </summary>
+        public static bool ParseArgs(string json, out bool set, out long car, out long history, out int debug, out int debugCount, out string error)
         {
+            debug = -2;
+            debugCount = 0;
             set = false;
             car = 0;
             history = 0;
@@ -958,7 +973,18 @@ namespace JunctionRules.Core
             if (!JunctionRules.Core.Json.TryParse(json, out JsonValue v, out string perr)) { error = "not JSON: " + perr; return false; }
             if (!v.IsObject) { error = "the argument must be a JSON object"; return false; }
             foreach (var m in v.Members)
-                if (m.Key != "car" && m.Key != "clear" && m.Key != "history") { error = "unknown field '" + m.Key + "' (use car, clear or history)"; return false; }
+                if (m.Key != "car" && m.Key != "clear" && m.Key != "history" && m.Key != "debug" && m.Key != "debugCount")
+                { error = "unknown field '" + m.Key + "' (use car, clear, history, debug or debugCount)"; return false; }
+            JsonValue d = v.Get("debug");
+            if (d != null)
+            {
+                if (d.Kind == JsonKind.Null) debug = -1;
+                else if (d.Kind == JsonKind.Bool) debug = d.Bool ? 1 : 0;
+                else { error = "debug must be true, false or null"; return false; }
+            }
+            JsonValue dc = v.Get("debugCount");
+            if (dc != null && (!dc.TryInt(out debugCount) || debugCount < 1 || debugCount > GwDebugBook.MaxRecords))
+            { debugCount = 0; error = "debugCount must be a whole number 1.." + GwDebugBook.MaxRecords; return false; }
             JsonValue clear = v.Get("clear");
             if (clear != null)
             {

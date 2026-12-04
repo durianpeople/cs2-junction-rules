@@ -405,7 +405,8 @@ namespace JunctionRules.Stage2
         /// </summary>
         public unsafe bool GiveWaySees(Entity self, Entity element, Entity target, float frontGap)
         {
-            if (!m_SightLookups || GiveWaySight.Near(frontGap)) return true;
+            if (!m_SightLookups) { DbgSightNote(GwSight.NoView); return true; }
+            if (GiveWaySight.Near(frontGap)) { DbgSightNote(GwSight.Near); return true; }
             if (!m_GwSightMade)
             {
                 m_GwSightMade = true;
@@ -414,16 +415,22 @@ namespace JunctionRules.Stage2
                 m_GwSight.SetViewerTier(PartTierOf(self));   // JR-T-061s: the viewer's size tier (JR-T-055 addendum = tier 3)
                 if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);
             }
-            if (!m_GwSight.HasEye) return true;
+            if (!m_GwSight.HasEye) { DbgSightNote(GwSight.NoView); return true; }
             VehicleBox box = TransformBox(element);
-            if (!box.Valid) return true;
+            if (!box.Valid) { DbgSightNote(GwSight.NoView); return true; }
             SightWorld world = default;
             LookSight(ref world);
             // JR-T-061m (review F2): callers may name the target by its lane object (feeding / exit give-way pass a trailer itself);
             // resolve its controller here so a trailer is judged at its whole vehicle's tier and its own tractor never hides it
             if (m_SightControllers != null && m_SightControllers->TryGetComponent(target, out Controller tc) && tc.m_Controller != Entity.Null) target = tc.m_Controller;
             int targetTier = VehicleTier.Max(VehicleTierOf(target), PartTierOf(element));   // JR-T-061s: the target's whole vehicle
-            return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);
+            if (m_Dbg == null) return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);
+            // JR-T-091 (debug ring on, tracked car only): the same read, plus why (the view's counters before / after it)
+            int hv = m_GwSight.HiddenVehicleCount, hb = m_GwSight.HiddenBuildingCount, by = m_GwSight.BeyondCount;
+            bool reads = GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);
+            DbgSightNote(reads ? GwSight.Seen : m_GwSight.HiddenVehicleCount > hv ? GwSight.HiddenByVehicle : m_GwSight.HiddenBuildingCount > hb ? GwSight.HiddenByBuilding
+                : m_GwSight.BeyondCount > by ? GwSight.Beyond : GwSight.Unseen);
+            return reads;
         }
 
         /// <summary>JR-T-049 (F4): a vehicle's front bound (ObjectGeometryData max z; 0 = not known) for the give-way front gap.</summary>

@@ -252,7 +252,7 @@ namespace JunctionRules.Tests
             Check(Json.TryParse(js, out JsonValue v, out string err), "JSON parses (" + err + ")");
             var keys = new List<string>();
             foreach (var m in v.Members) keys.Add(m.Key);
-            Check(string.Join(",", keys) == "ok,apiVersion,modVersion,action,tracking,current,historyCar,changes,knownCars,notes", "top-level keys in order: " + string.Join(",", keys));
+            Check(string.Join(",", keys) == "ok,apiVersion,modVersion,action,tracking,current,historyCar,changes,knownCars,notes,debug", "top-level keys in order (JR-T-091: debug last): " + string.Join(",", keys));
             JsonValue cur = v.Get("current");
             Check(v.Get("tracking").Get("car").String == "878675:1" && v.Get("tracking").Get("source").String == "selection" && v.Get("historyCar").String == "878675:1", "tracking and historyCar");
             Check(cur.Get("rule").String == "jr_box_look_past_refused" && cur.Get("jr").Bool && Math.Abs(cur.Get("limit").Number - 5.5) < 1e-6 && cur.Get("frame").Number == 11

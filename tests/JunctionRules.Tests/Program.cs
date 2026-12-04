@@ -344,6 +344,8 @@ namespace JunctionRules.Tests
             ("JrT084RepoTests", JrT084RepoTests),
             ("JrT077Tests", JrT077Tests),
             ("JrT091RepoTests", JrT091RepoTests),
+            ("JrT091DebugTests", JrT091DebugTests),
+            ("JrT091DebugRepoTests", JrT091DebugRepoTests),
             ("ZipSimCalibrationTests", ZipSimCalibrationTests),
             ("ZipTraceTests", ZipTraceTests),
             ("ZipSimReport", ZipSimReport),

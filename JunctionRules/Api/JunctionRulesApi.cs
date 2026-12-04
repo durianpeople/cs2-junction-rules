@@ -70,16 +70,19 @@ namespace JunctionRules.Api
         /// {"car":{"index":I,"version":V}}) = track that car (the game's selected vehicle wins while one is selected);
         /// {"car":null} / {"clear":true} = stop tracking it; {"history":"index:version"} = that car's kept history. Returns
         /// {"ok":true,...,"action":"why_slowed","tracking":{car,source},"current":{...}|null,"historyCar":..,
-        /// "changes":[newest first, max 20],"knownCars":[..],"notes":[..]}. A new car's first reading comes with the next
-        /// driving step. Only one car is recorded at a time.
+        /// "changes":[newest first, max 20],"knownCars":[..],"notes":[..],"debug":{..}}. A new car's first reading comes with the next
+        /// driving step. Only one car is recorded at a time. JR-T-091 (dev aid, off by default): {"debug":true|false|null} switches
+        /// the give-way debug ring (null = follow ModsData/JunctionRules/why-debug.flag); {"debugCount":N} = records returned.
         /// </summary>
         public static string WhySlowed(string argsJson) => Run("why_slowed", argsJson, WhySlowedCore);
 
         private static string WhySlowedCore(string json)
         {
-            if (!WhyBook.ParseArgs(json, out bool set, out long car, out long history, out string bad))
+            if (!WhyBook.ParseArgs(json, out bool set, out long car, out long history, out int debug, out int debugCount, out string bad))
                 return BoxApi.Error(ModVersion, "why_slowed", BoxApiErrors.BadTarget, bad);
             if (set) WhyHandoff.ApiCar = car;
+            if (debug != -2) GwDebugHandoff.Api = debug;   // JR-T-091: -1 = follow the flag file again
+            if (debugCount > 0) GwDebugHandoff.Count = debugCount;
             WhyBook book = WhyHandoff.Book;
             List<string> notes = WhyHandoff.Notes(WhyHandoff.StepsAtApiCall, WhyHandoff.Steps, book.HasCurrent, book.Car);
             WhyHandoff.StepsAtApiCall = WhyHandoff.Steps;
@@ -88,7 +91,8 @@ namespace JunctionRules.Api
             if (history != 0 && book.HistoryOf(history) == null) notes.Add("no kept history for " + WhyBook.KeyText(history));
             string access = JunctionRules.Systems.AccessClearSystem.Summary();   // JR-T-047 (B2): always-on counters
             if (access != null) notes.Add(access);
-            return book.Json(ModVersion, notes, history);
+            if (GwDebugHandoff.On && book.Car == 0) notes.Add("give-way debug ring is on but no car is tracked: select a vehicle or give {\"car\":\"index:version\"}");
+            return book.Json(ModVersion, notes, history, GwDebugHandoff.Book, GwDebugHandoff.On, GwDebugHandoff.Source, GwDebugHandoff.Count);
         }
 
         /// <summary>
