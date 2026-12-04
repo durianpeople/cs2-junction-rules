@@ -124,8 +124,8 @@ namespace JunctionRules.Tests
             Check(ExitWaits(ref ev, ref lorryM, Veh(5.25f, 30f, 0f, -1f, 4.2f), 9, 8f, false, 0f, 3f) && ev.Asked == 0,
                 "F4: exit / entry, a target within 10 m is read without asking (the exit's own floor moved onto the module)");
             string eg = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
-            Check(js.Contains("if (!m_SightLookups || GiveWaySight.Near(frontGap)) return true;")
-                && js.Contains("return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);")
+            Check(js.Contains("if (!m_SightLookups) { DbgSightNote(GwSight.NoView); return true; }") && js.Contains("if (GiveWaySight.Near(frontGap)) { DbgSightNote(GwSight.Near); return true; }")   // JR-T-091: same tests, split for the debug ring's sight note
+                && js.Contains("if (m_Dbg == null) return GiveWaySight.Reads(ref m_GwSight, ref world.Buildings, ref world.Moving, box, target.Index, target.Version, targetTier, frontGap);")
                 && !eg.Contains("GiveWaySight.ExitAsks(front > cStart && rear < cEnd, gap, ExitGiveWay.PresentMetres)"),
                 "F4: GiveWaySees applies the module's band for every site; no caller keeps its own floor");
             // radius and lot box unchanged

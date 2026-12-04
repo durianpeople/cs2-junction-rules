@@ -415,6 +415,24 @@ fewer cars than the game ordered. The flush is a 64 KiB buffer, so the cut can a
 mismatches confined to the file's last pass are that artefact, not a game/sim difference. Copy the file after the
 game has quit, or trust only passes before the last.
 
+### Give-way debug ring (JR-T-091, 1.14.3, developer only, off by default)
+
+For give-way bugs (JR-T-090: a right turner crossing oncoming traffic as "free"). Switch on with the game running: create
+the empty file `<user data>/ModsData/JunctionRules/why-debug.flag` (checked about once a second; delete it to switch off),
+or call the why API with `{"debug":true}` / `{"debug":false}` (overrides the file; `{"debug":null}` follows the file again;
+`{"debugCount":N}`, 1..600, = records returned, default 40). The log says `why slowed: give-way debug ring on (...)`. Only
+the car why slowed tracks (selected vehicle, else the API car) records: every driving update writes one record (frame,
+final rule, limit, speed, bound lane and blocker), the lanes whose overlaps it checked (`signal` none/stop/safe_stop/
+yield/go, `yieldOverride`), each overlap that reached the priority test (`otherSignal`, `yieldOverride`, `delta`,
+`priorityDelta`, final `ownPriority`, the conflicting lane's `reservationPriority`, JR `phase`, `branch` that bound:
+stock_give_way / jr_changed (a jr_changed with null limit = suppressed while crossing) / ease_off / space / feed_held, and
+the feeding projection's `feed` outcome) and each vehicle on a conflicting or feeding lane (`sight`: not_asked / near /
+no_view / seen / hidden_by_vehicle / hidden_by_building / beyond_sight; `outcome`: skipped_unseen / clear / read / limited
+/ feed_held; `gap` in m). Caps per record: 6 lanes, 24 overlaps, 32 vehicles (extras counted in `dropped`). Output: the
+why answer's last field `debug` (`cs2 jr why` passes it through), newest first; the book keeps 600 records of one car
+and resets on a car change or city load. Recording only, no driving effect; off = one pointer test per hook. Layout:
+`Core/GiveWayDebug.cs`; job side `Stage2/JRGiveWayDebug.cs`.
+
 ## After a game patch
 
 See DEVIATIONS.md, "Updating after a game patch". Until the copy is re-made, the version gate keeps the game's own

@@ -275,12 +275,14 @@ namespace JunctionRules.Tests
             int egBudget = eg.IndexOf("if (++budget.m_Vehicles > ExitGiveWay.MaxVehiclesPerScan)", StringComparison.Ordinal);
             Check(egFilter > 0 && egBudget > egFilter, "exits: one sight question per target not physically present, before the budget count (item 10)");
             int fSignal = wj.IndexOf("if (FeedingSignal.Skips(true, signal, signalFlags, otherPriority", StringComparison.Ordinal);
-            int fFilter = wj.IndexOf("if (GiveWaySight.FeedingLanes && !GiveWaySees(self, e, e, GiveWaySight.FeedingGap(remaining, ", StringComparison.Ordinal);
+            int fFilter = wj.IndexOf("float gwGap = GiveWaySight.FeedingGap(remaining, ", StringComparison.Ordinal);   // JR-T-091: split into locals (same call, same skip)
+            fFilter = fFilter > 0 && wj.IndexOf("bool gwSees = GiveWaySees(self, e, e, gwGap);", fFilter, StringComparison.Ordinal) > fFilter && wj.IndexOf("if (!gwSees) continue;", fFilter, StringComparison.Ordinal) > fFilter ? fFilter : -1;
             Check(fSignal > 0 && fFilter > fSignal, "feeding lanes: the sight question after the priority and signal facts");
-            Check(it.Contains("if (jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected,")
-                && it.Contains("&& !m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)))) continue;"),
+            Check(it.Contains("bool jrAsks = jrInScope && m_JR.RuleOn && JunctionRules.Core.GiveWaySight.ConflictAsks(jrProjected,")   // JR-T-091: same test as locals
+                && it.Contains("bool jrSees = !jrAsks || m_JR.GiveWaySees(m_Entity, laneObject.m_LaneObject, entity, JunctionRules.Core.GiveWaySight.ConflictGap(laneObject.m_CurvePosition.x, @float.z, @float.w, flag2, m_Curve.m_Length, m_JR.FrontBound(laneObject.m_LaneObject)));")
+                && it.Contains("if (!jrSees) continue;"),
                 "conflicting lanes (S2-10): only a car counted by its projection is asked; trains and crossing lanes never");
-            Check(js.Contains("if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);") && js.Contains("if (!m_GwSight.HasEye) return true;")
+            Check(js.Contains("if (FrontTipEye(self, out float2 eye)) m_GwSight.SetEye(eye.x, eye.y);") && js.Contains("if (!m_GwSight.HasEye) { DbgSightNote(GwSight.NoView); return true; }")
                 && !js.Contains("LaneSignal") && !js.Contains("m_Signal"),
                 "give-way view: one per car-update, eye = the front tip, no eye = read everything; signal-blind");
             string st = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "JunctionRules", "Settings", "JunctionRulesSettings.cs"));

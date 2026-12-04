@@ -286,6 +286,8 @@ namespace JunctionRules.Core
     /// <summary>JR-T-091: the reader (main thread): the new complete records since the last read, torn ones dropped.</summary>
     public static class GwDebugReader
     {
+        [System.ThreadStatic] private static long[] s_Words;
+
         /// <summary>Reads records [<paramref name="seen"/>, head) still in the ring; returns the new head (the next call's seen). Lost = records overwritten or torn.</summary>
         public static long ReadNew<S>(ref S s, long seen, List<GwRecord> into, out int lost) where S : struct, IGwRingStore
         {
@@ -294,7 +296,8 @@ namespace JunctionRules.Core
             if (head < seen) seen = 0;   // ring re-created
             long from = seen;
             if (head - from > GwDebugLayout.Records) { lost += (int)(head - GwDebugLayout.Records - from); from = head - GwDebugLayout.Records; }
-            var words = new long[GwDebugLayout.RecordWords];
+            if (from >= head) return head;
+            long[] words = s_Words ?? (s_Words = new long[GwDebugLayout.RecordWords]);   // reused (main thread only)
             for (long k = from; k < head; k++)
             {
                 int b = GwDebugLayout.Base(k);

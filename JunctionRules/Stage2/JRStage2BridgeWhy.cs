@@ -172,6 +172,7 @@ namespace JunctionRules.Stage2
             if (!JRGiveWayDebug.Usable(s_DebugRing)) return;
             GwReadStore rs = default;
             rs.p = (long*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(s_DebugRing);
+            if (rs.Read(0) == s_DebugSeen) return;   // nothing new (always so once off: the job writes nothing)
             s_DebugFresh.Clear();
             s_DebugSeen = GwDebugReader.ReadNew(ref rs, s_DebugSeen, s_DebugFresh, out int lost);
             if (s_DebugFresh.Count > 0 || lost > 0) GwDebugHandoff.Book.Add(car, s_DebugFresh, lost);
