@@ -189,6 +189,13 @@ namespace JunctionRules.Stage2
             public Unity.Collections.FixedList4096Bytes<XStretch> S;
         }
 
+        /// <summary>JR-T-091: an empty stretch map in uninitialised storage (sets only the list length; no 4 KB zero-fill).</summary>
+        private static unsafe XMap* XMapBegin(XMap* m)
+        {
+            m->S.Clear();
+            return m;
+        }
+
         private void AddXStretch(ref XMap m, Entity lane, float t0, bool inverse, float len, float span, float baseS)
         {
             if (lane == Entity.Null || m.S.Length >= m.S.Capacity) return;
