@@ -47,6 +47,13 @@ namespace JunctionRules.Zipper
     ///   colossal_MeshSize = (size, centre y) of the mesh bounds, as stock. 1.11.0 left the factor unset, so the
     ///   arrows faded out long before the stock markings.
     /// The requester only asks the streaming system for texture tiles; it writes nothing to entities or the save.
+    /// JR-T-075 (1.14.3): a texture setting change mid-session makes the game re-initialise virtual texturing
+    /// (ManagedBatchSystem.ResetVT / ReloadVT -> TextureStreamingSystem.Initialize: new VT database, maybe a new mip
+    /// bias); the game re-registers its own batches (BatchManagerSystem.VirtualTexturingUpdated) but our arrow
+    /// bindings went stale. Each frame (OnUpdate, and before any draw or texture request) the database object and mip
+    /// bias are compared with the ones the arrows were bound against (VtEpochWatch); on a change the requester is
+    /// disposed, the material copies released and the arrows loaded and bound again (Load), logged once per reset.
+    /// While stale nothing is drawn or requested (one frame at most).
     /// </summary>
     public partial class ZipperArrowSystem : GameSystemBase
     {
@@ -106,6 +113,8 @@ namespace JunctionRules.Zipper
         private bool m_AssetsTried;
         private ArrowAsset m_Left, m_Right;
         private VTTextureRequester m_Requester;   // render-only: asks the streaming system for the arrow texture tiles
+        private TextureStreamingSystem m_Tss;
+        private readonly VtEpochWatch m_Vt = new VtEpochWatch();   // JR-T-075: VT database / mip bias the arrows are bound against
         private readonly Batch m_LeftBatch = new Batch(), m_RightBatch = new Batch();
 
         // scratch (main thread)
@@ -138,6 +147,7 @@ namespace JunctionRules.Zipper
             ReleaseMaterials(m_Right);
             try { m_Requester?.Dispose(); } catch { }
             m_Requester = null;
+            m_Vt.Forget();
             base.OnDestroy();
         }
 
@@ -158,6 +168,7 @@ namespace JunctionRules.Zipper
         {
             try
             {
+                if (VtStale()) RebindVt();
                 bool want = Wanted(m_InCity);
                 // JR-T-084: the global value still matters for links saved before 1.12.0 (their look-up distance); the
                 // store revision changes with every link or per-connection value edit, so an edit shows at once
@@ -306,6 +317,7 @@ namespace JunctionRules.Zipper
                 if (m_Left == null) m_Left = Load(kLeftNames);
                 if (m_Right == null) m_Right = Load(kRightNames);
                 bool ok = m_Left != null && m_Right != null && MeshesAlive(m_Left) && MeshesAlive(m_Right);
+                NoteVtBinding();
                 if (!m_AssetsTried)
                 {
                     m_AssetsTried = true;
@@ -350,7 +362,7 @@ namespace JunctionRules.Zipper
                 if (decal == null && s_Once.First("decal " + name)) Mod.log.Warn($"merge arrows: {name}: no decal properties; texture area and priority left as the material has them");
 
                 // Texture: the decal's virtual-texture stacks (stock), else the material as loaded (logged once).
-                TextureStreamingSystem tss = World.GetExistingSystemManaged<TextureStreamingSystem>();
+                TextureStreamingSystem tss = Tss();
                 int count = rp.materialCount;
                 var vt = new VTAtlassingInfo[count][];
                 var stackIdx = new List<int[]>(count);
@@ -432,6 +444,45 @@ namespace JunctionRules.Zipper
             return true;
         }
 
+        private TextureStreamingSystem Tss() => m_Tss ?? (m_Tss = World.GetExistingSystemManaged<TextureStreamingSystem>());
+
+        private static bool UsesVt(ArrowAsset a) => a != null && a.Mode == ArrowTextureMode.VirtualTexture;
+
+        /// <summary>JR-T-075: records the VT database the loaded arrows are bound against (none bound = nothing to watch).</summary>
+        private void NoteVtBinding()
+        {
+            TextureStreamingSystem tss = Tss();
+            if (tss != null && (UsesVt(m_Left) || UsesVt(m_Right))) m_Vt.Bind(tss.VTDatabase, tss.mipBias);
+            else m_Vt.Forget();
+        }
+
+        /// <summary>JR-T-075: the game re-initialised virtual texturing since the arrows were bound (cheap reference compare).</summary>
+        private bool VtStale()
+        {
+            if (!m_Vt.Bound) return false;
+            TextureStreamingSystem tss = Tss();
+            return tss == null || m_Vt.Stale(tss.VTDatabase, tss.mipBias);
+        }
+
+        /// <summary>
+        /// JR-T-075: drops the stale VT state (requester, material copies, loaded arrows) and lets the next rebuild load
+        /// and bind the arrows again against the new database (EnsureAssets -> Load). Arrow placement is kept.
+        /// </summary>
+        private void RebindVt()
+        {
+            TextureStreamingSystem tss = Tss();
+            m_Vt.CheckAndForget(tss?.VTDatabase, tss?.mipBias ?? int.MinValue);
+            try { m_Requester?.Dispose(); } catch { }
+            m_Requester = null;
+            ReleaseMaterials(m_Left);
+            ReleaseMaterials(m_Right);
+            m_Left = null;
+            m_Right = null;
+            m_Dirty = true;
+            if (s_Once.First("vt reset " + m_Vt.Resets))
+                Mod.log.Info($"merge arrows: the game re-initialised virtual texturing (texture setting change, mip bias {(tss != null ? tss.mipBias.ToString() : "?")}); arrow textures bound again (reset {m_Vt.Resets})");
+        }
+
         private static void ReleaseMaterials(ArrowAsset a)
         {
             if (a?.Materials == null) return;
@@ -469,6 +520,7 @@ namespace JunctionRules.Zipper
             try
             {
                 if (!Wanted(m_InCity) || !MeshesAlive(m_Left) || !MeshesAlive(m_Right)) return;
+                if (VtStale()) { m_Dirty = true; return; }   // JR-T-075: stale VT bindings: draw / request nothing until OnUpdate rebinds
                 foreach (Camera cam in cameras)
                 {
                     if (cam == null || (cam.cameraType != CameraType.Game && cam.cameraType != CameraType.SceneView)) continue;   // as PaintGpu

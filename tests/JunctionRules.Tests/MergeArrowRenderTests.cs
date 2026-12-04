@@ -56,6 +56,25 @@ namespace JunctionRules.Tests
             Check(once.First("plain LeftMerge") && !once.First("plain LeftMerge") && !once.First("plain LeftMerge"), "same key: logged only the first time");
             Check(once.Suppressed == 2 && once.Seen("plain LeftMerge") && !once.Seen("plain RightMerge"), "repeats counted, other keys untouched");
             Check(once.First("plain RightMerge") && once.First(null) && !once.First(null), "each key once (null treated as empty)");
+
+            // --- JR-T-075: VT re-initialisation watch (TextureStreamingSystem.Initialize builds a new VT database)
+            var w = new VtEpochWatch();
+            object db1 = new object(), db2 = new object();
+            Check(!w.Bound && !w.Stale(db1, 0) && !w.Stale(null, 3), "nothing bound: never stale (plain arrows, nothing loaded)");
+            w.Bind(db1, 0);
+            Check(w.Bound && !w.Stale(db1, 0), "same database and mip bias: not stale (no rebind every frame)");
+            Check(w.Stale(db2, 0), "ReloadVT: new database object, same mip bias: stale");
+            Check(w.Stale(db1, 1), "mip bias changed: stale");
+            Check(w.Stale(null, 0), "database gone (cleaned up, not re-created yet): stale");
+            Check(!w.CheckAndForget(db1, 0) && w.Resets == 0 && w.Bound, "check while fresh: no reset counted, bindings kept");
+            Check(w.CheckAndForget(db2, 1) && w.Resets == 1 && !w.Bound, "ResetVT noticed: counted once, old bindings forgotten");
+            Check(!w.CheckAndForget(db2, 1) && w.Resets == 1, "after forgetting: no repeat reset until bound again");
+            w.Bind(db2, 1);
+            Check(w.Bound && !w.Stale(db2, 1) && w.Stale(db1, 1), "rebound against the new database: fresh; the old one now reads stale");
+            w.Bind(null, 1);
+            Check(!w.Bound && !w.Stale(db1, 1), "bound against no database: treated as nothing bound");
+            w.Bind(db1, 0); w.Forget();
+            Check(!w.Bound && !w.Stale(db2, 5), "forget (plain arrows or assets dropped): never stale");
         }
 
         private static void MergeArrowRenderRepoTests()
@@ -98,6 +117,13 @@ namespace JunctionRules.Tests
             foreach (Match m in writes.Matches(ren)) offenders.Add("render core: " + m.Value);
             Check(offenders.Count == 0, "render core writes nothing: " + string.Join("; ", offenders));
             Check(!Regex.IsMatch(ren, @"^\s*using\s+(Unity|UnityEngine|Game|Colossal)\b", RegexOptions.Multiline), "render core has no game or Unity dependency");
+            // JR-T-075: VT re-init detected and rebound
+            Check(sys.Contains("m_Vt.Bind(tss.VTDatabase, tss.mipBias)") && sys.Contains("m_Vt.Stale(tss.VTDatabase, tss.mipBias)"), "VT binding recorded against the game's VT database and mip bias, compared each frame");
+            Check(Regex.IsMatch(sys, @"OnUpdate\(\)[\s\S]*?if \(VtStale\(\)\) RebindVt\(\);[\s\S]*?bool want"), "stale VT checked first thing every update (also while arrows are off)");
+            Check(Regex.IsMatch(sys, @"void RebindVt\(\)[\s\S]*?m_Requester\?\.Dispose\(\)[\s\S]*?m_Requester = null;[\s\S]*?ReleaseMaterials\(m_Left\);[\s\S]*?m_Left = null;[\s\S]*?m_Right = null;[\s\S]*?m_Dirty = true;"), "rebind: requester disposed, material copies released, arrows reloaded on the next rebuild");
+            Check(Regex.IsMatch(sys, @"OnBeginContextRendering[\s\S]*?if \(VtStale\(\)\) \{ m_Dirty = true; return; \}[\s\S]*?Draw\(cam"), "no draw or texture request with stale VT bindings");
+            Check(Regex.IsMatch(sys, @"bool ok = m_Left != null[^;]*;\s*NoteVtBinding\(\);"), "binding noted after every (re)load");
+            Check(!Regex.IsMatch(sys, @"BatchManagerSystem|ManagedBatchSystem\s*\.\s*ResetVT|ReloadVT\("), "the game's own VT reset is only observed, never called");
             Check(!Regex.IsMatch(sys, @"GetComponentData<MeshData>\([^)]*\)\s*=") && Regex.IsMatch(sys, @"EntityManager\.GetComponentData<MeshData>\(rpEntity\)"), "mesh data only read");
         }
     }

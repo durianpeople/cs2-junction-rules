@@ -74,6 +74,56 @@ namespace JunctionRules.Zipper
         public static float Radius(float sx, float sy, float sz) => 0.5f * (float)Math.Sqrt(sx * sx + sy * sy + sz * sz);
     }
 
+    /// <summary>
+    /// JR-T-075 (1.14.3): notices when the game re-initialises virtual texturing under the merge arrows. A texture
+    /// setting change mid-session runs ManagedBatchSystem.ResetVT / ReloadVT, which calls
+    /// TextureStreamingSystem.Initialize: that destroys the VT database and builds a new one (and may change the mip
+    /// bias), so the stacks bound to the arrow material copies and the requester's registered textures point at the
+    /// old database. The watch keeps the database object and mip bias the arrows were bound against; a different
+    /// database object (or none) or a different mip bias = stale, the caller disposes the requester and binds again.
+    /// Game-independent (the database is just an object reference), so it is tested offline.
+    /// </summary>
+    public sealed class VtEpochWatch
+    {
+        private object m_Database;
+        private int m_MipBias;
+        private bool m_Bound;
+
+        /// <summary>True while the arrows hold VT bindings made against a database.</summary>
+        public bool Bound => m_Bound;
+
+        /// <summary>How many re-initialisations were noticed (status / log).</summary>
+        public int Resets { get; private set; }
+
+        /// <summary>Records the database and mip bias the arrow materials and requests were just bound against.</summary>
+        public void Bind(object database, int mipBias)
+        {
+            m_Database = database;
+            m_MipBias = mipBias;
+            m_Bound = database != null;
+        }
+
+        /// <summary>No VT bindings held (plain arrows, or assets dropped): nothing can go stale.</summary>
+        public void Forget()
+        {
+            m_Database = null;
+            m_Bound = false;
+        }
+
+        /// <summary>True when bindings are held and the game's current database or mip bias differs from them.</summary>
+        public bool Stale(object currentDatabase, int currentMipBias)
+            => m_Bound && (!ReferenceEquals(currentDatabase, m_Database) || currentMipBias != m_MipBias);
+
+        /// <summary>Stale: counts the reset and forgets the old bindings (the caller rebinds and calls Bind again).</summary>
+        public bool CheckAndForget(object currentDatabase, int currentMipBias)
+        {
+            if (!Stale(currentDatabase, currentMipBias)) return false;
+            Resets++;
+            Forget();
+            return true;
+        }
+    }
+
     /// <summary>Logs a message once per key (missing texture, plain fallback, ...); counts the repeats it swallowed.</summary>
     public sealed class OnceLog
     {
