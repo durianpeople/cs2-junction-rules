@@ -69,7 +69,7 @@ namespace JunctionRules.Tests
                 string code = System.Text.RegularExpressions.Regex.Replace(text, @"//.*", "");
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(code, @"\bnew\s+\w"), $"{name}: no 'new' (no managed allocation)");
             }
-            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full");
+            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "full");
             string vis = Path.Combine(decomp, "Game.Prefabs", "VehicleInitializeSystem.cs");
             string init = Path.Combine(decomp, "Game.Vehicles", "InitializeSystem.cs");
             if (File.Exists(vis) && File.Exists(init))

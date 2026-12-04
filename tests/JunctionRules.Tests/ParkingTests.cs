@@ -131,7 +131,7 @@ namespace JunctionRules.Tests
             if (root == null) { Check(false, "repo root found"); return; }
             string copy = File.ReadAllText(Path.Combine(root, "JunctionRules", "Parking", "ParkingFreeSpaceCopy.cs"));
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string game = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full", "Game.Pathfind", "ParkingLaneDataSystem.cs");
+            string game = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full", "Game.Pathfind", "ParkingLaneDataSystem.cs");
             if (File.Exists(game))
             {
                 string g = File.ReadAllText(game);
@@ -141,7 +141,7 @@ namespace JunctionRules.Tests
                 Check(a2 != null && a2 == b2, "copied CalculateFreeSpace body = the game's");
                 Check(g.Contains("laneObjects.AsNativeArray().Sort();") && g.Contains("parkingLane.m_FreeSpace = CalculateFreeSpace(curve, parkingLane, parkingLaneData, laneObjects, laneOverlaps, blockedRange);"),
                     "the game sorts the lane objects before CalculateFreeSpace (as PrepareForSave does)");
-                string lo = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full", "Game.Net", "LaneOverlap.cs");
+                string lo = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full", "Game.Net", "LaneOverlap.cs");
                 if (File.Exists(lo)) Check(File.ReadAllText(lo).Contains("IEmptySerializable"), "LaneOverlap is never saved (IEmptySerializable)");
             }
             else Console.WriteLine("note: decompile not found, copied parking code not cross-checked");

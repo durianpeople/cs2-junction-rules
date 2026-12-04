@@ -60,7 +60,7 @@ namespace JunctionRules.Tests
                     && ExitGiveWay.Decide(true, 108, false, true, false, true) == ExitGiveWay.Decision.Go, ExitPaths.Name(p) + ": gap wait, box wait (room past), emergency only box rule");
             }
             // Flag values against the decompile.
-            string decomp = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "CarLaneFlags.cs");
+            string decomp = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "CarLaneFlags.cs");
             if (File.Exists(decomp))
             {
                 string f = File.ReadAllText(decomp);

@@ -426,7 +426,7 @@ namespace JunctionRules.Tests
         {
             string root = RepoRoot();
             string src = Path.Combine(root, "JunctionRules");
-            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full");
+            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "full");
             string flags = Path.Combine(decomp, "Game.Net", "PedestrianLaneFlags.cs");
             if (File.Exists(flags))
             {

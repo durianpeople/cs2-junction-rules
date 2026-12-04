@@ -380,19 +380,19 @@ namespace JunctionRules.Tests
 
         // ---- version gate ----
 
-        private const string V = "1.6.4f1 (1097.158a)";
-        private const string H = "5a15f3b9a5f9b2db5795ae1fc4626ddabf9eb432ac19f3fd71f2b54ab5577d32";
+        private const string V = "1.7.0f1 (1452.d68f)";
+        private const string H = "08ac0fdb323df30b39f7cf46d2e2906fcfae54475dc25a8481682dd14f2b8679";
 
         private static void VersionGateTests()
         {
             GateResult r = VersionGate.Evaluate(V, V, H, H, false);
             Check(r.Verdict == GateVerdict.Pass && r.CopyAllowed, "same version + same hash passes");
 
-            r = VersionGate.Evaluate(V, "1.6.5f1 (1100.1aa)", H, H, false);
+            r = VersionGate.Evaluate(V, "1.7.1f1 (1500.1aa)", H, H, false);
             Check(r.Verdict == GateVerdict.VersionMismatch && !r.CopyAllowed, "other version blocks");
-            r = VersionGate.Evaluate(V, "1.6.5f1 (1100.1aa)", H, H, true);
+            r = VersionGate.Evaluate(V, "1.7.1f1 (1500.1aa)", H, H, true);
             Check(r.Verdict == GateVerdict.VersionMismatch && !r.CopyAllowed, "skip-hash never skips the version check");
-            r = VersionGate.Evaluate(V, "1.6.4f1 (1097.159b)", H, H, false);
+            r = VersionGate.Evaluate(V, "1.7.0f1 (1452.d69a)", H, H, false);
             Check(!r.CopyAllowed, "same short version, other changeset blocks");
             Check(!VersionGate.Evaluate(V, null, H, H, true).CopyAllowed, "null version blocks");
             Check(!VersionGate.Evaluate(V, "", H, H, true).CopyAllowed, "empty version blocks");
@@ -748,7 +748,7 @@ namespace JunctionRules.Tests
                 string text = File.ReadAllText(f);
                 string n = Path.GetFileName(f);
                 Check(text.StartsWith("// ==== COPIED GAME CODE: Junction Rules"), n + ": header first");
-                Check(text.Contains("Source: Game.dll 1.6.4f1 (1097.158a)"), n + ": header names the game version");
+                Check(text.Contains("Source: Game.dll 1.7.0f1 (1452.d68f)"), n + ": header names the game version");
                 Check(text.Contains("// Original type: Game.Simulation."), n + ": header names the original type");
                 Check(text.Contains("namespace JunctionRules.Vanilla;"), n + ": moved namespace");
                 Check(!text.Contains("namespace Game.Simulation"), n + ": no game namespace left");

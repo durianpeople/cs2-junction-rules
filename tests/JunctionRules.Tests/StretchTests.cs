@@ -259,7 +259,7 @@ namespace JunctionRules.Tests
 
         private static void StretchRepoTests()
         {
-            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
+            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "VehicleUtils.cs");
             if (File.Exists(decomp))
             {
                 string t = File.ReadAllText(decomp);
@@ -270,7 +270,7 @@ namespace JunctionRules.Tests
             {
                 Console.WriteLine("note: decompile not found, braking formula not cross-checked");
             }
-            string iterDecomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "CarLaneSpeedIterator.cs");
+            string iterDecomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "CarLaneSpeedIterator.cs");
             if (File.Exists(iterDecomp))
             {
                 Check(File.ReadAllText(iterDecomp).Contains("bool flag = VehicleUtils.GetBrakingDistance(m_PrefabCar, m_CurrentSpeed, m_TimeStep) <= num5 + num;"),

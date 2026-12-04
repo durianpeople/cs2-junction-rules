@@ -81,7 +81,7 @@ namespace JunctionRules.Tests
         private static void SignalRepoTests()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string dec = Path.Combine(home, "Code", "decomp", "yb-2026-11-13");
+            string dec = Path.Combine(home, "Code", "decomp", "1.7.0f1");
             string enumFile = Path.Combine(dec, "full", "Game.Net", "LaneSignalType.cs");
             string flagsFile = Path.Combine(dec, "full", "Game.Net", "LaneSignalFlags.cs");
             string it = Path.Combine(dec, "CarLaneSpeedIterator.cs");

@@ -6,13 +6,13 @@ namespace JunctionRules.Core
     public static class MadeFrom
     {
         /// <summary>Colossal.Version.version of Game.Version.current: short version + (build farm number.changeset).</summary>
-        public const string GameVersion = "1.6.4f1 (1097.158a)";
+        public const string GameVersion = "1.7.0f1 (1452.d68f)";
 
         /// <summary>
         /// <see cref="IlHasher"/> hash of Game.Simulation.CarNavigationSystem (with nested types) and
         /// Game.Simulation.CarLaneSpeedIterator in that Game.dll, as printed by tools/IlHash.
         /// </summary>
-        public const string VanillaCodeHash = "5a15f3b9a5f9b2db5795ae1fc4626ddabf9eb432ac19f3fd71f2b54ab5577d32";
+        public const string VanillaCodeHash = "08ac0fdb323df30b39f7cf46d2e2906fcfae54475dc25a8481682dd14f2b8679";
     }
 
     public enum GateVerdict

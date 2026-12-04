@@ -1,11 +1,11 @@
 {
   "_doc": "Rules that turn the ILSpy decompile of the game's car-driving code into the copy in JunctionRules/Vanilla/. tools/vanilla_copy.py applies them (generate) or proves the copy equals decompile + these rules (check). Every deviation must also be listed in DEVIATIONS.md under the same id.",
   "made_from": {
-    "game_version": "1.6.4f1 (1097.158a)",
-    "game_full_version": "1.6.4f1 (1097.158a) [6360.18886]",
-    "game_dll_sha256": "f076df4b70aa0f21a80345e03a052ca2273bc6754f41dab7e63d837837a43745",
+    "game_version": "1.7.0f1 (1452.d68f)",
+    "game_full_version": "1.7.0f1 (1452.d68f) [6384.36357]",
+    "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
     "decompiler": "ilspycmd 8.2.0.7535",
-    "decompiled_on": "2026-11-13"
+    "decompiled_on": "2026-12-04"
   },
   "files": [
     {

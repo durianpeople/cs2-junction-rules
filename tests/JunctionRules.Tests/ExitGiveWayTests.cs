@@ -160,7 +160,7 @@ namespace JunctionRules.Tests
             string glue = File.ReadAllText(Path.Combine(root, "JunctionRules", "Stage2", "JRExitGiveWay.cs"));
             string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
             string it = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarLaneSpeedIterator.cs"));
-            string decomp = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
+            string decomp = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "VehicleUtils.cs");
             if (File.Exists(decomp))
             {
                 string vu = File.ReadAllText(decomp);

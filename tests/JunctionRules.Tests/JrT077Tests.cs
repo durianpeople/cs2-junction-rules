@@ -46,7 +46,7 @@ namespace JunctionRules.Tests
                 string nav = File.ReadAllText(Path.Combine(root, "JunctionRules", "Vanilla", "JRCarNavigationSystem.cs"));
                 Check(nav.Contains("VehicleUtils.GetDrivingStyle(") && nav.Contains("carLaneSpeedIterator.m_SafeTimeStep = num + safetyTime;"),
                     "JR-T-077 rule 2: the nav copy takes safetyTime from the game's VehicleUtils.GetDrivingStyle (not copied)");
-                string vu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
+                string vu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "VehicleUtils.cs");
                 if (File.Exists(vu))
                     Check(File.ReadAllText(vu).Contains("math.select(new float2(0.3f, 0.2f), new float2(0.2f, 0.1f), isBicycle);"),
                         "JR-T-077 rule 2: decomp GetDrivingStyle safetyTime = 0.3 + 0.2 sin(x) (a stock change breaks this pin)");

@@ -34,7 +34,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DECOMP = os.path.expanduser("~/Code/decomp/yb-2026-11-13/full")
+DEFAULT_DECOMP = os.path.expanduser("~/Code/decomp/1.7.0f1/full")
 DEFAULT_RULES = os.path.join(ROOT, "tools", "vanilla_rules.json")
 
 # ILSpy 8.x appends an update nag to its output when run with stdout captured into the file.

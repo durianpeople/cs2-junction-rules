@@ -89,7 +89,7 @@ namespace JunctionRules.Tests
         private static void CrossingRepoTests()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string dec = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full");
+            string dec = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full");
             string itPath = Path.Combine(dec, "Game.Simulation", "CarLaneSpeedIterator.cs");
             string navPath = Path.Combine(dec, "Game.Simulation", "CarNavigationSystem.cs");
             string colPath = Path.Combine(dec, "Game.Simulation", "CreatureCollisionIterator.cs");

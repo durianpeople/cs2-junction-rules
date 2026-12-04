@@ -282,7 +282,7 @@ namespace JunctionRules.Tests
         private static void Stage2RepoTests()
         {
             // Mirrored flag values equal the game's OverlapFlags (decompile of the game the copy was made from).
-            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "yb-2026-11-13", "full", "Game.Net", "OverlapFlags.cs");
+            string decomp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Code", "decomp", "1.7.0f1", "full", "Game.Net", "OverlapFlags.cs");
             if (File.Exists(decomp))
             {
                 string t = File.ReadAllText(decomp);

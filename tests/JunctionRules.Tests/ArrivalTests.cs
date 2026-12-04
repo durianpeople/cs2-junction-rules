@@ -201,9 +201,9 @@ namespace JunctionRules.Tests
         private static void ArrivalRepoTests()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string vu = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
-            string it = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "CarLaneSpeedIterator.cs");
-            string nav = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "CarNavigationSystem.cs");
+            string vu = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "VehicleUtils.cs");
+            string it = Path.Combine(home, "Code", "decomp", "1.7.0f1", "CarLaneSpeedIterator.cs");
+            string nav = Path.Combine(home, "Code", "decomp", "1.7.0f1", "CarNavigationSystem.cs");
             if (File.Exists(vu) && File.Exists(it) && File.Exists(nav))
             {
                 string t = File.ReadAllText(vu);

@@ -44,8 +44,8 @@ namespace JunctionRules.Tests
             Check(ZipPlanner.NavEvalFrames == ZipSimGame.Slices && Math.Abs(ZipPlanner.NavEvalPeriod - ZipSimGame.TimeStep) < 1e-6f, "zipsim repo: 16 slices = timeStep");
             // the decomp (not in the repo): driving style, move system
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string vu = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full", "Game.Vehicles", "VehicleUtils.cs");
-            string mv = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full", "Game.Simulation", "CarMoveSystem.cs");
+            string vu = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full", "Game.Vehicles", "VehicleUtils.cs");
+            string mv = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full", "Game.Simulation", "CarMoveSystem.cs");
             if (File.Exists(vu) && File.Exists(mv))
             {
                 string v = File.ReadAllText(vu), m = File.ReadAllText(mv);

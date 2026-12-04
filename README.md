@@ -174,7 +174,7 @@ Options → Junction Rules. The main groups:
 - Saves stay loadable without the mod: boxes are stored as small components that the game skips when the mod is
   missing.
 - Works alongside Traffic (lane connections, priorities) and RoadBuilder roads.
-- Built against game version 1.6.4. After a game update the mod checks its copy of the driving code and falls back to
+- Built against game version 1.7.0. After a game update the mod checks its copy of the driving code and falls back to
   the game's own driving if they no longer match.
 
 ## Building

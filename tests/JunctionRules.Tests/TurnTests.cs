@@ -91,7 +91,7 @@ namespace JunctionRules.Tests
         private static void TurnAcrossRepoTests()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string dec = Path.Combine(home, "Code", "decomp", "yb-2026-11-13", "full");
+            string dec = Path.Combine(home, "Code", "decomp", "1.7.0f1", "full");
             string flags = Path.Combine(dec, "Game.Net", "CarLaneFlags.cs");
             string lo = Path.Combine(dec, "Game.Net", "LaneOverlapSystem.cs");
             if (File.Exists(flags) && File.Exists(lo))
